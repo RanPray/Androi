@@ -391,8 +391,10 @@ impl Reader {
                         std::os::unix::fs::symlink(to, &target)?;
                     }
                     Kind::File => {
-                        // Hard links: the same inode under another name becomes a hard link too.
-                        if let Some(first) = seen.get(&child) {
+                        // Hard links: the same inode under another name becomes a hard link too. Android
+                        // refuses hard links to apps (SELinux), so there the file is copied again.
+                        let again = seen.get(&child).cloned();
+                        if let Some(first) = &again {
                             let _ = fs::remove_file(&target);
                             if fs::hard_link(first, &target).is_ok() { continue; }
                         }
@@ -401,9 +403,12 @@ impl Reader {
                         let f = f.into_inner().map_err(|e| e.into_error())?;
                         bytes += f.metadata()?.len();
                         fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
-                        seen.insert(child, target);
-                        files += 1;
-                        if files % 64 == 0 { progress(files, bytes); }
+                        // A copy of a hard link is not a new file: `files` stays within the volume's count.
+                        if again.is_none() {
+                            seen.insert(child, target);
+                            files += 1;
+                            if files % 64 == 0 { progress(files, bytes); }
+                        }
                     }
                     Kind::Other => {} // device nodes, sockets and FIFOs are made at boot, not shipped
                 }

@@ -62,7 +62,7 @@ calls iOS makes, in the place of Apple's XNU kernel.
 | --- | --- | --- |
 | 1 | Native app: Liquid Glass UI, setup, device check, firmware download and IPSW import, settings, Share logs | **done** |
 | 2 | Download with Stop and Resume; unpack the IPSW on the phone (AEA decryption, APFS, cryptexes); androk: Mach-O loader, seccomp traps, first system calls; boot screen; Share logs as a ZIP | **in progress**: preparation works (tested on a computer with the real IPSW); androk is tested on arm64 Linux in CI, not yet on a phone |
-| 3 | dyld and launchd: the first iOS processes | planned |
+| 3 | dyld and launchd: the first iOS processes | **started**: Mach messages in one task |
 | 4 | SpringBoard: the Home Screen | planned |
 | 5 | Display, touch, sound; Metal through Vulkan | planned |
 | 6 | More firmware: other iOS versions, iPadOS | later |
@@ -89,7 +89,7 @@ The app checks all of this on its **Device** screen and tells you what fits.
    - **Import IPSW**: pick `iPhone11,8_18.7.2_22H124_Restore.ipsw` from your phone's storage. The app checks its name and exact size (8,683,872,901 bytes).
 
 4. Tap **Prepare iOS**. Androi decrypts and unpacks the firmware into its own storage (about 20 GB,
-   about 5 minutes on a recent phone, under 100 MB of RAM).
+   about 8 minutes on a Poco F7, under 100 MB of RAM; the app shows the time left).
 5. Tap **Start iOS** on Home.
 
 Something wrong? **Settings › Share logs** sends one ZIP: the device check, Androi's log, the

@@ -35,6 +35,15 @@ public class MainActivity extends NativeActivity {
 
     /** Cancels the download and deletes what was downloaded. */
     public void cancelDownload(String unused) { DownloadService.cancel(this); }
+    /** Back on Home: keep the activity, like the Home button. */
+    public void toBack(String unused) { runOnUiThread(() -> moveTaskToBack(true)); }
+    /** A fresh process for a fresh activity: the system starts it once this process is gone. A running
+     *  download stops here; its part stays, so Resume goes on from the same byte. */
+    public void restart(String unused) {
+        Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK); startActivity(i); }
+        Runtime.getRuntime().exit(0);
+    }
 
     /** Path of the downloaded firmware. */
     public String firmwarePath() { return DownloadService.target(this).getAbsolutePath(); }

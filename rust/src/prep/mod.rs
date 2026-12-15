@@ -22,7 +22,22 @@ pub const APP_OS: &str = "043-81658-026.dmg";
 
 /// What the preparation is doing, for the progress screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Step { Ramdisk, Decrypt, System, Cryptex, Done }
+pub enum Step { Ramdisk, Decrypt, System, Cryptex, Apps, Done }
+
+/// Seconds each part took on a Poco F7 (459 s in all): the bar moves at the same speed throughout.
+const WEIGHT: [(Step, f32); 5] = [(Step::Ramdisk, 3.0), (Step::Decrypt, 160.0), (Step::System, 220.0), (Step::Cryptex, 62.0), (Step::Apps, 15.0)];
+
+/// Turns each part's own progress into one fraction of the whole preparation.
+struct Bar<'a> { f: &'a mut dyn FnMut(Step, f32) }
+impl Bar<'_> {
+    fn set(&mut self, step: Step, done: u64, total: u64) {
+        let all: f32 = WEIGHT.iter().map(|w| w.1).sum();
+        let before: f32 = WEIGHT.iter().take_while(|w| w.0 != step).map(|w| w.1).sum();
+        let w = WEIGHT.iter().find(|w| w.0 == step).map_or(0.0, |w| w.1);
+        let k = (done as f32 / total.max(1) as f32).min(1.0);
+        (self.f)(step, ((before + w * k) / all).min(1.0));
+    }
+}
 
 /// Streams one member out of the IPSW, checking its CRC.
 pub fn unpack(f: &File, m: &zip::Member, out: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
@@ -122,34 +137,35 @@ pub fn decrypt(f: &File, m: &zip::Member, keys: &Path, fetch: &dyn Fn(&str) -> R
 
 /// Runs the whole preparation into `dir`. Work files go to `dir/tmp` and are removed after use,
 /// also when a step fails (they take gigabytes).
-pub fn prepare(ipsw: &File, dir: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, u64, u64)) -> Result<()> {
+/// `progress(step, fraction of the whole preparation)`.
+pub fn prepare(ipsw: &File, dir: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, f32)) -> Result<()> {
     let tmp = dir.join("tmp");
-    let r = steps(ipsw, dir, &tmp, fetch, progress);
+    let r = steps(ipsw, dir, &tmp, fetch, &mut Bar { f: &mut *progress });
     let _ = fs::remove_dir_all(&tmp);
     r?;
     fs::write(dir.join("prepared"), "22H124\n")?;
-    progress(Step::Done, 1, 1);
+    progress(Step::Done, 1.0);
     Ok(())
 }
 
-fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, u64, u64)) -> Result<()> {
+fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, bar: &mut Bar) -> Result<()> {
     let m = zip::members(f)?;
     fs::create_dir_all(tmp)?;
     let keys = dir.join("keys");
     let skip = |_: &str| false;
 
     let rd = tmp.join("ramdisk.im4p");
-    unpack(f, zip::find(&m, RAMDISK)?, &rd, &mut |a, b| progress(Step::Ramdisk, a, b))?;
+    unpack(f, zip::find(&m, RAMDISK)?, &rd, &mut |a, b| bar.set(Step::Ramdisk, a, b))?;
     replace(&dir.join("ramdisk"), |d| open_image(&rd)?.extract(d, &skip, &mut |_, _| {}))?;
     fs::remove_file(&rd)?;
 
     let root = dir.join("root");
     let img = tmp.join("os.dmg");
-    decrypt(f, zip::find(&m, OS)?, &keys, fetch, &img, &mut |a, b| progress(Step::Decrypt, a, b))?;
+    decrypt(f, zip::find(&m, OS)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Decrypt, a, b))?;
     replace(&root, |d| {
         let mut r = open_image(&img)?;
         let total = r.files;
-        r.extract(d, &skip, &mut |n, _| progress(Step::System, n, total))
+        r.extract(d, &skip, &mut |n, _| bar.set(Step::System, n, total))
     })?;
     fs::remove_file(&img)?;
 
@@ -157,8 +173,10 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     let cryptexes = root.join("private/preboot/Cryptexes");
     fs::create_dir_all(&cryptexes)?;
     let img = tmp.join("systemos.dmg");
-    decrypt(f, zip::find(&m, SYSTEM_OS)?, &keys, fetch, &img, &mut |a, b| progress(Step::Cryptex, a, b))?;
+    decrypt(f, zip::find(&m, SYSTEM_OS)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Cryptex, a, b))?;
+    bar.set(Step::Apps, 0, 1);
     replace(&cryptexes.join("OS"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
+    bar.set(Step::Apps, 2, 3);
     fs::remove_file(&img)?;
     let img = tmp.join("appos.dmg");
     unpack(f, zip::find(&m, APP_OS)?, &img, &mut |_, _| {})?;

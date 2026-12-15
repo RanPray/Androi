@@ -9,7 +9,8 @@ use std::sync::Mutex;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Idle,
-    Preparing { step: Step, done: u64, total: u64 },
+    /// `frac` of the whole preparation; `left` in seconds, once it can be guessed.
+    Preparing { step: Step, frac: f32, left: Option<u32> },
     Failed(String),
     Booting,
     /// androk ended: its exit code (0 when the program ran to the end).
@@ -43,21 +44,28 @@ fn prep_log(l: &str) {
 /// Unpacks the IPSW into `dir()`. `fetch` downloads the decryption key's URL.
 pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>) {
     if busy() { return; }
-    set(Phase::Preparing { step: Step::Ramdisk, done: 0, total: 1 });
+    set(Phase::Preparing { step: Step::Ramdisk, frac: 0.0, left: None });
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
         prep_log("preparing iOS 18.7.2 (22H124)");
-        let mut last = (Step::Done, 0u64);
-        let r = prep::prepare(&ipsw, &dir(), &fetch, &mut |step, done, total| {
-            set(Phase::Preparing { step, done, total });
-            let pct = done * 100 / total.max(1);
-            if (step, pct / 10) != last { last = (step, pct / 10); prep_log(&format!("{step:?} {pct}%")); }
+        let mut last = (Step::Done, 0u32);
+        let r = prep::prepare(&ipsw, &dir(), &fetch, &mut |step, frac| {
+            let s = t.elapsed().as_secs_f32();
+            set(Phase::Preparing { step, frac, left: remaining(s, frac) });
+            let pct = (frac * 100.0) as u32;
+            if (step, pct / 5) != last { last = (step, pct / 5); prep_log(&format!("{step:?} {pct}% at {s:.0} s")); }
         });
         match r {
             Ok(()) => { prep_log(&format!("done in {:.0} s", t.elapsed().as_secs_f32())); set(Phase::Idle); }
             Err(e) => { prep_log(&format!("failed: {e}")); set(Phase::Failed(e.to_string())); }
         }
     });
+}
+
+/// Seconds left, from the time so far: the bar's parts are weighted by time, so it moves evenly.
+/// No guess for the first 3% or 10 s.
+pub fn remaining(elapsed: f32, frac: f32) -> Option<u32> {
+    (frac >= 0.03 && elapsed >= 10.0 && frac < 1.0).then(|| (elapsed / frac * (1.0 - frac)) as u32)
 }
 
 /// Runs androk: the self-test, then the first iOS program. Output lines go to the boot screen.

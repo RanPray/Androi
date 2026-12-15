@@ -203,7 +203,12 @@ impl ApplicationHandler for App {
                 use winit::keyboard::{Key, NamedKey};
                 let back = matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack | NamedKey::Escape));
                 if back && event.state == ElementState::Pressed && !event.repeat {
-                    if !self.ui.back() { el.exit(); }
+                    if !self.ui.back() {
+                        #[cfg(target_os = "android")]
+                        android::to_back();
+                        #[cfg(not(target_os = "android"))]
+                        el.exit();
+                    }
                     self.wake();
                 }
             }
@@ -248,6 +253,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     logs::init();
     android::init(&app);
     log::info!("Android SDK {}", android::sdk());
-    let event_loop = EventLoop::builder().with_android_app(app.clone()).build().expect("event loop");
+    // The activity came back in a process that already ran one (closed from Recents while a download
+    // went on): winit allows one event loop per process, so start a fresh process.
+    let event_loop = match EventLoop::builder().with_android_app(app.clone()).build() {
+        Ok(e) => e,
+        Err(e) => { log::warn!("event loop: {e:?}, restarting"); android::restart(); return; }
+    };
     run(event_loop);
 }
