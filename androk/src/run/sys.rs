@@ -287,7 +287,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
         10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
-        472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x80 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
+        // unlinkat: AT_REMOVEDIR 0x80, AT_REMOVEDIR_DATALESS 0x100 (what rm uses).
+        472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
         12 => {
             let p = fs().host(cstr(a[0])?, true)?;
             if !p.is_dir() { return Err(ENOENT); }

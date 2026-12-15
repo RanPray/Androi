@@ -225,7 +225,9 @@ pub fn run(o: Options) -> Result<(), String> {
             LOG_FD = libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 900);
         }
     }
-    let fs = Fs { root: o.root.clone(), cwd: "/".into() };
+    // Absolute, so the host paths of open files (fchdir, F_GETPATH) map back under it.
+    let root = std::fs::canonicalize(&o.root).map_err(|e| format!("{}: {e}", o.root.display()))?;
+    let fs = Fs { root, cwd: "/".into() };
     let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
     let lse = hw & (1 << 8) != 0; // HWCAP_ATOMICS
     let pac = pac_off();
