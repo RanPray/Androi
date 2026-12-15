@@ -515,6 +515,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // Sessions and ids: one process group per program, led by itself.
         147 | 81 | 151 | 310 => ok(pid() as u64), // setsid, getpgrp, getpgid, getsid
         82 => ok(0),                              // setpgid
+        50 => ok(0),                              // setlogin
         23 | 126 | 127 | 181 | 182 | 183 | 311 => ok(0), // setuid, setreuid, setregid, setgid, setegid, seteuid, settid
         36 => ok(0),                              // sync
         60 => ok(unsafe { libc::umask(a[0] as u32) } as u64),

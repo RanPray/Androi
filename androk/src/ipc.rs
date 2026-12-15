@@ -267,6 +267,7 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
             Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
         }
         (Kobj::Host | Kobj::HostPriv, 225) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag
+        (Kobj::Task, 3403) => Reply::simple(0, &[]), // mach_ports_register (shortcut: not kept for lookup)
         (Kobj::Task, 3404) => Reply::ports(&[0, 0, 0], PORT_SEND), // mach_ports_lookup3: none registered
         (Kobj::Task, 3409) => Reply::port(*t().special.get(&(arg(msg, 0) as i32)).unwrap_or(&0), PORT_SEND), // task_get_special_port
         (Kobj::Task, 3410) => {
