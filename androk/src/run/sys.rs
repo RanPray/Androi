@@ -146,6 +146,7 @@ pub fn call(m: &mut libc::mcontext_t) {
         return;
     }
     let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
+    if n == 521 || n == 520 { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
     let r = bsd(n, a);
     if unsafe { TRACE } {
         let res = match r { Ok((v, _)) => format!("{v:#x}"), Err(e) => format!("errno {e}") };
