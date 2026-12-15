@@ -512,6 +512,17 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             // fsgetpath(buf, size, fsid, objid): not by inode yet.
             Err(ENOTSUP)
         }
+        // Sessions and ids: one process group per program, led by itself.
+        147 | 81 | 151 | 310 => ok(pid() as u64), // setsid, getpgrp, getpgid, getsid
+        82 => ok(0),                              // setpgid
+        23 | 126 | 127 | 181 | 182 | 183 | 311 => ok(0), // setuid, setreuid, setregid, setgid, setegid, seteuid, settid
+        36 => ok(0),                              // sync
+        60 => ok(unsafe { libc::umask(a[0] as u32) } as u64),
+        364 => ok(0),                             // lchown: files belong to Android's app user
+        37 => { // kill(pid, sig): this process only (no others yet)
+            if a[0] as i32 == pid() as i32 || a[0] == 0 { host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64) } else { Err(3) } // ESRCH
+        }
+        117 => { if a[1] != 0 { bytes(a[1], 144).fill(0); } ok(0) } // getrusage: nothing counted
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
         _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
             "vfs_purge", "sfi_ctl", "sfi_pidctl", "system_override", "telemetry", "log_data", "debug_syscall_reject",
