@@ -186,7 +186,8 @@ impl Builder {
         let name = props.get("name").map(cname).filter(|n| !n.is_empty()).unwrap_or_else(|| "device-tree".into());
         // Hardware no one drives here: without the nodes launchd loads no wifid or baseband
         // jobs that would wait forever (iDroid's reason).
-        let skip = name == "wlan" || name == "baseband";
+        // (and xART: without it there is no gigalocker to make, which needs the SEP).
+        let skip = name == "wlan" || name == "baseband" || name == "xART";
         match name.as_str() {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
