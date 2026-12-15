@@ -126,6 +126,15 @@ jobs:
             echo "exit code: $?" >> more.out
           done
           cat more.out
+          # Stage 3: launchd (pid 1 of the ramdisk) and a daemon, with a trace tail each.
+          for cmd in "/sbin/launchd" "/usr/sbin/syslogd"; do
+            echo "=== $cmd"
+            timeout 20 androk/target/release/androk --root ramdisk --trace --log stage3.log $cmd > stage3.out 2>&1
+            echo "exit code: $?"; tail -n 5 stage3.out
+            grep -v '_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 60
+            grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
+            rm stage3.log
+          done
           grep -v '^androk 0' more.log | sort | uniq -c | sort -rn | head -40
           rm -rf ramdisk
 
