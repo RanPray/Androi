@@ -223,7 +223,13 @@ fn msg(fd: i32, m: u64, flags: u64, send: bool) -> R {
 
 fn new_port() -> u64 { ipc::new_port() as u64 }
 
+thread_local! {
+    /// The guest's pc, lr, frame pointer and x16 at its last system call (for the dump).
+    pub static LAST: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
+}
+
 pub fn call(m: &mut libc::mcontext_t) {
+    LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
     let x = &mut m.regs;
     let num = x[16];
     if num as u32 as i32 == -3 || num as u32 as i32 == -4 {

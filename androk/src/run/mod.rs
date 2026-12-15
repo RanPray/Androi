@@ -208,6 +208,9 @@ extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
     let m = &uc.uc_mcontext;
     log(&format!("androk: thread {} at pc {:#x} lr {:#x} x16 {:#x}{}", unsafe { libc::gettid() }, m.pc, m.regs[30], m.regs[16], frames(m.regs[29])));
+    // In androk's own code (a call that waits): where the guest made that call.
+    let (pc, lr, fp, x16) = sys::LAST.with(|c| c.get());
+    if pc != 0 && !vm::inside(m.pc, 4) { log(&format!("androk:   guest call {} at pc {pc:#x} lr {lr:#x}{}", x16 as i64, frames(fp))); }
     if sig == 38 {
         let me = unsafe { libc::gettid() };
         for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
