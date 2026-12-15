@@ -106,6 +106,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libvulkan1 > /dev/null || true
           (cd rust && cargo build --release --bin androi-desktop)
           rust/target/release/androi-desktop --apfs ramdisk.dmg ramdisk
+          mkdir -p ramdisk/private/tmp ramdisk/private/var/tmp ramdisk/private/var/run
           rm ramdisk.dmg
 
       - name: Run /bin/expr 6 '*' 7 under androk
