@@ -142,9 +142,9 @@ cargo run --release -- --shot out.png --tab 0 --fw dl     # --tab 0..2, --setup 
 
 ## Research
 
-Androi studies two projects to learn how iOS can run outside an iPhone. **No code is copied from
-either.** They are read to understand how the problem is solved; Androi's code is its own and is
-written in Rust.
+Androi studies two projects to learn how iOS can run outside an iPhone. Androi is written in Rust.
+iDroid is GPL-3.0 like Androi, so Androi may adapt its code; every adapted part is listed under
+[Licenses](#licenses). Bergamota is only read, not copied.
 
 - **[iDroid](https://github.com/tiann/iDroid)** (GPL-3.0) runs iOS 27.2.1 for the iPhone 14 inside an
   Android app. Its kernel, `ikernel`, is about 43 files of C++ plus an assembly entry point; it traps
@@ -175,13 +175,14 @@ Parts and works Androi includes or builds on:
 | Lucide icons | `rust/assets/icons/` | ISC (`rust/assets/icons/LICENSE`), parts MIT (Feather) |
 | Rust crates: wgpu, winit, ab_glyph, resvg, bytemuck, pollster, png, libc, log, jni, android_logger | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 | Renderer base (scene, blur, present passes) | `rust/src/gfx.rs` | GPL-3.0, from the same author's [EditFly](https://github.com/RanPray/EditFly) |
+| Device check rules (kernel version from `uname`, CPU features from `AT_HWCAP`, the PAC key probe, which CPU features are required or emulated), ported to Rust from iDroid's setup code | `rust/src/device.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 
-Projects studied, with no code taken:
+Projects studied:
 
 | Project | License | Used for |
 | --- | --- | --- |
-| [iDroid](https://github.com/tiann/iDroid) | GPL-3.0; name and picture reserved (`TRADEMARKS.md`) | How iOS runs in an Android app: kernel replacement, seccomp traps, setup flow |
-| [Bergamota](https://github.com/ry-diffusion/Bergamota) | MIT; XNU patches APSL 2.0 | iPhone XR / iOS 18 firmware layout, cryptexes, arm64e on CPUs without PAC |
+| [iDroid](https://github.com/tiann/iDroid) | GPL-3.0; name and picture reserved (`TRADEMARKS.md`) | How iOS runs in an Android app: kernel replacement, seccomp traps, setup flow; device check ported (above) |
+| [Bergamota](https://github.com/ry-diffusion/Bergamota) | MIT; XNU patches APSL 2.0 | iPhone XR / iOS 18 firmware layout, cryptexes, arm64e on CPUs without PAC; no code taken |
 
 **Apple's software** is not part of this repository and is not distributed by it. The iOS firmware is
 Apple's; the app downloads it from Apple or uses a copy you provide, under Apple's license. iOS,

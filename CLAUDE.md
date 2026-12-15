@@ -7,7 +7,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 - Do not commit or push until the owner approves the change in chat. Finish and test first, then ask.
 - Version stays **0.1.0** (versionCode 1) until the owner confirms a new one.
 - Do not create GitHub Releases or push `v*` tags.
-- iDroid and Bergamota are references only: read them to learn how things work, never copy their code. Never use iDroid's name or picture.
+- iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota: reference only, do not copy.
 - Liquid Glass (port of QWEA0/Liquid-Glass-Android, MIT) is the UI style. No AI-slop design.
 - Device limits: arm64; RAM 4 GB minimum (saver mode), 6-8 GB recommended, below 4 GB unsupported; 50 GB free storage; older ARMv8.0 CPUs (Snapdragon 680 is only one example) supported in compatibility mode. Do not write "iOS 18" as if it were the only target.
 - Every license goes in README.md.

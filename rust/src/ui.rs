@@ -26,32 +26,39 @@ pub struct Draw<'a> {
     pub atlas: &'a mut Atlas,
     pub s: f32,
     glyphs: Vec<(f32, f32, crate::atlas::Glyph)>,
+    /// Page transition: horizontal offset (dp) and opacity of everything below the top layer.
+    pub ox: f32,
+    pub alpha: f32,
 }
 
 impl<'a> Draw<'a> {
     pub fn new(atlas: &'a mut Atlas, s: f32) -> Self {
-        Draw { f: Frame { clear: rgba(BG, 1.0), ..Default::default() }, atlas, s, glyphs: Vec::new() }
+        Draw { f: Frame { clear: rgba(BG, 1.0), ..Default::default() }, atlas, s, glyphs: Vec::new(), ox: 0.0, alpha: 1.0 }
+    }
+    fn push(&mut self, l: Layer, mut q: Quad) {
+        if !matches!(l, Layer::Top | Layer::TopUnder) { q.color[3] *= self.alpha; q.color2[3] *= self.alpha; }
+        self.list(l).push(q);
     }
     fn list(&mut self, l: Layer) -> &mut Vec<Quad> {
         match l { Layer::Scene => &mut self.f.scene, Layer::Under => &mut self.f.under, Layer::Over => &mut self.f.over, Layer::TopUnder => &mut self.f.under2, Layer::Top => &mut self.f.top }
     }
-    fn px(&self, x: f32, y: f32, w: f32, h: f32) -> [f32; 4] { [x * self.s, y * self.s, w * self.s, h * self.s] }
+    fn px(&self, x: f32, y: f32, w: f32, h: f32) -> [f32; 4] { [(x + self.ox) * self.s, y * self.s, w * self.s, h * self.s] }
 
     pub fn rect(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, c: [f32; 4]) {
         let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 0.0, 0.0, 0.0], ..Default::default() };
-        self.list(l).push(q);
+        self.push(l, q);
     }
     pub fn ring(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, c: [f32; 4]) {
         let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 0.0, 0.0, width * self.s], ..Default::default() };
-        self.list(l).push(q);
+        self.push(l, q);
     }
     pub fn grad(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, top: [f32; 4], bottom: [f32; 4]) {
         let q = Quad { rect: self.px(x, y, w, h), color: top, color2: bottom, params: [r * self.s, 2.0, 0.0, 0.0], ..Default::default() };
-        self.list(l).push(q);
+        self.push(l, q);
     }
     pub fn shadow(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, soft: f32, c: [f32; 4]) {
         let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 3.0, soft * self.s, 0.0], ..Default::default() };
-        self.list(l).push(q);
+        self.push(l, q);
     }
     pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, g: GlassStyle) { self.glass_in(false, x, y, w, h, r, g) }
     /// Glass above everything else (tab bar, toast).
@@ -63,7 +70,7 @@ impl<'a> Draw<'a> {
         list.push(Glass {
             rect,
             tint: g.tint,
-            params: [r * s, g.refract * s, g.frost, 1.0],
+            params: [r * s, g.refract * s, g.frost, if top { 1.0 } else { self.alpha }],
             extra: [g.bevel * s, g.dispersion, g.spec, g.press],
         });
     }
@@ -72,10 +79,10 @@ impl<'a> Draw<'a> {
         let s = self.s;
         let mut g = std::mem::take(&mut self.glyphs);
         g.clear();
-        let w = self.atlas.layout(f, px * s, t, x * s, y * s + self.atlas.ascent(f, px * s), &mut g);
+        let w = self.atlas.layout(f, px * s, t, (x + self.ox) * s, y * s + self.atlas.ascent(f, px * s), &mut g);
         for (gx, gy, gl) in &g {
             let q = Quad { rect: [gx + gl.ox, gy + gl.oy, gl.w, gl.h], uv: gl.uv, color: c, params: [0.0, 1.0, 0.0, 0.0], ..Default::default() };
-            self.list(l).push(q);
+            self.push(l, q);
         }
         self.glyphs = g;
         w / s
@@ -107,8 +114,8 @@ impl<'a> Draw<'a> {
     }
     pub fn icon(&mut self, l: Layer, name: &'static str, x: f32, y: f32, size: f32, c: [f32; 4]) {
         let g = self.atlas.icon(name, size * self.s);
-        let q = Quad { rect: [(x * self.s).round(), (y * self.s).round(), g.w, g.h], uv: g.uv, color: c, params: [0.0, 1.0, 0.0, 0.0], ..Default::default() };
-        self.list(l).push(q);
+        let q = Quad { rect: [((x + self.ox) * self.s).round(), (y * self.s).round(), g.w, g.h], uv: g.uv, color: c, params: [0.0, 1.0, 0.0, 0.0], ..Default::default() };
+        self.push(l, q);
     }
     /// The Androi logo (two phone cards), `size` dp square.
     pub fn logo(&mut self, l: Layer, x: f32, y: f32, size: f32) {
@@ -210,6 +217,14 @@ pub struct Ui {
     pub tab: usize,
     lens: Spring,
     lens_press: Spring,
+    /// Page transition 0 -> 1 and the side the new page comes from.
+    trans: Spring,
+    trans_dir: f32,
+    /// Press feedback of the last touched control.
+    press: Spring,
+    pressed_a: Action,
+    knobs: [Spring; 3],
+    prog: f32,
     pub scroll: [Scroll; 4],
     hits: Vec<Hit>,
     touch: Option<Touch>,
@@ -234,6 +249,12 @@ impl Ui {
             tab: 0,
             lens: Spring::new(0.0, 420.0, 30.0),
             lens_press: Spring::new(0.0, 500.0, 40.0),
+            trans: Spring::new(1.0, 170.0, 26.0),
+            trans_dir: 1.0,
+            press: Spring::new(0.0, 600.0, 40.0),
+            pressed_a: Action::None,
+            knobs: [Spring::new(0.0, 380.0, 30.0); 3],
+            prog: 0.0,
             scroll: [Scroll::default(); 4],
             hits: Vec::new(),
             touch: None,
@@ -247,6 +268,7 @@ impl Ui {
             poll: 0.0,
         };
         ui.load_settings();
+        for i in 0..3 { ui.knobs[i] = Spring::new(ui.toggles[i] as u8 as f32, 380.0, 30.0); }
         ui
     }
 
@@ -274,15 +296,23 @@ impl Ui {
 
     pub fn toast(&mut self, msg: &str) { self.toast = Some((msg.to_string(), 2.6)); }
 
+    /// Starts the slide-and-fade into a new page; `dir` +1 comes from the right.
+    fn go(&mut self, dir: f32) {
+        self.trans = Spring { x: 0.0, v: 0.0, target: 1.0, ..self.trans };
+        self.trans_dir = dir;
+    }
+
     pub fn set_tab(&mut self, i: usize) {
-        self.tab = i.min(2);
+        let i = i.min(2);
+        if i != self.tab { self.go(if i > self.tab { 1.0 } else { -1.0 }); }
+        self.tab = i;
         self.lens.target = self.tab as f32;
     }
 
     /// Back key: one setup step back, or Home; false when the app should close.
     pub fn back(&mut self) -> bool {
         match self.screen {
-            Screen::Setup(n) if n > 0 => { self.screen = Screen::Setup(n - 1); true }
+            Screen::Setup(n) if n > 0 => { self.screen = Screen::Setup(n - 1); self.go(-1.0); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
             _ => false,
         }
@@ -302,7 +332,10 @@ impl Ui {
 
     pub fn update(&mut self, dt: f32) -> bool {
         self.time += dt;
-        let mut moving = self.lens.step(dt) | self.lens_press.step(dt);
+        let mut moving = self.lens.step(dt) | self.lens_press.step(dt) | self.trans.step(dt) | self.press.step(dt);
+        for k in &mut self.knobs { moving |= k.step(dt); }
+        let want = match self.fw { State::Downloading { done, .. } => done as f32 / firmware::SIZE as f32, _ => 0.0 };
+        self.prog += (want - self.prog) * (1.0 - (-dt * 6.0).exp());
         for s in &mut self.scroll { moving |= s.step(dt); }
         if let Some((_, t)) = &mut self.toast {
             *t -= dt;
@@ -339,7 +372,11 @@ impl Ui {
             0 => {
                 if self.touch.is_some() { return; }
                 let hit = self.hits.iter().rposition(|h| x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
-                if matches!(hit.map(|i| self.hits[i].a), Some(Action::Tab(_))) { self.lens_press.target = 1.0; }
+                match hit.map(|i| self.hits[i].a) {
+                    Some(Action::Tab(_)) => self.lens_press.target = 1.0,
+                    Some(a) => { self.pressed_a = a; self.press.target = 1.0; }
+                    None => {}
+                }
                 let p = self.page();
                 self.scroll[p].vel = 0.0;
                 self.touch = Some(Touch { id, x0: x, y0: y, y, t: 0.0, drag: false, hit });
@@ -350,7 +387,7 @@ impl Ui {
                 if t.id != id { return; }
                 if !t.drag && ((y - t.y0).abs() > 8.0 || (x - t.x0).abs() > 8.0) {
                     t.drag = true;
-                    if !matches!(t.hit.map(|i| self.hits[i].a), Some(Action::Tab(_))) { t.hit = None; }
+                    if !matches!(t.hit.map(|i| self.hits[i].a), Some(Action::Tab(_))) { t.hit = None; self.press.target = 0.0; }
                 }
                 if let Some(Action::Tab(_)) = t.hit.map(|i| self.hits[i].a) {
                     // Dragging across the tab bar moves the lens with the finger.
@@ -373,6 +410,7 @@ impl Ui {
                 let Some(t) = self.touch.take() else { return };
                 if t.id != id { self.touch = Some(t); return; }
                 self.lens_press.target = 0.0;
+                self.press.target = 0.0;
                 let p = self.page();
                 self.scroll[p].dragging = false;
                 if let Some(i) = t.hit {
@@ -393,7 +431,7 @@ impl Ui {
     fn act(&mut self, a: Action) {
         log::info!("action {a:?}");
         match a {
-            Action::Next => if let Screen::Setup(n) = self.screen { self.screen = Screen::Setup((n + 1).min(3)); self.scroll[PAGE_SETUP].y = 0.0; },
+            Action::Next => if let Screen::Setup(n) = self.screen { self.screen = Screen::Setup((n + 1).min(3)); self.scroll[PAGE_SETUP].y = 0.0; self.go(1.0); },
             Action::Back => { self.back(); }
             Action::Recheck => { let (g, v) = self.gpu.clone(); self.set_gpu(&g, v); self.toast("Checked again"); }
             Action::DevOptions => {
@@ -425,9 +463,10 @@ impl Ui {
                 let _ = std::fs::write(crate::data_dir().join("setup_done"), "1");
                 self.screen = Screen::Main;
                 self.set_tab(0);
+                self.go(1.0);
             }
             Action::Tab(n) => self.set_tab(n),
-            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.save_settings(); }
+            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings(); }
             Action::Serial => {
                 let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
                 let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
@@ -443,7 +482,7 @@ impl Ui {
                 println!("{}", crate::logs::path().display());
                 let _ = t;
             }
-            Action::RedoSetup => { self.screen = Screen::Setup(0); }
+            Action::RedoSetup => { self.screen = Screen::Setup(0); self.scroll[PAGE_SETUP].y = 0.0; self.go(-1.0); }
             Action::Source => {
                 #[cfg(target_os = "android")]
                 crate::android::open_url("https://github.com/RanPray/Androi");
@@ -467,13 +506,16 @@ impl Ui {
     pub fn build(&mut self, d: &mut Draw) {
         self.hits.clear();
         wallpaper(d, self.w, self.h);
+        let t = self.trans.x;
+        d.ox = (1.0 - t) * self.trans_dir * 32.0;
+        d.alpha = t.clamp(0.0, 1.0);
         match self.screen {
             Screen::Setup(n) => self.setup(d, n),
-            Screen::Main => {
-                match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) }
-                self.tab_bar(d);
-            }
+            Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
         }
+        d.ox = 0.0;
+        d.alpha = 1.0;
+        if self.screen == Screen::Main { self.tab_bar(d); }
         if let Some((msg, t)) = self.toast.clone() {
             let a = (t / 0.25).min(1.0);
             let w = d.measure(14.0, FontW::Bold, &msg).min(self.w - 64.0) + 36.0;
@@ -486,9 +528,8 @@ impl Ui {
 
     fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, a: Action) { self.hits.push(Hit { x, y, w, h, a }); }
 
-    fn pressed(&self, a: Action) -> bool {
-        self.touch.as_ref().and_then(|t| t.hit).map(|i| self.hits.get(i).map(|h| h.a)) == Some(Some(a))
-    }
+    /// How far `a` is pressed in (0..1); springs back after release.
+    fn pressed(&self, a: Action) -> f32 { if a != Action::None && self.pressed_a == a { self.press.x.max(0.0) } else { 0.0 } }
 
     /// Glass card with a soft shadow under it.
     fn card(&self, d: &mut Draw, x: f32, y: f32, w: f32, h: f32) {
@@ -499,9 +540,13 @@ impl Ui {
     fn button(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, label: &str, icon: Option<&'static str>, kind: u8, a: Action) {
         // kind 0 primary (green), 1 secondary glass, 2 disabled, 3 danger
         let h = 52.0;
-        let p = self.pressed(a) && kind != 2;
+        let p = if kind != 2 { self.pressed(a) } else { 0.0 };
+        // Pressed buttons sink in a little.
+        let k = 0.02 * p;
+        let (x, y, w) = (x + w * k, y + h * k, w * (1.0 - 2.0 * k));
+        let h = h * (1.0 - 2.0 * k);
         let st = match kind { 0 => GlassStyle::tinted(GREEN, 0.95), 3 => GlassStyle::tinted(RED, 0.35), _ => GlassStyle::card() };
-        let st = GlassStyle { press: if p { 1.0 } else { 0.0 }, ..st };
+        let st = GlassStyle { press: p, ..st };
         d.shadow(Layer::Under, x, y + 5.0, w, h, 26.0, 14.0, rgba(0x000000, 0.25));
         d.glass(x, y, w, h, 26.0, st);
         let c = match kind { 2 => rgba(INK, 0.38), 0 => rgba(0x06140C, 1.0), _ => rgba(INK, 1.0) };
@@ -627,7 +672,7 @@ impl Ui {
         d.para(Layer::Over, x + 18.0, y + 38.0, 15.0, FontW::Medium, rgba(INK, 0.95), "Developer options › turn on \"Disable child process restrictions\".", w - 36.0);
         let open = Action::DevOptions;
         let p = self.pressed(open);
-        d.glass(x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.glass(x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         d.icon(Layer::Over, "settings", x + w / 2.0 - 92.0, y + 103.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + w / 2.0 - 68.0, y + 103.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Open Developer options");
         self.hit(x + 18.0, y + 92.0, w - 36.0, 42.0, open);
@@ -645,7 +690,7 @@ impl Ui {
         }
         let share = Action::ShareAdb;
         let p = self.pressed(share);
-        d.glass(x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.glass(x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         d.icon(Layer::Over, "share-2", x + w / 2.0 - 70.0, y2 + 153.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + w / 2.0 - 46.0, y2 + 153.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Share commands");
         self.hit(x + 18.0, y2 + 142.0, w - 36.0, 42.0, share);
@@ -678,8 +723,9 @@ impl Ui {
         let half = (w - 48.0) / 2.0;
         match &st {
             State::Downloading { done, paused } => {
-                let k = *done as f32 / firmware::SIZE as f32;
-                let label = if *paused { "Waiting for the network".to_string() } else { format!("Downloading · {} of {}", firmware::gb(*done), firmware::gb(firmware::SIZE)) };
+                let k = self.prog.clamp(0.0, 1.0);
+                let shown = (k as f64 * firmware::SIZE as f64) as u64;
+                let label = if *paused { "Waiting for the network".to_string() } else { format!("Downloading · {} of {}", firmware::gb(shown.min(*done)), firmware::gb(firmware::SIZE)) };
                 d.text(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &label);
                 let pct = format!("{:.0}%", k * 100.0);
                 let pw = d.measure(14.0, FontW::Bold, &pct);
@@ -705,14 +751,14 @@ impl Ui {
                 d.text(Layer::Over, x + 18.0, sy + 6.0, 13.5, FontW::Medium, rgba(note.1, 1.0), note.0);
                 let dl = Action::Download;
                 let p = self.pressed(dl);
-                d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(GREEN, 0.95) });
+                d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p, ..GlassStyle::tinted(GREEN, 0.95) });
                 d.icon(Layer::Over, "download", x + 18.0 + half / 2.0 - 46.0, sy + 47.0, 18.0, rgba(0x06140C, 1.0));
                 d.text(Layer::Over, x + 18.0 + half / 2.0 - 22.0, sy + 47.0, 15.0, FontW::Bold, rgba(0x06140C, 1.0), "Download");
                 self.hit(x + 18.0, sy + 34.0, half, 46.0, dl);
                 let im = Action::Import;
                 let p = self.pressed(im);
                 let ix = x + 30.0 + half;
-                d.glass(ix, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+                d.glass(ix, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
                 d.icon(Layer::Over, "file-up", ix + half / 2.0 - 52.0, sy + 47.0, 18.0, rgba(INK, 1.0));
                 d.text(Layer::Over, ix + half / 2.0 - 28.0, sy + 47.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Import IPSW");
                 self.hit(ix, sy + 34.0, half, 46.0, im);
@@ -723,7 +769,7 @@ impl Ui {
 
     fn small_button(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, label: &str, icon: &'static str, a: Action) {
         let p = self.pressed(a);
-        d.glass(x, y, w, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.glass(x, y, w, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         let tw = d.measure(15.0, FontW::Bold, label) + 26.0;
         d.icon(Layer::Over, icon, x + (w - tw) / 2.0, y + 12.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + (w - tw) / 2.0 + 26.0, y + 11.0, 15.0, FontW::Bold, rgba(INK, 1.0), label);
@@ -771,7 +817,7 @@ impl Ui {
         let by = y + 176.0;
         let a = Action::Start;
         let p = self.pressed(a);
-        d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.06) });
+        d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.06) });
         d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, 0.45));
         d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, 0.45), "Start iOS");
         self.hit(x + 20.0, by, w - 40.0, 52.0, a);
@@ -865,7 +911,8 @@ impl Ui {
                         Row::Danger(ic, t, a) => (*ic, *t, String::new(), *a, true),
                         _ => unreachable!(),
                     };
-                    if a != Action::None && self.pressed(a) { d.rect(Layer::Over, x + 4.0, ry + 2.0, w - 8.0, rh - 4.0, 20.0, rgba(0xFFFFFF, 0.08)); }
+                    let pa = self.pressed(a).min(1.0);
+                    if pa > 0.01 { d.rect(Layer::Over, x + 4.0, ry + 2.0, w - 8.0, rh - 4.0, 20.0, rgba(0xFFFFFF, 0.08 * pa)); }
                     let c = if danger { RED } else { INK };
                     d.icon(Layer::Over, ic, x + 18.0, ry + 15.0, 20.0, rgba(c, 0.95));
                     d.text(Layer::Over, x + 52.0, ry + 15.0, 16.0, FontW::Medium, rgba(c, 1.0), t);
@@ -880,9 +927,15 @@ impl Ui {
                     let sub = d.wrap(12.5, FontW::Medium, s, w - 110.0).into_iter().next().unwrap_or_default();
                     d.text(Layer::Over, x + 18.0, ry + 36.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &sub);
                     let (tx, ty) = (x + w - 18.0 - 51.0, ry + (rh - 31.0) / 2.0);
-                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, if *on { rgba(GREEN, 1.0) } else { rgba(0xFFFFFF, 0.16) });
-                    d.shadow(Layer::Over, tx + if *on { 22.0 } else { 2.0 }, ty + 3.0, 27.0, 27.0, 13.5, 3.0, rgba(0x000000, 0.3));
-                    d.rect(Layer::Over, tx + if *on { 22.0 } else { 2.0 }, ty + 2.0, 27.0, 27.0, 13.5, rgba(0xFFFFFF, 1.0));
+                    let kn = match a { Action::Toggle(i) => self.knobs[*i].x, _ => *on as u8 as f32 };
+                    let f = kn.clamp(0.0, 1.0);
+                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, rgba(0xFFFFFF, 0.16 * (1.0 - f)));
+                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, rgba(GREEN, f));
+                    // The knob stretches while held, like iOS.
+                    let kw = 27.0 + 6.0 * self.pressed(*a).min(1.0);
+                    let kx = tx + 2.0 + (47.0 - kw) * kn;
+                    d.shadow(Layer::Over, kx, ty + 3.0, kw, 27.0, 13.5, 3.0, rgba(0x000000, 0.3));
+                    d.rect(Layer::Over, kx, ty + 2.0, kw, 27.0, 13.5, rgba(0xFFFFFF, 1.0));
                     self.hit(x, ry, w, rh, *a);
                 }
             }
