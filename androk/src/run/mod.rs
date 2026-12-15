@@ -260,6 +260,7 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 pub fn run(o: Options) -> Result<(), String> {
     unsafe {
         TRACE = o.trace;
+        crate::ipc::TRACE.store(o.trace, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
             let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;
             LOG_FD = libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 900);

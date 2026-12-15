@@ -275,8 +275,12 @@ fn u32_at(b: &[u8], at: usize) -> u32 { b.get(at..at + 4).map_or(0, |x| u32::fro
 fn put32(b: &mut [u8], at: usize, v: u32) { b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
 
 /// Sends with the lock held. A message to a kernel port is answered at once, into the reply port.
+/// --trace: messages and paths are logged too.
+pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn send(m: &Msg) -> u64 {
     let [bits, _, remote, local, _, id] = m.header;
+    if TRACE.load(Relaxed) { log(&format!("send id {id} ({}) to {remote:#x}, reply {local:#x}, {} bytes", crate::names::mig(id), m.send_size)); }
     let size = m.send_size.max(24);
     if size % 4 != 0 { return SEND_INVALID_HEADER; }
     let mut msg = unsafe { std::slice::from_raw_parts(m.buf as *const u8, size as usize) }.to_vec();
