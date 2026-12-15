@@ -532,6 +532,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         36 => ok(0),                              // sync
         60 => ok(unsafe { libc::umask(a[0] as u32) } as u64),
         364 => ok(0),                             // lchown: files belong to Android's app user
+        55 => { // reboot(howto, msg): launchd's panic path; log why and stop
+            let m = cstr(a[1]).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            log(&format!("androk: reboot {:#x}: {m}", a[0]));
+            unsafe { libc::_exit(0) }
+        }
         37 => { // kill(pid, sig): guest processes are host processes
             let p = a[0] as i32;
             let target = if p == pid() as i32 || p == 0 { unsafe { libc::getpid() } } else { host_pid(p) };
