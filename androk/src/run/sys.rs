@@ -180,6 +180,10 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         16 | 24 => { let p = new_port(); unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
         33..=39 => OK,                       // semaphores: one thread, nothing to wait for
+        76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
+            Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
+            None => 15, // KERN_INVALID_NAME
+        },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
         31 | 32 => ipc::mach_msg(a), // mach_msg_trap, mach_msg_overwrite_trap
         47 => ipc::mach_msg2(a),
