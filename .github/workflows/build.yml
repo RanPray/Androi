@@ -115,6 +115,16 @@ jobs:
           echo "exit code: $?" >> expr.out
           cat expr.out
           tail -n 80 androk.log
+          # More programs from the ramdisk: each one's output, exit code and androk's notes.
+          for cmd in "/bin/cat /System/Library/CoreServices/SystemVersion.plist" "/bin/mkdir /tmp/androi-test" \
+                     "/bin/mv /tmp/androi-test /tmp/androi-moved" "/bin/rm -r /tmp/androi-moved" \
+                     "/usr/bin/sed -n 3,6p /System/Library/CoreServices/SystemVersion.plist" "/bin/ln -s /x /tmp/androi-link"; do
+            echo "=== $cmd" | tee -a more.out
+            timeout 60 androk/target/release/androk --root ramdisk --log more.log $cmd >> more.out 2>&1
+            echo "exit code: $?" >> more.out
+          done
+          cat more.out
+          grep -v '^androk 0' more.log | sort | uniq -c | sort -rn | head -40
           rm -rf ramdisk
 
       - uses: actions/upload-artifact@v4
@@ -123,6 +133,8 @@ jobs:
           name: androk-logs
           path: |
             selftest.log
+            more.out
+            more.log
             expr.out
             androk.log
 
