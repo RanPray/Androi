@@ -615,6 +615,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             answer(v, a[2], a[3])
         }
         274 => answer(sysctl_name(&bytes(a[0], a[1])[..]).or_else(|| { log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(bytes(a[0], a[1])))); None }), a[2], a[3]),
+        142 => { // gethostuuid(uuid, timeout): IOPlatformUUID's bytes (iokit.rs)
+            let u: [u8; 16] = [0x6B, 0x0E, 0x3C, 0x9A, 0x08, 0x41, 0x4F, 0x2A, 0x9C, 0x11, 0xA1, 0x98, 0x4A, 0x00, 0x00, 0x01];
+            unsafe { *(a[0] as *mut [u8; 16]) = u };
+            Ok((0, 0))
+        }
         294 => { // shared_region_check_np: the cache's base; -1 means dyld is done with map_with_linking_np
             if a[0] == u64::MAX { return ok(0); }
             let b = super::cache::BASE.load(std::sync::atomic::Ordering::Relaxed);
