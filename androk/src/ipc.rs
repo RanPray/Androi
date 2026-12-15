@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -508,6 +508,19 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // semaphore_create(policy, value): the semaphore traps need no state with one thread.
         (Kobj::Task, 3418) => Reply::port(kernel_port(Kobj::Semaphore), PORT_SEND),
         (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
+        (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
+        // IOKit, first steps: no services yet. Each lookup is logged with what it asks for.
+        (Kobj::IoMain, 2804 | 2873 | 2880 | 2881 | 2809) => {
+            let d = data_of(msg);
+            let n = (get32(d, 0) as usize).min(d.len().saturating_sub(4));
+            let what: String = String::from_utf8_lossy(&d[4..4 + n]).chars().filter(|c| !c.is_control()).take(300).collect();
+            log(&format!("androk: IOKit {} {what}: none", crate::names::mig(id)));
+            match id { 2804 | 2881 => Reply::port(kernel_port(Kobj::IoIterator), PORT_SEND), _ => Reply::port(0, PORT_SEND) }
+        }
+        (Kobj::IoMain, 2877) => Reply::simple(0, &u32s(&[0, 0])), // io_server_version
+        (Kobj::IoIterator, 2802) => Reply::port(0, PORT_SEND), // io_iterator_next: the end
+        (Kobj::IoIterator, 2803) => Reply::simple(0, &[]),     // io_iterator_reset
+        (Kobj::IoIterator, 2834) => Reply::simple(0, &1u32.to_le_bytes()), // io_iterator_is_valid
         (Kobj::Task, 4817) => make_entry(kdata, msg),
         (Kobj::Task, 4811) => vm_map(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
