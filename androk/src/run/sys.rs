@@ -245,47 +245,69 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
     }
 }
 
-fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> {
-    let s = |v: &str| { let mut b = v.as_bytes().to_vec(); b.push(0); Some(b) };
-    let i = |v: i32| Some(v.to_le_bytes().to_vec());
-    let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) } as i32;
-    match name {
-        b"kern.osproductversion" => s("18.7.2"),
-        b"kern.osversion" => s("22H124"),
-        b"kern.osrelease" => s("24.6.0"),
-        b"kern.ostype" => s("Darwin"),
-        b"kern.hostname" => s("iPhone"),
-        b"hw.machine" => s("iPhone11,8"),
-        b"hw.model" => s("N841AP"),
-        b"hw.ncpu" | b"hw.activecpu" | b"hw.logicalcpu" | b"hw.physicalcpu" | b"hw.logicalcpu_max" | b"hw.physicalcpu_max" => i(ncpu),
-        b"hw.pagesize" | b"vm.pagesize" => i(16384),
-        b"hw.memsize" => Some((unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 }).to_le_bytes().to_vec()),
-        b"hw.cputype" => i(0x0100_000c),
-        b"hw.cpusubtype" => i(2),
-        b"hw.cpufamily" => i(0x07d34b9f),
-        b"kern.bootargs" | b"hw.osenvironment" | b"kern.bootobjectspath" => s(""),
-        b"kern.osreleasetype" => s("User"),
-        b"hw.targettype" => s("N841"),
-        b"kern.maxproc" => i(2000),
-        b"kern.maxfiles" => i(150000),
-        b"kern.maxfilesperproc" => i(10240),
-        b"kern.maxprocperuid" => i(1000),
-        b"kern.initproc_spawned" => i(1),
-        b"kern.minimalboot" | b"kern.willshutdown" | b"kern.willuserspacereboot" | b"kern.darkboot" | b"kern.roots_installed"
-        | b"security.mac.asp.willshutdown" => i(0),
-        b"security.mac.amfi.developer_mode_status" => i(1),
-        _ => None,
-    }
-}
 
 /// Names name2oid can hand out; their oid is [0x7fff, index].
-const NAMES: &[&str] = &["kern.osproductversion", "kern.osversion", "kern.osrelease", "kern.ostype", "kern.hostname",
-    "hw.machine", "hw.model", "hw.ncpu", "hw.activecpu", "hw.logicalcpu", "hw.physicalcpu", "hw.logicalcpu_max",
-    "hw.physicalcpu_max", "hw.pagesize", "vm.pagesize", "hw.memsize", "hw.cputype", "hw.cpusubtype", "hw.cpufamily", "kern.bootargs",
-    "hw.osenvironment", "kern.bootobjectspath", "kern.osreleasetype", "hw.targettype", "kern.maxproc", "kern.maxfiles",
-    "kern.maxfilesperproc", "kern.maxprocperuid", "kern.initproc_spawned", "kern.minimalboot", "kern.willshutdown",
-    "kern.willuserspacereboot", "kern.darkboot", "kern.roots_installed", "security.mac.asp.willshutdown",
-    "security.mac.amfi.developer_mode_status"];
+fn st(v: &str) -> Vec<u8> { let mut b = v.as_bytes().to_vec(); b.push(0); b }
+fn i32v(v: i32) -> Vec<u8> { v.to_le_bytes().to_vec() }
+fn i64v(v: i64) -> Vec<u8> { v.to_le_bytes().to_vec() }
+fn ncpu() -> i32 { unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) as i32 } }
+fn memsize() -> i64 { unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as i64 * libc::sysconf(libc::_SC_PAGESIZE) as i64 } }
+/// The host's boot time as a Darwin timeval (seconds, microseconds).
+fn boottime() -> Vec<u8> {
+    let t = |c| { let mut ts: libc::timespec = unsafe { std::mem::zeroed() }; unsafe { libc::clock_gettime(c, &mut ts) }; ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1000 };
+    let us = t(libc::CLOCK_REALTIME) - t(libc::CLOCK_BOOTTIME);
+    [us / 1_000_000, us % 1_000_000].iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+fn hwcap(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP) } & bit != 0) as i32 }
+
+/// Named sysctls; name2oid gives each the oid [0x7fff, index]. Values for an iPhone XR on iOS 18.7.2;
+/// the list after iDroid's kernel/bsd_sysctl.cpp (GPL-3.0).
+const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
+    ("kern.ostype", || st("Darwin")), ("kern.osrelease", || st("24.6.0")), ("kern.osrevision", || i32v(199506)),
+    ("kern.osversion", || st("22H124")), ("kern.osproductversion", || st("18.7.2")), ("kern.osproductversioncompat", || st("18.7.2")),
+    ("kern.osreleasetype", || st("User")), ("kern.osbuildconfig", || st("user")), ("kern.hostname", || st("iPhone")),
+    ("kern.hostid", || i32v(0)), ("kern.maxvnodes", || i32v(150000)), ("kern.maxproc", || i32v(2000)), ("kern.maxfiles", || i32v(150000)),
+    ("kern.maxfilesperproc", || i32v(10240)), ("kern.maxprocperuid", || i32v(1000)), ("kern.argmax", || i32v(1048576)),
+    ("kern.securelevel", || i32v(0)), ("kern.usrstack64", || i64v(0x1_7000_0000)), ("kern.secure_kernel", || i32v(1)),
+    ("kern.development", || i32v(0)), ("kern.num_tasks", || i32v(4096)), ("kern.num_threads", || i32v(20480)),
+    ("kern.wq_max_threads", || i32v(512)), ("kern.uuid", || st("2E2AB47B-9C29-3D5B-9F11-2F6E6C2C1A27")),
+    ("kern.bootsessionuuid", || st("6F1B2B7C-34A4-4E0C-9B0A-1D4D8E2A9C10")), ("kern.osvariant_status", || i64v(0)),
+    ("kern.dyld_system_flags", || i64v(0)), ("kern.dyld_flags", || i64v(0)), ("kern.monotonicclock", || i32v(1)),
+    ("kern.monotonicclock_rate_usecs", || i32v(1)), ("kern.tcsm_available", || i32v(0)),
+    ("kern.exclaves_status", || i32v(0xFF)), // EXCLAVES_STATUS_NOT_SUPPORTED
+    ("kern.exclaves_relaxed_requirements", || i32v(1)), ("kern.initproc_spawned", || i32v(1)),
+    ("kern.minimalboot", || i32v(0)), ("kern.willshutdown", || i32v(0)), ("kern.willuserspacereboot", || i32v(0)),
+    ("kern.darkboot", || i32v(0)), ("kern.roots_installed", || i32v(0)), ("kern.bootargs", || st("")),
+    ("kern.bootobjectspath", || st("")), ("kern.prng.user_reseed_count", || i64v(0)), ("kern.memorystatus_level", || i32v(80)),
+    ("kern.waketime", || vec![0; 16]), ("kern.boottime", boottime),
+    ("hw.osenvironment", || st("")), ("hw.target", || st("N841AP")), ("hw.targettype", || st("N841")),
+    ("hw.jetsam_properties_product_type", || st("N841")), ("hw.ephemeral_storage", || i32v(0)),
+    ("hw.features.allows_security_research", || i32v(0)), ("hw.machine", || st("iPhone11,8")), ("hw.model", || st("N841AP")),
+    ("hw.product", || st("iPhone11,8")), ("hw.ncpu", || i32v(ncpu())), ("hw.availcpu", || i32v(ncpu())), ("hw.activecpu", || i32v(ncpu())),
+    ("hw.physicalcpu", || i32v(ncpu())), ("hw.physicalcpu_max", || i32v(ncpu())), ("hw.logicalcpu", || i32v(ncpu())),
+    ("hw.logicalcpu_max", || i32v(ncpu())), ("hw.byteorder", || i32v(1234)), ("hw.pagesize", || i64v(16384)),
+    ("hw.pagesize32", || i64v(16384)), ("vm.pagesize", || i32v(16384)), ("hw.memsize", || i64v(memsize())),
+    ("hw.physmem", || i32v(memsize().min(0x7fff_ffff) as i32)), ("hw.usermem", || i32v(memsize().min(0x7fff_ffff) as i32)),
+    ("hw.cputype", || i32v(0x0100_000c)), ("hw.cpusubtype", || i32v(2)), ("hw.cpu64bit_capable", || i32v(1)),
+    ("hw.cpufamily", || i32v(0x07d3_4b9f)), ("hw.cpusubfamily", || i32v(2)), ("hw.cachelinesize", || i64v(128)),
+    ("hw.l1icachesize", || i64v(131072)), ("hw.l1dcachesize", || i64v(131072)), ("hw.l2cachesize", || i64v(8388608)),
+    ("hw.tbfrequency", || i64v(24_000_000)), ("hw.nperflevels", || i32v(1)), ("hw.perflevel0.name", || st("Performance")),
+    ("hw.perflevel0.physicalcpu", || i32v(ncpu())), ("hw.perflevel0.logicalcpu", || i32v(ncpu())),
+    ("hw.perflevel0.physicalcpu_max", || i32v(ncpu())), ("hw.perflevel0.logicalcpu_max", || i32v(ncpu())),
+    ("hw.optional.arm64", || i32v(1)), ("hw.optional.neon", || i32v(1)), ("hw.optional.floatingpoint", || i32v(1)),
+    ("hw.optional.armv8_crc32", || i32v(hwcap(libc::HWCAP_CRC32))), ("hw.optional.armv8_1_atomics", || i32v(hwcap(libc::HWCAP_ATOMICS))),
+    ("hw.optional.armv8_2_fhm", || i32v(0)), ("hw.optional.armv8_2_sha3", || i32v(0)), ("hw.optional.armv8_2_sha512", || i32v(0)),
+    ("hw.optional.armv8_3_compnum", || i32v(hwcap(libc::HWCAP_FCMA))), ("hw.optional.amx_version", || i32v(0)),
+    ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
+    ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
+    ("vm.malloc_ranges", || st("0x400000000:0x500000000 0x780000000:0xfc0000000")),
+    ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
+    ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
+    ("security.mac.asp.willshutdown", || i32v(0)), ("security.mac.amfi.developer_mode_status", || i32v(1)),
+    ("security.mac.sandbox.sentinel", || st(".sb-00000000")),
+];
+
+fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> { SYSCTLS.iter().find(|(n, _)| n.as_bytes() == name).map(|(_, f)| f()) }
 
 fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
     let name: &[u8] = match mib {
@@ -302,7 +324,17 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
         [6, 3] => b"hw.ncpu",
         [6, 7] => b"hw.pagesize",
         [6, 24] => b"hw.memsize",
-        [6, 25] => b"hw.activecpu",
+        [6, 25] => b"hw.availcpu",
+        [6, 4] => b"hw.byteorder",
+        [6, 5] => b"hw.physmem",
+        [6, 6] => b"hw.usermem",
+        [1, 3] => b"kern.osrevision",
+        [1, 5] => b"kern.maxvnodes",
+        [1, 8] => b"kern.argmax",
+        [1, 9] => b"kern.securelevel",
+        [1, 11] => b"kern.hostid",
+        [1, 59] => b"kern.usrstack64",
+        [1, 21] => b"kern.boottime",
         _ => return None,
     };
     sysctl_name(name)
@@ -485,18 +517,18 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         199 => host(unsafe { libc::lseek(fd, a[1] as i64, a[2] as i32) }),
         202 => {
             let mib = unsafe { std::slice::from_raw_parts(a[0] as *const i32, (a[1] as usize).min(12)) };
-            // name2oid [0, 3]: the name (new value) becomes oid [0x7fff, index into NAMES]
+            // name2oid [0, 3]: the name (new value) becomes oid [0x7fff, index into SYSCTLS]
             if mib == [0, 3] {
                 let name = &bytes(a[4], a[5])[..];
                 let name = name.strip_suffix(b"\0").unwrap_or(name);
-                let Some(i) = NAMES.iter().position(|n| n.as_bytes() == name) else {
+                let Some(i) = SYSCTLS.iter().position(|(n, _)| n.as_bytes() == name) else {
                     log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(name)));
                     return Err(ENOENT);
                 };
                 let oid: Vec<u8> = [0x7fff, i as i32].iter().flat_map(|v| v.to_le_bytes()).collect();
                 return answer(Some(oid), a[2], a[3]);
             }
-            if let [0x7fff, i] = *mib { return answer(NAMES.get(i as usize).and_then(|n| sysctl_name(n.as_bytes())), a[2], a[3]); }
+            if let [0x7fff, i] = *mib { return answer(SYSCTLS.get(i as usize).map(|(_, f)| f()), a[2], a[3]); }
             let v = sysctl_mib(mib);
             if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
             answer(v, a[2], a[3])
