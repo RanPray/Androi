@@ -4,6 +4,7 @@
 
 mod commpage;
 mod sys;
+mod thread;
 mod vm;
 
 use crate::macho;
@@ -183,11 +184,18 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     }
 }
 
-fn handlers() {
+/// Each host thread answers its guest's system calls on a stack of its own.
+pub fn altstack() {
     unsafe {
         let size = 256 << 10;
         let st = libc::stack_t { ss_sp: libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
         libc::sigaltstack(&st, std::ptr::null_mut());
+    }
+}
+
+fn handlers() {
+    altstack();
+    unsafe {
         for (sig, f) in [(libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = f;
