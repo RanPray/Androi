@@ -33,7 +33,7 @@ const PORT_SEND: u32 = 17;
 const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kobj { Task, Host, HostPriv, Thread, Clock }
+enum Kobj { Task, Host, HostPriv, Thread, Clock, Semaphore }
 
 enum Port { Kernel(Kobj), Recv(VecDeque<Vec<u8>>) }
 
@@ -55,6 +55,14 @@ fn t() -> &'static mut Table {
 }
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
+/// A new kernel-object port (a semaphore), with a send right in the task's space.
+fn kernel_port(k: Kobj) -> u32 {
+    let t = t();
+    t.next += 0x100;
+    t.ports.insert(t.next, Port::Kernel(k));
+    t.next
+}
+
 pub fn new_port() -> u32 {
     let t = t();
     t.next += 0x100;
@@ -261,6 +269,9 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
         (Kobj::Task, 3206 | 3208 | 3214 | 3218) => Reply::simple(0, &[]), // deallocate, mod_refs, insert_right, set_attributes
         (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
         (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) }
+        // semaphore_create(policy, value): the semaphore traps need no state with one thread.
+        (Kobj::Task, 3418) => Reply::port(kernel_port(Kobj::Semaphore), PORT_SEND),
+        (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
         _ => {

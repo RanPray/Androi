@@ -190,6 +190,16 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
     match n {
         1 => unsafe { libc::_exit(a[0] as i32) },
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
+        // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
+        328 => host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64),
+        // __semwait_signal(_nocancel): nothing else can signal, so wait out the timeout.
+        334 | 423 => {
+            let ns = a[4] as i64 * 1_000_000_000 + a[5] as i64;
+            // (cond, mutex, timeout?, relative?, sec, nsec)
+            if a[2] != 0 && ns > 0 { std::thread::sleep(std::time::Duration::from_nanos(ns as u64)); }
+            Err(60) // ETIMEDOUT
+        }
+        478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
