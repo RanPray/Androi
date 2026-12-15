@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Androi" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/androi_bg</item>
+        <item name="android:statusBarColor">@color/androi_bg</item>
+        <item name="android:navigationBarColor">@color/androi_bg</item>
+        <item name="android:colorAccent">@color/androi_green</item>
+    </style>
+</resources>

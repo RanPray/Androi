@@ -1,0 +1,942 @@
+//! Screens, layout, touch input and springs. Everything is laid out in dp and scaled to pixels
+//! when pushed into the frame. Setup (4 steps) runs once; then Home, Device and Settings tabs.
+use crate::atlas::{Atlas, FontW};
+use crate::device::{self, Level};
+use crate::firmware::{self, State};
+use crate::gfx::{Frame, Glass, Quad};
+
+pub const BG: u32 = 0x090B1A;
+pub const INK: u32 = 0xFFFFFF;
+pub const MUTED: u32 = 0xA9ADC8;
+pub const GREEN: u32 = 0x3DDC84;
+pub const AMBER: u32 = 0xFFB340;
+pub const RED: u32 = 0xFF5A5F;
+pub const VIOLET: u32 = 0x7C5CFF;
+
+pub fn rgba(hex: u32, a: f32) -> [f32; 4] {
+    [((hex >> 16) & 255) as f32 / 255.0, ((hex >> 8) & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0, a]
+}
+
+#[derive(Clone, Copy)]
+pub enum Layer { Scene, Under, Over, TopUnder, Top }
+
+/// Frame builder in dp.
+pub struct Draw<'a> {
+    pub f: Frame,
+    pub atlas: &'a mut Atlas,
+    pub s: f32,
+    glyphs: Vec<(f32, f32, crate::atlas::Glyph)>,
+}
+
+impl<'a> Draw<'a> {
+    pub fn new(atlas: &'a mut Atlas, s: f32) -> Self {
+        Draw { f: Frame { clear: rgba(BG, 1.0), ..Default::default() }, atlas, s, glyphs: Vec::new() }
+    }
+    fn list(&mut self, l: Layer) -> &mut Vec<Quad> {
+        match l { Layer::Scene => &mut self.f.scene, Layer::Under => &mut self.f.under, Layer::Over => &mut self.f.over, Layer::TopUnder => &mut self.f.under2, Layer::Top => &mut self.f.top }
+    }
+    fn px(&self, x: f32, y: f32, w: f32, h: f32) -> [f32; 4] { [x * self.s, y * self.s, w * self.s, h * self.s] }
+
+    pub fn rect(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, c: [f32; 4]) {
+        let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 0.0, 0.0, 0.0], ..Default::default() };
+        self.list(l).push(q);
+    }
+    pub fn ring(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, c: [f32; 4]) {
+        let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 0.0, 0.0, width * self.s], ..Default::default() };
+        self.list(l).push(q);
+    }
+    pub fn grad(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, top: [f32; 4], bottom: [f32; 4]) {
+        let q = Quad { rect: self.px(x, y, w, h), color: top, color2: bottom, params: [r * self.s, 2.0, 0.0, 0.0], ..Default::default() };
+        self.list(l).push(q);
+    }
+    pub fn shadow(&mut self, l: Layer, x: f32, y: f32, w: f32, h: f32, r: f32, soft: f32, c: [f32; 4]) {
+        let q = Quad { rect: self.px(x, y, w, h), color: c, params: [r * self.s, 3.0, soft * self.s, 0.0], ..Default::default() };
+        self.list(l).push(q);
+    }
+    pub fn glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, g: GlassStyle) { self.glass_in(false, x, y, w, h, r, g) }
+    /// Glass above everything else (tab bar, toast).
+    pub fn glass_top(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, g: GlassStyle) { self.glass_in(true, x, y, w, h, r, g) }
+    fn glass_in(&mut self, top: bool, x: f32, y: f32, w: f32, h: f32, r: f32, g: GlassStyle) {
+        let s = self.s;
+        let rect = self.px(x, y, w, h);
+        let list = if top { &mut self.f.glass2 } else { &mut self.f.glass };
+        list.push(Glass {
+            rect,
+            tint: g.tint,
+            params: [r * s, g.refract * s, g.frost, 1.0],
+            extra: [g.bevel * s, g.dispersion, g.spec, g.press],
+        });
+    }
+    /// Text with its top-left at (x, y); returns the width in dp.
+    pub fn text(&mut self, l: Layer, x: f32, y: f32, px: f32, f: FontW, c: [f32; 4], t: &str) -> f32 {
+        let s = self.s;
+        let mut g = std::mem::take(&mut self.glyphs);
+        g.clear();
+        let w = self.atlas.layout(f, px * s, t, x * s, y * s + self.atlas.ascent(f, px * s), &mut g);
+        for (gx, gy, gl) in &g {
+            let q = Quad { rect: [gx + gl.ox, gy + gl.oy, gl.w, gl.h], uv: gl.uv, color: c, params: [0.0, 1.0, 0.0, 0.0], ..Default::default() };
+            self.list(l).push(q);
+        }
+        self.glyphs = g;
+        w / s
+    }
+    pub fn measure(&mut self, px: f32, f: FontW, t: &str) -> f32 { let s = self.s; self.atlas.measure(f, px * s, t) / s }
+    /// Breaks `t` into lines no wider than `max`, at spaces.
+    pub fn wrap(&mut self, px: f32, f: FontW, t: &str, max: f32) -> Vec<String> {
+        let mut out = Vec::new();
+        for para in t.split('\n') {
+            let mut line = String::new();
+            for word in para.split(' ') {
+                let try_ = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                if !line.is_empty() && self.measure(px, f, &try_) > max { out.push(std::mem::take(&mut line)); line = word.to_string(); } else { line = try_; }
+            }
+            out.push(line);
+        }
+        out
+    }
+    /// Wrapped paragraph; returns its height.
+    pub fn para(&mut self, l: Layer, x: f32, y: f32, px: f32, f: FontW, c: [f32; 4], t: &str, max: f32) -> f32 {
+        let lh = px * 1.38;
+        let lines = self.wrap(px, f, t, max);
+        for (i, ln) in lines.iter().enumerate() { self.text(l, x, y + i as f32 * lh, px, f, c, ln); }
+        lines.len() as f32 * lh
+    }
+    pub fn text_center(&mut self, l: Layer, cx: f32, y: f32, px: f32, f: FontW, c: [f32; 4], t: &str) {
+        let w = self.measure(px, f, t);
+        self.text(l, cx - w / 2.0, y, px, f, c, t);
+    }
+    pub fn icon(&mut self, l: Layer, name: &'static str, x: f32, y: f32, size: f32, c: [f32; 4]) {
+        let g = self.atlas.icon(name, size * self.s);
+        let q = Quad { rect: [(x * self.s).round(), (y * self.s).round(), g.w, g.h], uv: g.uv, color: c, params: [0.0, 1.0, 0.0, 0.0], ..Default::default() };
+        self.list(l).push(q);
+    }
+    /// The Androi logo (two phone cards), `size` dp square.
+    pub fn logo(&mut self, l: Layer, x: f32, y: f32, size: f32) {
+        let r = size * 0.223;
+        self.grad(l, x, y, size, size, r, rgba(0x151A3A, 1.0), rgba(0x3A1E6E, 1.0));
+        self.shadow(l, x + size * 0.2, y + size * 0.12, size * 0.6, size * 0.55, size * 0.3, size * 0.18, rgba(VIOLET, 0.45));
+        self.icon(l, "logo-back", x, y, size, rgba(0x3DE592, 1.0));
+        self.icon(l, "logo-front", x, y, size, rgba(0xEEF1FF, 0.96));
+        self.icon(l, "logo-dots", x, y, size, rgba(0x3A1E6E, 1.0));
+        self.icon(l, "logo-dots2", x, y, size, rgba(0x3A1E6E, 0.5));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct GlassStyle { pub tint: [f32; 4], pub refract: f32, pub frost: f32, pub bevel: f32, pub dispersion: f32, pub spec: f32, pub press: f32 }
+
+impl GlassStyle {
+    /// Cards and bars: the regular material, frosted with a lens rim.
+    pub fn card() -> Self { GlassStyle { tint: rgba(0x14172E, 0.35), refract: 14.0, frost: 0.92, bevel: 20.0, dispersion: 0.35, spec: 1.0, press: 0.0 } }
+    /// Tab bar: darker, so the content scrolling under it stays quiet.
+    pub fn bar() -> Self { GlassStyle { tint: rgba(0x0B0D1E, 0.62), ..Self::card() } }
+    /// Buttons tinted with a colour.
+    pub fn tinted(c: u32, a: f32) -> Self { GlassStyle { tint: rgba(c, a), refract: 10.0, frost: 0.85, bevel: 14.0, dispersion: 0.3, spec: 1.1, press: 0.0 } }
+    /// The moving selection lens in the tab bar: clearer, stronger bend.
+    pub fn lens(press: f32) -> Self { GlassStyle { tint: rgba(0x23263F, 0.72 - 0.2 * press), refract: 16.0, frost: 0.85 - 0.4 * press, bevel: 16.0, dispersion: 0.6, spec: 1.3, press } }
+}
+
+// ---------- Animation ----------
+
+#[derive(Clone, Copy)]
+pub struct Spring { pub x: f32, pub v: f32, pub target: f32, k: f32, c: f32 }
+
+impl Spring {
+    pub fn new(x: f32, k: f32, c: f32) -> Self { Spring { x, v: 0.0, target: x, k, c } }
+    pub fn step(&mut self, dt: f32) -> bool {
+        // Semi-implicit Euler in small steps keeps stiff springs stable at any frame rate.
+        let n = (dt / 0.004).ceil().max(1.0) as usize;
+        let h = dt / n as f32;
+        for _ in 0..n {
+            let a = -self.k * (self.x - self.target) - self.c * self.v;
+            self.v += a * h;
+            self.x += self.v * h;
+        }
+        let moving = (self.x - self.target).abs() > 0.0005 || self.v.abs() > 0.002;
+        if !moving { self.x = self.target; self.v = 0.0; }
+        moving
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Scroll { pub y: f32, pub vel: f32, pub max: f32, dragging: bool }
+
+impl Scroll {
+    fn step(&mut self, dt: f32) -> bool {
+        if self.dragging { return false; }
+        let mut moving = false;
+        if self.vel.abs() > 1.0 {
+            self.y += self.vel * dt;
+            self.vel *= (-dt * 2.2).exp(); // iOS-like deceleration
+            moving = true;
+        } else { self.vel = 0.0; }
+        // Rubber band back inside the bounds.
+        let hi = self.max.max(0.0);
+        if self.y < 0.0 || self.y > hi {
+            let t = self.y.clamp(0.0, hi);
+            self.y += (t - self.y) * (1.0 - (-dt * 14.0).exp());
+            self.vel *= 0.6;
+            if (self.y - t).abs() < 0.3 { self.y = t; } else { moving = true; }
+        }
+        moving
+    }
+}
+
+// ---------- App state ----------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Start, None }
+
+struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Screen { Setup(u8), Main }
+
+struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
+
+/// Toggles in Settings, saved as `name=0/1` lines.
+pub const TOGGLES: [(&str, &str, &str); 3] = [
+    ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
+    ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
+    ("camera", "iPhone camera", "Off saves memory on 4 GB phones"),
+];
+
+pub struct Ui {
+    pub w: f32,
+    pub h: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub screen: Screen,
+    pub tab: usize,
+    lens: Spring,
+    lens_press: Spring,
+    pub scroll: [Scroll; 4],
+    hits: Vec<Hit>,
+    touch: Option<Touch>,
+    pub device: device::Info,
+    gpu: (String, bool),
+    pub fw: State,
+    toggles: [bool; 3],
+    serial: String,
+    toast: Option<(String, f32)>,
+    time: f32,
+    poll: f32,
+}
+
+const PAGE_SETUP: usize = 3;
+
+impl Ui {
+    pub fn new() -> Self {
+        let done = crate::data_dir().join("setup_done").exists();
+        let mut ui = Ui {
+            w: 393.0, h: 852.0, top: 0.0, bottom: 0.0,
+            screen: if done { Screen::Main } else { Screen::Setup(0) },
+            tab: 0,
+            lens: Spring::new(0.0, 420.0, 30.0),
+            lens_press: Spring::new(0.0, 500.0, 40.0),
+            scroll: [Scroll::default(); 4],
+            hits: Vec::new(),
+            touch: None,
+            device: device::Info::default(),
+            gpu: (String::new(), false),
+            fw: State::load(),
+            toggles: [true, true, false],
+            serial: "F2LXR18N0A7K".into(),
+            toast: None,
+            time: 0.0,
+            poll: 0.0,
+        };
+        ui.load_settings();
+        ui
+    }
+
+    pub fn set_gpu(&mut self, name: &str, vulkan: bool) {
+        self.gpu = (name.to_string(), vulkan);
+        self.device = device::read(name, vulkan);
+        let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();
+        log::info!("device check: {}", rows.join(", "));
+    }
+
+    fn load_settings(&mut self) {
+        let s = std::fs::read_to_string(crate::data_dir().join("settings")).unwrap_or_default();
+        for l in s.lines() {
+            let Some((k, v)) = l.split_once('=') else { continue };
+            if let Some(i) = TOGGLES.iter().position(|t| t.0 == k) { self.toggles[i] = v == "1"; }
+            if k == "serial" && !v.is_empty() { self.serial = v.to_string(); }
+        }
+    }
+
+    fn save_settings(&self) {
+        let mut s: String = TOGGLES.iter().zip(self.toggles).map(|(t, on)| format!("{}={}\n", t.0, on as u8)).collect();
+        s += &format!("serial={}\n", self.serial);
+        let _ = std::fs::write(crate::data_dir().join("settings"), s);
+    }
+
+    pub fn toast(&mut self, msg: &str) { self.toast = Some((msg.to_string(), 2.6)); }
+
+    pub fn set_tab(&mut self, i: usize) {
+        self.tab = i.min(2);
+        self.lens.target = self.tab as f32;
+    }
+
+    /// Back key: one setup step back, or Home; false when the app should close.
+    pub fn back(&mut self) -> bool {
+        match self.screen {
+            Screen::Setup(n) if n > 0 => { self.screen = Screen::Setup(n - 1); true }
+            Screen::Main if self.tab != 0 => { self.set_tab(0); true }
+            _ => false,
+        }
+    }
+
+    /// Window focus: the file picker may have returned an IPSW.
+    pub fn focus(&mut self) {
+        #[cfg(target_os = "android")]
+        if let Some((name, size, uri)) = crate::android::picked_ipsw() {
+            let ok = firmware::matches(&name, size);
+            log::info!("imported {name} ({size} bytes) from {uri}: {}", if ok { "matches" } else { "does not match" });
+            self.fw = State::Imported { name, size, ok };
+            self.fw.save();
+            self.toast(if ok { "IPSW imported" } else { "This is not the iOS 18.7.2 IPSW for iPhone XR" });
+        }
+    }
+
+    pub fn update(&mut self, dt: f32) -> bool {
+        self.time += dt;
+        let mut moving = self.lens.step(dt) | self.lens_press.step(dt);
+        for s in &mut self.scroll { moving |= s.step(dt); }
+        if let Some((_, t)) = &mut self.toast {
+            *t -= dt;
+            if *t <= 0.0 { self.toast = None; }
+            moving = true;
+        }
+        if let Some(t) = &mut self.touch { t.t += dt; }
+        if let State::Downloading { .. } = self.fw {
+            self.poll -= dt;
+            if self.poll <= 0.0 { self.poll = 0.5; self.poll_download(); }
+            // shortcut: redraws every frame while downloading; wake from a timer when battery matters.
+            moving = true;
+        }
+        moving
+    }
+
+    fn poll_download(&mut self) {
+        #[cfg(target_os = "android")]
+        match crate::android::download_state() {
+            Some((8, _, _)) => { self.fw = State::Downloaded; self.fw.save(); log::info!("firmware download finished"); }
+            Some((16, _, _)) => { self.fw = State::Failed; self.fw.save(); log::warn!("firmware download failed"); }
+            Some((st, done, _)) => self.fw = State::Downloading { done, paused: st == 4 },
+            None => { self.fw = State::None; self.fw.save(); }
+        }
+    }
+
+    // ---------- Input ----------
+
+    fn page(&self) -> usize { if let Screen::Setup(_) = self.screen { PAGE_SETUP } else { self.tab } }
+
+    /// phase 0 down, 1 move, 2 up.
+    pub fn touch(&mut self, id: u64, phase: u8, x: f32, y: f32) {
+        match phase {
+            0 => {
+                if self.touch.is_some() { return; }
+                let hit = self.hits.iter().rposition(|h| x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+                if matches!(hit.map(|i| self.hits[i].a), Some(Action::Tab(_))) { self.lens_press.target = 1.0; }
+                let p = self.page();
+                self.scroll[p].vel = 0.0;
+                self.touch = Some(Touch { id, x0: x, y0: y, y, t: 0.0, drag: false, hit });
+            }
+            1 => {
+                let p = self.page();
+                let Some(t) = &mut self.touch else { return };
+                if t.id != id { return; }
+                if !t.drag && ((y - t.y0).abs() > 8.0 || (x - t.x0).abs() > 8.0) {
+                    t.drag = true;
+                    if !matches!(t.hit.map(|i| self.hits[i].a), Some(Action::Tab(_))) { t.hit = None; }
+                }
+                if let Some(Action::Tab(_)) = t.hit.map(|i| self.hits[i].a) {
+                    // Dragging across the tab bar moves the lens with the finger.
+                    let slot = self.bar_w() / 3.0;
+                    let x0 = (self.w - self.bar_w()) / 2.0;
+                    self.lens.target = ((x - x0) / slot - 0.5).clamp(0.0, 2.0);
+                    return;
+                }
+                if t.drag {
+                    let dy = y - t.y;
+                    let s = &mut self.scroll[p];
+                    s.dragging = true;
+                    let over = s.y < 0.0 || s.y > s.max.max(0.0);
+                    s.y -= if over { dy * 0.45 } else { dy };
+                    s.vel = if dt_ok(t.t) { -dy / (1.0 / 60.0) } else { s.vel };
+                }
+                t.y = y;
+            }
+            _ => {
+                let Some(t) = self.touch.take() else { return };
+                if t.id != id { self.touch = Some(t); return; }
+                self.lens_press.target = 0.0;
+                let p = self.page();
+                self.scroll[p].dragging = false;
+                if let Some(i) = t.hit {
+                    if let Action::Tab(_) = self.hits[i].a {
+                        let tab = if t.drag { self.lens.target.round() as usize } else { match self.hits[i].a { Action::Tab(n) => n, _ => 0 } };
+                        self.act(Action::Tab(tab));
+                    } else if !t.drag {
+                        let a = self.hits[i].a;
+                        self.act(a);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, dy: f32) { let p = self.page(); self.scroll[p].y += dy; self.scroll[p].vel = 0.0; }
+
+    fn act(&mut self, a: Action) {
+        log::info!("action {a:?}");
+        match a {
+            Action::Next => if let Screen::Setup(n) = self.screen { self.screen = Screen::Setup((n + 1).min(3)); self.scroll[PAGE_SETUP].y = 0.0; },
+            Action::Back => { self.back(); }
+            Action::Recheck => { let (g, v) = self.gpu.clone(); self.set_gpu(&g, v); self.toast("Checked again"); }
+            Action::DevOptions => {
+                #[cfg(target_os = "android")]
+                crate::android::open_dev_options();
+            }
+            Action::ShareAdb => {
+                #[cfg(target_os = "android")]
+                crate::android::share_text(ADB);
+            }
+            Action::Download => {
+                #[cfg(target_os = "android")]
+                if crate::android::start_download(firmware::URL) { self.fw = State::Downloading { done: 0, paused: false }; self.fw.save(); }
+                #[cfg(not(target_os = "android"))]
+                { self.fw = State::Downloading { done: firmware::SIZE * 42 / 100, paused: false }; }
+                log::info!("firmware download from {}", firmware::URL);
+            }
+            Action::CancelDownload => {
+                #[cfg(target_os = "android")]
+                crate::android::cancel_download();
+                self.fw = State::None;
+                self.fw.save();
+            }
+            Action::Import => {
+                #[cfg(target_os = "android")]
+                crate::android::pick_ipsw();
+            }
+            Action::Finish => {
+                let _ = std::fs::write(crate::data_dir().join("setup_done"), "1");
+                self.screen = Screen::Main;
+                self.set_tab(0);
+            }
+            Action::Tab(n) => self.set_tab(n),
+            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.save_settings(); }
+            Action::Serial => {
+                let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
+                let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+                self.serial = (0..12).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; abc[(x % abc.len() as u64) as usize] as char }).collect();
+                self.save_settings();
+                self.toast("New serial number. It applies at the next iOS start.");
+            }
+            Action::ShareLogs => {
+                let t = crate::logs::collect();
+                #[cfg(target_os = "android")]
+                crate::android::share_text(&t);
+                #[cfg(not(target_os = "android"))]
+                println!("{}", crate::logs::path().display());
+                let _ = t;
+            }
+            Action::RedoSetup => { self.screen = Screen::Setup(0); }
+            Action::Source => {
+                #[cfg(target_os = "android")]
+                crate::android::open_url("https://github.com/RanPray/Androi");
+            }
+            Action::DeleteFirmware => {
+                #[cfg(target_os = "android")]
+                crate::android::cancel_download();
+                self.fw = State::None;
+                self.fw.save();
+                self.toast("Firmware removed");
+            }
+            Action::Start => self.toast("The androk kernel comes in stage 2"),
+            Action::None => {}
+        }
+    }
+
+    fn bar_w(&self) -> f32 { (self.w - 48.0).min(330.0) }
+
+    // ---------- Drawing ----------
+
+    pub fn build(&mut self, d: &mut Draw) {
+        self.hits.clear();
+        wallpaper(d, self.w, self.h);
+        match self.screen {
+            Screen::Setup(n) => self.setup(d, n),
+            Screen::Main => {
+                match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) }
+                self.tab_bar(d);
+            }
+        }
+        if let Some((msg, t)) = self.toast.clone() {
+            let a = (t / 0.25).min(1.0);
+            let w = d.measure(14.0, FontW::Bold, &msg).min(self.w - 64.0) + 36.0;
+            let y = self.h - self.bottom - if self.screen == Screen::Main { 132.0 } else { 104.0 };
+            let x = (self.w - w) / 2.0;
+            d.glass_top(x, y, w, 42.0, 21.0, GlassStyle::tinted(0x101225, 0.55 * a));
+            d.text_center(Layer::Top, self.w / 2.0, y + 12.0, 14.0, FontW::Bold, rgba(INK, a), &msg);
+        }
+    }
+
+    fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, a: Action) { self.hits.push(Hit { x, y, w, h, a }); }
+
+    fn pressed(&self, a: Action) -> bool {
+        self.touch.as_ref().and_then(|t| t.hit).map(|i| self.hits.get(i).map(|h| h.a)) == Some(Some(a))
+    }
+
+    /// Glass card with a soft shadow under it.
+    fn card(&self, d: &mut Draw, x: f32, y: f32, w: f32, h: f32) {
+        d.shadow(Layer::Under, x, y + 6.0, w, h, 26.0, 18.0, rgba(0x000000, 0.28));
+        d.glass(x, y, w, h, 26.0, GlassStyle::card());
+    }
+
+    fn button(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, label: &str, icon: Option<&'static str>, kind: u8, a: Action) {
+        // kind 0 primary (green), 1 secondary glass, 2 disabled, 3 danger
+        let h = 52.0;
+        let p = self.pressed(a) && kind != 2;
+        let st = match kind { 0 => GlassStyle::tinted(GREEN, 0.95), 3 => GlassStyle::tinted(RED, 0.35), _ => GlassStyle::card() };
+        let st = GlassStyle { press: if p { 1.0 } else { 0.0 }, ..st };
+        d.shadow(Layer::Under, x, y + 5.0, w, h, 26.0, 14.0, rgba(0x000000, 0.25));
+        d.glass(x, y, w, h, 26.0, st);
+        let c = match kind { 2 => rgba(INK, 0.38), 0 => rgba(0x06140C, 1.0), _ => rgba(INK, 1.0) };
+        let tw = d.measure(17.0, FontW::Bold, label) + if icon.is_some() { 28.0 } else { 0.0 };
+        let mut tx = x + (w - tw) / 2.0;
+        if let Some(i) = icon { d.icon(Layer::Over, i, tx, y + 15.0, 20.0, c); tx += 28.0; }
+        d.text(Layer::Over, tx, y + 15.0, 17.0, FontW::Bold, c, label);
+        if kind != 2 { self.hit(x, y, w, h, a); }
+    }
+
+    fn title(&mut self, d: &mut Draw, y: f32, t: &str, sub: &str) -> f32 {
+        let th = d.para(Layer::Scene, 24.0, y, 32.0, FontW::Black, rgba(INK, 1.0), t, self.w - 48.0);
+        let y = y + th - 44.0; // extra title lines push the subtitle down
+        let h = d.para(Layer::Scene, 24.0, y + 46.0, 15.0, FontW::Medium, rgba(MUTED, 1.0), sub, self.w - 48.0);
+        y + 46.0 + h + 18.0
+    }
+
+    // ----- Setup -----
+
+    fn setup(&mut self, d: &mut Draw, step: u8) {
+        let sy = self.scroll[PAGE_SETUP].y;
+        let y0 = self.top + 18.0 - sy;
+        // Step indicator.
+        let label = format!("Step {} of 4", step + 1);
+        d.text(Layer::Scene, 24.0, y0, 13.0, FontW::Bold, rgba(MUTED, 1.0), &label);
+        for i in 0..4 {
+            let on = i <= step as usize;
+            d.rect(Layer::Scene, self.w - 24.0 - 4.0 * 26.0 + i as f32 * 26.0, y0 + 5.0, 20.0, 5.0, 2.5, rgba(if on { GREEN } else { 0xFFFFFF }, if on { 1.0 } else { 0.18 }));
+        }
+        let y = y0 + 34.0;
+        let x = 16.0;
+        let w = self.w - 32.0;
+        let end = match step {
+            0 => self.setup_welcome(d, y, x, w),
+            1 => self.setup_device(d, y, x, w),
+            2 => self.setup_background(d, y, x, w),
+            _ => self.setup_firmware(d, y, x, w),
+        };
+        let btn_y = self.h - self.bottom - 16.0 - 52.0;
+        self.scroll[PAGE_SETUP].max = (end + sy - (btn_y - 20.0)).max(0.0);
+        // Bottom buttons, fixed.
+        let ready = self.device.verdict() != Level::Fail;
+        match step {
+            0 => self.button(d, 16.0, btn_y, w, "Get started", None, 0, Action::Next),
+            1 => {
+                let half = (w - 12.0) / 2.0;
+                self.button(d, 16.0, btn_y, half, "Check again", Some("refresh-cw"), 1, Action::Recheck);
+                self.button(d, 28.0 + half, btn_y, half, "Continue", None, if ready { 0 } else { 2 }, Action::Next);
+            }
+            2 => self.button(d, 16.0, btn_y, w, "Continue", None, 0, Action::Next),
+            _ => self.button(d, 16.0, btn_y, w, if self.fw.ready() { "Finish" } else { "Finish later" }, None, if self.fw.ready() { 0 } else { 1 }, Action::Finish),
+        }
+    }
+
+    fn setup_welcome(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let cx = self.w / 2.0;
+        d.shadow(Layer::Scene, cx - 60.0, y + 30.0, 120.0, 120.0, 40.0, 40.0, rgba(VIOLET, 0.55));
+        d.logo(Layer::Scene, cx - 60.0, y + 20.0, 120.0);
+        d.text_center(Layer::Scene, cx, y + 160.0, 40.0, FontW::Black, rgba(INK, 1.0), "Androi");
+        d.text_center(Layer::Scene, cx, y + 214.0, 17.0, FontW::Medium, rgba(MUTED, 1.0), "iOS on your Android phone.");
+        d.text_center(Layer::Scene, cx, y + 238.0, 17.0, FontW::Medium, rgba(MUTED, 1.0), "No root. No flashing.");
+        let cy = y + 290.0;
+        let rows: [(&'static str, &str, &str); 3] = [
+            ("smartphone", "Unmodified iOS", "Starting with iOS 18.7.2 for iPhone XR"),
+            ("shield-check", "Your phone stays as it is", "No root, no unlocked bootloader, no flashing"),
+            ("download", "Firmware from Apple", "Downloaded straight from Apple's servers"),
+        ];
+        let h = rows.len() as f32 * 68.0 + 12.0;
+        self.card(d, x, cy, w, h);
+        for (i, (ic, t, s)) in rows.iter().enumerate() {
+            let ry = cy + 12.0 + i as f32 * 68.0;
+            d.rect(Layer::Over, x + 16.0, ry + 8.0, 40.0, 40.0, 12.0, rgba(0xFFFFFF, 0.10));
+            d.icon(Layer::Over, ic, x + 26.0, ry + 18.0, 20.0, rgba(GREEN, 1.0));
+            d.text(Layer::Over, x + 70.0, ry + 8.0, 16.0, FontW::Bold, rgba(INK, 1.0), t);
+            d.text(Layer::Over, x + 70.0, ry + 30.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), s);
+        }
+        let ny = cy + h + 16.0;
+        let nh = d.para(Layer::Scene, x + 8.0, ny, 12.0, FontW::Medium, rgba(MUTED, 0.8),
+            "iOS is Apple's software. By downloading it you agree to use it under Apple's license. Androi contains no Apple code.", w - 16.0);
+        ny + nh
+    }
+
+    fn check_list(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let rows = self.device.rows();
+        let row_h = 70.0;
+        let h = rows.len() as f32 * row_h + 8.0;
+        self.card(d, x, y, w, h);
+        for (i, r) in rows.iter().enumerate() {
+            let ry = y + 4.0 + i as f32 * row_h;
+            let (c, ic) = match r.level { Level::Ok => (GREEN, "circle-check"), Level::Warn => (AMBER, "circle-alert"), Level::Fail => (RED, "circle-x") };
+            d.rect(Layer::Over, x + 16.0, ry + 15.0, 40.0, 40.0, 12.0, rgba(0xFFFFFF, 0.10));
+            d.icon(Layer::Over, r.icon, x + 26.0, ry + 25.0, 20.0, rgba(INK, 0.92));
+            d.text(Layer::Over, x + 70.0, ry + 14.0, 16.0, FontW::Bold, rgba(INK, 1.0), r.title);
+            let vw = d.measure(15.0, FontW::Medium, &r.value).min(w * 0.45);
+            d.text(Layer::Over, x + w - 50.0 - vw, ry + 15.0, 15.0, FontW::Medium, rgba(MUTED, 1.0), &r.value);
+            d.icon(Layer::Over, ic, x + w - 38.0, ry + 15.0, 22.0, rgba(c, 1.0));
+            let note = d.wrap(12.5, FontW::Medium, r.note, w - 90.0);
+            d.text(Layer::Over, x + 70.0, ry + 38.0, 12.5, FontW::Medium, rgba(c, 0.95), note.first().map(String::as_str).unwrap_or(""));
+            if i + 1 < rows.len() { d.rect(Layer::Over, x + 70.0, ry + row_h - 0.5, w - 86.0, 1.0, 0.0, rgba(0xFFFFFF, 0.08)); }
+        }
+        let vy = y + h + 14.0;
+        let (c, t) = match self.device.verdict() {
+            Level::Ok => (GREEN, "This phone can run Androi."),
+            Level::Warn => (AMBER, "This phone can run Androi, with the limits above."),
+            Level::Fail => (RED, "This phone cannot run Androi."),
+        };
+        d.rect(Layer::Scene, x + 8.0, vy + 5.0, 8.0, 8.0, 4.0, rgba(c, 1.0));
+        d.text(Layer::Scene, x + 24.0, vy, 14.0, FontW::Bold, rgba(c, 1.0), t);
+        vy + 24.0
+    }
+
+    fn setup_device(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let y = self.title(d, y, "Check your phone", "iOS needs an arm64 CPU, at least 4 GB of RAM and 50 GB of free storage.");
+        self.check_list(d, y, x, w)
+    }
+
+    fn setup_background(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let y = self.title(d, y, "Allow background processes", "iOS runs as many processes. Android 12 and later stop apps that start too many, so lift that limit once.");
+        // Android 14+: a switch in Developer options.
+        let h1 = 150.0;
+        self.card(d, x, y, w, h1);
+        d.text(Layer::Over, x + 18.0, y + 16.0, 13.0, FontW::Bold, rgba(GREEN, 1.0), "ANDROID 14 AND LATER");
+        d.para(Layer::Over, x + 18.0, y + 38.0, 15.0, FontW::Medium, rgba(INK, 0.95), "Developer options › turn on \"Disable child process restrictions\".", w - 36.0);
+        let open = Action::DevOptions;
+        let p = self.pressed(open);
+        d.glass(x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.icon(Layer::Over, "settings", x + w / 2.0 - 92.0, y + 103.0, 18.0, rgba(INK, 1.0));
+        d.text(Layer::Over, x + w / 2.0 - 68.0, y + 103.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Open Developer options");
+        self.hit(x + 18.0, y + 92.0, w - 36.0, 42.0, open);
+        // Android 12-13: ADB.
+        let y2 = y + h1 + 14.0;
+        let h2 = 196.0;
+        self.card(d, x, y2, w, h2);
+        d.text(Layer::Over, x + 18.0, y2 + 16.0, 13.0, FontW::Bold, rgba(AMBER, 1.0), "ANDROID 12 AND 13: WITH ADB");
+        d.rect(Layer::Over, x + 14.0, y2 + 40.0, w - 28.0, 92.0, 14.0, rgba(0x000000, 0.35));
+        for (i, l) in ADB.lines().enumerate() {
+            let lines = d.wrap(11.5, FontW::Medium, l, w - 52.0);
+            for (k, ln) in lines.iter().enumerate() {
+                d.text(Layer::Over, x + 26.0, y2 + 50.0 + i as f32 * 38.0 + k as f32 * 15.0, 11.5, FontW::Medium, rgba(0xC9F7DC, 1.0), ln);
+            }
+        }
+        let share = Action::ShareAdb;
+        let p = self.pressed(share);
+        d.glass(x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.icon(Layer::Over, "share-2", x + w / 2.0 - 70.0, y2 + 153.0, 18.0, rgba(INK, 1.0));
+        d.text(Layer::Over, x + w / 2.0 - 46.0, y2 + 153.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Share commands");
+        self.hit(x + 18.0, y2 + 142.0, w - 36.0, 42.0, share);
+        let ny = y2 + h2 + 14.0;
+        let nh = d.para(Layer::Scene, x + 8.0, ny, 12.5, FontW::Medium, rgba(MUTED, 0.9),
+            "Some phones (Xiaomi, OPPO, vivo, Huawei) also need Androi allowed to run in the background in their app settings.", w - 16.0);
+        ny + nh
+    }
+
+    /// Firmware card: what it is, its state and the download/import buttons. Returns the bottom.
+    fn firmware_card(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let st = self.fw.clone();
+        let h = 238.0;
+        self.card(d, x, y, w, h);
+        d.logo(Layer::Over, x + 18.0, y + 18.0, 52.0);
+        d.text(Layer::Over, x + 84.0, y + 18.0, 22.0, FontW::Black, rgba(INK, 1.0), "iOS 18.7.2");
+        let bw = d.measure(12.0, FontW::Bold, firmware::BUILD) + 16.0;
+        d.rect(Layer::Over, x + 84.0, y + 48.0, bw, 22.0, 11.0, rgba(GREEN, 0.18));
+        d.text(Layer::Over, x + 92.0, y + 52.0, 12.0, FontW::Bold, rgba(GREEN, 1.0), firmware::BUILD);
+        d.text(Layer::Over, x + 92.0 + bw, y + 52.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), "iPhone XR · iPhone11,8");
+        let info = [("Size", firmware::gb(firmware::SIZE)), ("Source", "updates.cdn-apple.com".to_string())];
+        for (i, (k, v)) in info.iter().enumerate() {
+            let ry = y + 86.0 + i as f32 * 24.0;
+            d.text(Layer::Over, x + 18.0, ry, 14.0, FontW::Medium, rgba(MUTED, 1.0), k);
+            let vw = d.measure(14.0, FontW::Bold, v);
+            d.text(Layer::Over, x + w - 18.0 - vw, ry, 14.0, FontW::Bold, rgba(INK, 1.0), v);
+        }
+        let sy = y + 142.0;
+        d.rect(Layer::Over, x + 18.0, sy - 6.0, w - 36.0, 1.0, 0.0, rgba(0xFFFFFF, 0.08));
+        let half = (w - 48.0) / 2.0;
+        match &st {
+            State::Downloading { done, paused } => {
+                let k = *done as f32 / firmware::SIZE as f32;
+                let label = if *paused { "Waiting for the network".to_string() } else { format!("Downloading · {} of {}", firmware::gb(*done), firmware::gb(firmware::SIZE)) };
+                d.text(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &label);
+                let pct = format!("{:.0}%", k * 100.0);
+                let pw = d.measure(14.0, FontW::Bold, &pct);
+                d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(GREEN, 1.0), &pct);
+                d.rect(Layer::Over, x + 18.0, sy + 32.0, w - 36.0, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
+                d.rect(Layer::Over, x + 18.0, sy + 32.0, ((w - 36.0) * k).max(6.0), 6.0, 3.0, rgba(GREEN, 1.0));
+                self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Cancel download", "x", Action::CancelDownload);
+            }
+            State::Downloaded | State::Imported { ok: true, .. } => {
+                let t = match &st { State::Imported { name, .. } => format!("Imported: {name}"), _ => "Downloaded from Apple".to_string() };
+                d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
+                let t = d.wrap(14.0, FontW::Bold, &t, w - 70.0).into_iter().next().unwrap_or_default();
+                d.text(Layer::Over, x + 46.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &t);
+                d.text(Layer::Over, x + 46.0, sy + 28.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "Unpacking comes with the androk kernel (stage 2).");
+                self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Remove firmware", "trash-2", Action::DeleteFirmware);
+            }
+            _ => {
+                let note = match &st {
+                    State::Failed => ("The download failed. Try again.", RED),
+                    State::Imported { ok: false, .. } => ("That file is not this IPSW. Pick the right one.", AMBER),
+                    _ => ("Download it, or import the .ipsw if you have it.", MUTED),
+                };
+                d.text(Layer::Over, x + 18.0, sy + 6.0, 13.5, FontW::Medium, rgba(note.1, 1.0), note.0);
+                let dl = Action::Download;
+                let p = self.pressed(dl);
+                d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(GREEN, 0.95) });
+                d.icon(Layer::Over, "download", x + 18.0 + half / 2.0 - 46.0, sy + 47.0, 18.0, rgba(0x06140C, 1.0));
+                d.text(Layer::Over, x + 18.0 + half / 2.0 - 22.0, sy + 47.0, 15.0, FontW::Bold, rgba(0x06140C, 1.0), "Download");
+                self.hit(x + 18.0, sy + 34.0, half, 46.0, dl);
+                let im = Action::Import;
+                let p = self.pressed(im);
+                let ix = x + 30.0 + half;
+                d.glass(ix, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+                d.icon(Layer::Over, "file-up", ix + half / 2.0 - 52.0, sy + 47.0, 18.0, rgba(INK, 1.0));
+                d.text(Layer::Over, ix + half / 2.0 - 28.0, sy + 47.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Import IPSW");
+                self.hit(ix, sy + 34.0, half, 46.0, im);
+            }
+        }
+        y + h
+    }
+
+    fn small_button(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, label: &str, icon: &'static str, a: Action) {
+        let p = self.pressed(a);
+        d.glass(x, y, w, 42.0, 21.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        let tw = d.measure(15.0, FontW::Bold, label) + 26.0;
+        d.icon(Layer::Over, icon, x + (w - tw) / 2.0, y + 12.0, 18.0, rgba(INK, 1.0));
+        d.text(Layer::Over, x + (w - tw) / 2.0 + 26.0, y + 11.0, 15.0, FontW::Bold, rgba(INK, 1.0), label);
+        self.hit(x, y, w, 42.0, a);
+    }
+
+    fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
+        let y = self.title(d, y, "iOS firmware", "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi.");
+        let end = self.firmware_card(d, y, x, w);
+        let nh = d.para(Layer::Scene, x + 8.0, end + 14.0, 12.5, FontW::Medium, rgba(MUTED, 0.9),
+            "Leaving the app is fine: Android keeps downloading in the background and shows its progress in the notifications.", w - 16.0);
+        end + 14.0 + nh
+    }
+
+    // ----- Main tabs -----
+
+    fn home(&mut self, d: &mut Draw) {
+        let sy = self.scroll[0].y;
+        let x = 16.0;
+        let w = self.w - 32.0;
+        let mut y = self.top + 14.0 - sy;
+        d.logo(Layer::Scene, 24.0, y + 4.0, 34.0);
+        d.text(Layer::Scene, 68.0, y + 4.0, 30.0, FontW::Black, rgba(INK, 1.0), "Androi");
+        y += 58.0;
+        // Hero: the iOS system and the start button.
+        let h = 248.0;
+        self.card(d, x, y, w, h);
+        let px = x + 20.0;
+        // A small phone outline showing what will run.
+        d.rect(Layer::Over, px, y + 20.0, 72.0, 140.0, 16.0, rgba(0x000000, 0.45));
+        d.ring(Layer::Over, px, y + 20.0, 72.0, 140.0, 16.0, 1.5, rgba(0xFFFFFF, 0.35));
+        d.rect(Layer::Over, px + 24.0, y + 26.0, 24.0, 6.0, 3.0, rgba(0xFFFFFF, 0.25));
+        for i in 0..8 {
+            let (cx, cy) = ((i % 4) as f32, (i / 4) as f32);
+            let col = [GREEN, VIOLET, 0x2E7BFF, AMBER, RED, 0x5AC8FA, 0xFF9F0A, 0x34C759][i];
+            d.rect(Layer::Over, px + 9.0 + cx * 14.5, y + 44.0 + cy * 15.0, 10.0, 10.0, 3.0, rgba(col, 0.85));
+        }
+        d.text(Layer::Over, px + 92.0, y + 24.0, 24.0, FontW::Black, rgba(INK, 1.0), "iOS 18.7.2");
+        d.text(Layer::Over, px + 92.0, y + 56.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), "iPhone XR · 22H124");
+        let (fc, ft) = if self.fw.ready() { (GREEN, "Firmware ready") } else if matches!(self.fw, State::Downloading { .. }) { (AMBER, "Downloading firmware") } else { (AMBER, "No firmware yet") };
+        d.rect(Layer::Over, px + 92.0, y + 86.0, 8.0, 8.0, 4.0, rgba(fc, 1.0));
+        d.text(Layer::Over, px + 106.0, y + 81.0, 14.0, FontW::Bold, rgba(fc, 1.0), ft);
+        d.rect(Layer::Over, px + 92.0, y + 110.0, 8.0, 8.0, 4.0, rgba(MUTED, 1.0));
+        d.text(Layer::Over, px + 106.0, y + 105.0, 14.0, FontW::Bold, rgba(MUTED, 1.0), "androk: stage 2");
+        let by = y + 176.0;
+        let a = Action::Start;
+        let p = self.pressed(a);
+        d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p as u8 as f32, ..GlassStyle::tinted(0xFFFFFF, 0.06) });
+        d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, 0.45));
+        d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, 0.45), "Start iOS");
+        self.hit(x + 20.0, by, w - 40.0, 52.0, a);
+        y += h + 26.0;
+        d.text(Layer::Scene, 28.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), "FIRMWARE");
+        y = self.firmware_card(d, y + 24.0, x, w) + 26.0;
+        d.text(Layer::Scene, 28.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), "ROADMAP");
+        y += 24.0;
+        let steps: [(&str, &str, bool); 6] = [
+            ("Stage 1", "App, setup, firmware download and import", true),
+            ("Stage 2", "Unpack the IPSW, androk kernel in Rust", false),
+            ("Stage 3", "dyld and launchd: the first iOS processes", false),
+            ("Stage 4", "SpringBoard: the Home Screen", false),
+            ("Stage 5", "Touch, sound, Metal through Vulkan", false),
+            ("Stage 6", "More iOS versions, iPadOS", false),
+        ];
+        let rh = 58.0;
+        let h = steps.len() as f32 * rh + 8.0;
+        self.card(d, x, y, w, h);
+        for (i, (t, s, done)) in steps.iter().enumerate() {
+            let ry = y + 4.0 + i as f32 * rh;
+            let c = if *done { GREEN } else { 0xFFFFFF };
+            d.rect(Layer::Over, x + 18.0, ry + 17.0, 24.0, 24.0, 12.0, rgba(c, if *done { 1.0 } else { 0.12 }));
+            if *done { d.icon(Layer::Over, "check", x + 22.0, ry + 21.0, 16.0, rgba(0x06140C, 1.0)); }
+            d.text(Layer::Over, x + 56.0, ry + 10.0, 15.0, FontW::Bold, rgba(INK, 1.0), t);
+            d.text(Layer::Over, x + 56.0, ry + 31.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), s);
+        }
+        y += h;
+        self.end_page(0, y + sy);
+    }
+
+    fn end_page(&mut self, page: usize, content_bottom: f32) {
+        let visible = self.h - self.bottom - 110.0;
+        self.scroll[page].max = (content_bottom - visible).max(0.0);
+    }
+
+    fn device_tab(&mut self, d: &mut Draw) {
+        let sy = self.scroll[1].y;
+        let y = self.title(d, self.top + 14.0 - sy, "Device", "What Androi needs, and what this phone has.");
+        let x = 16.0;
+        let w = self.w - 32.0;
+        let end = self.check_list(d, y, x, w);
+        self.small_button(d, x, end + 12.0, w, "Check again", "refresh-cw", Action::Recheck);
+        let ny = end + 72.0;
+        let nh = d.para(Layer::Scene, x + 8.0, ny, 12.5, FontW::Medium, rgba(MUTED, 0.9),
+            "4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) run in compatibility mode.", w - 16.0);
+        self.end_page(1, ny + nh + sy);
+    }
+
+    fn settings(&mut self, d: &mut Draw) {
+        let sy = self.scroll[2].y;
+        let mut y = self.top + 14.0 - sy;
+        d.text(Layer::Scene, 24.0, y, 34.0, FontW::Black, rgba(INK, 1.0), "Settings");
+        y += 62.0;
+        let x = 16.0;
+        let w = self.w - 32.0;
+        let serial = self.serial.clone();
+        y = self.group(d, x, y, w, "iOS", &[
+            Row::Value("smartphone", "Device", "iPhone XR".into(), Action::None),
+            Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
+            Row::Value("package", "Serial number", serial, Action::Serial),
+        ]);
+        let toggles: Vec<Row> = TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))).collect();
+        y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        y = self.group(d, x, y, w, "FIRMWARE", &[
+            Row::Value("file-up", "Import IPSW", String::new(), Action::Import),
+            Row::Danger("trash-2", "Remove firmware", Action::DeleteFirmware),
+        ]);
+        y = self.group(d, x, y, w, "HELP", &[
+            Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
+            Row::Value("refresh-cw", "Run setup again", String::new(), Action::RedoSetup),
+            Row::Value("github", "Source code", "GitHub".into(), Action::Source),
+        ]);
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", env!("CARGO_PKG_VERSION")));
+        self.end_page(2, y + 30.0 + sy);
+    }
+
+    fn group(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, title: &str, rows: &[Row]) -> f32 {
+        d.text(Layer::Scene, x + 12.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), title);
+        let y = y + 22.0;
+        let hs: Vec<f32> = rows.iter().map(|r| if matches!(r, Row::Toggle(..)) { 66.0 } else { 52.0 }).collect();
+        let h: f32 = hs.iter().sum::<f32>() + 4.0;
+        self.card(d, x, y, w, h);
+        let mut ry = y + 2.0;
+        for (i, r) in rows.iter().enumerate() {
+            let rh = hs[i];
+            match r {
+                Row::Value(..) | Row::Danger(..) => {
+                    let (ic, t, val, a, danger) = match r {
+                        Row::Value(ic, t, v, a) => (*ic, *t, v.clone(), *a, false),
+                        Row::Danger(ic, t, a) => (*ic, *t, String::new(), *a, true),
+                        _ => unreachable!(),
+                    };
+                    if a != Action::None && self.pressed(a) { d.rect(Layer::Over, x + 4.0, ry + 2.0, w - 8.0, rh - 4.0, 20.0, rgba(0xFFFFFF, 0.08)); }
+                    let c = if danger { RED } else { INK };
+                    d.icon(Layer::Over, ic, x + 18.0, ry + 15.0, 20.0, rgba(c, 0.95));
+                    d.text(Layer::Over, x + 52.0, ry + 15.0, 16.0, FontW::Medium, rgba(c, 1.0), t);
+                    let chev = a != Action::None;
+                    let vx = x + w - 18.0 - if chev { 20.0 } else { 0.0 };
+                    let vw = d.measure(15.0, FontW::Medium, &val);
+                    d.text(Layer::Over, vx - vw, ry + 16.0, 15.0, FontW::Medium, rgba(MUTED, 1.0), &val);
+                    if chev { d.icon(Layer::Over, "chevron-right", x + w - 34.0, ry + 16.0, 18.0, rgba(MUTED, 0.8)); self.hit(x, ry, w, rh, a); }
+                }
+                Row::Toggle(t, s, on, a) => {
+                    d.text(Layer::Over, x + 18.0, ry + 13.0, 16.0, FontW::Medium, rgba(INK, 1.0), t);
+                    let sub = d.wrap(12.5, FontW::Medium, s, w - 110.0).into_iter().next().unwrap_or_default();
+                    d.text(Layer::Over, x + 18.0, ry + 36.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &sub);
+                    let (tx, ty) = (x + w - 18.0 - 51.0, ry + (rh - 31.0) / 2.0);
+                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, if *on { rgba(GREEN, 1.0) } else { rgba(0xFFFFFF, 0.16) });
+                    d.shadow(Layer::Over, tx + if *on { 22.0 } else { 2.0 }, ty + 3.0, 27.0, 27.0, 13.5, 3.0, rgba(0x000000, 0.3));
+                    d.rect(Layer::Over, tx + if *on { 22.0 } else { 2.0 }, ty + 2.0, 27.0, 27.0, 13.5, rgba(0xFFFFFF, 1.0));
+                    self.hit(x, ry, w, rh, *a);
+                }
+            }
+            if i + 1 < rows.len() { d.rect(Layer::Over, x + 18.0, ry + rh - 0.5, w - 36.0, 1.0, 0.0, rgba(0xFFFFFF, 0.08)); }
+            ry += rh;
+        }
+        y + h + 24.0
+    }
+
+    fn tab_bar(&mut self, d: &mut Draw) {
+        let bw = self.bar_w();
+        let bh = 66.0;
+        let x = (self.w - bw) / 2.0;
+        let y = self.h - self.bottom - 12.0 - bh;
+        d.shadow(Layer::TopUnder, x, y + 8.0, bw, bh, bh / 2.0, 22.0, rgba(0x000000, 0.4));
+        d.glass_top(x, y, bw, bh, bh / 2.0, GlassStyle::bar());
+        let slot = bw / 3.0;
+        // The selection lens: a glass drop over the bar, larger while pressed.
+        let press = self.lens_press.x;
+        let lw = slot - 8.0 + 14.0 * press;
+        let lh = bh - 10.0 + 12.0 * press;
+        let lx = x + self.lens.x * slot + (slot - lw) / 2.0;
+        let ly = y + (bh - lh) / 2.0;
+        d.glass_top(lx, ly, lw, lh, lh / 2.0, GlassStyle::lens(press));
+        let items: [(&'static str, &str); 3] = [("house", "Home"), ("cpu", "Device"), ("settings", "Settings")];
+        for (i, (ic, t)) in items.iter().enumerate() {
+            let cx = x + slot * (i as f32 + 0.5);
+            let on = (self.lens.x - i as f32).abs() < 0.5;
+            let c = if on { rgba(GREEN, 1.0) } else { rgba(INK, 0.85) };
+            d.icon(Layer::Top, ic, cx - 12.0, y + 11.0, 24.0, c);
+            d.text_center(Layer::Top, cx, y + 40.0, 11.5, FontW::Bold, c, t);
+            self.hit(x + slot * i as f32, y, slot, bh, Action::Tab(i));
+        }
+    }
+}
+
+enum Row { Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
+
+fn dt_ok(t: f32) -> bool { t > 0.0 }
+
+/// Commands that lift Android 12-13's phantom process limit over ADB.
+pub const ADB: &str = "adb shell device_config set_sync_disabled_for_tests persistent\nadb shell device_config put activity_manager max_phantom_processes 2147483647";
+
+/// Dark wallpaper with soft colour light, so the glass has something to bend.
+fn wallpaper(d: &mut Draw, w: f32, h: f32) {
+    d.grad(Layer::Scene, 0.0, 0.0, w, h, 0.0, rgba(0x0B0E24, 1.0), rgba(0x07080F, 1.0));
+    let blobs = [
+        (-0.25, -0.05, 0.95, VIOLET, 0.55),
+        (0.45, 0.18, 0.80, 0x2E7BFF, 0.35),
+        (-0.15, 0.55, 0.85, GREEN, 0.28),
+        (0.55, 0.78, 0.75, 0xFF4F9A, 0.22),
+    ];
+    for (bx, by, size, c, a) in blobs {
+        let s = w * size;
+        d.shadow(Layer::Scene, bx * w + s * 0.25, by * h + s * 0.25, s * 0.5, s * 0.5, s * 0.25, s * 0.22, rgba(c, a));
+    }
+}

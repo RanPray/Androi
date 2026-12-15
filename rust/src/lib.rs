@@ -1,0 +1,251 @@
+//! Androi: iOS on Android. Stage 1: the native app (wgpu + winit, Liquid Glass UI), device
+//! check, firmware download and import, settings and logs. The androk kernel comes in stage 2.
+#[cfg(target_os = "android")]
+pub mod android;
+pub mod atlas;
+pub mod device;
+pub mod firmware;
+pub mod gfx;
+pub mod logs;
+pub mod ui;
+
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Window, WindowId};
+
+static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// App data: the app's private folder on Android, a temp folder on the desktop.
+pub fn data_dir() -> std::path::PathBuf {
+    DATA_DIR.get().cloned().unwrap_or_else(|| std::env::temp_dir().join("androi"))
+}
+
+pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+    d.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+    d.display = display;
+    wgpu::Instance::new(d)
+}
+
+pub async fn device(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, compatible_surface: surface, ..Default::default() })
+        .await
+        .ok()?;
+    log::info!("GPU: {:?}", adapter.get_info());
+    let desc = wgpu::DeviceDescriptor {
+        label: Some("androi"),
+        required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..Default::default()
+    };
+    let (d, q) = adapter.request_device(&desc).await.ok()?;
+    Some((adapter, d, q))
+}
+
+/// GPU name and whether it is a Vulkan device (iOS Metal will be translated to Vulkan).
+pub fn gpu_info(a: &wgpu::Adapter) -> (String, bool) {
+    let i = a.get_info();
+    (i.name, i.backend == wgpu::Backend::Vulkan && i.device_type != wgpu::DeviceType::Cpu)
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+pub struct App {
+    instance: Option<wgpu::Instance>,
+    renderer: Option<gfx::Renderer>,
+    adapter: Option<wgpu::Adapter>,
+    atlas: atlas::Atlas,
+    ui: ui::Ui,
+    gfx: Option<Gfx>,
+    last: Instant,
+    cursor: (f32, f32),
+    mouse_down: bool,
+    /// Real system bar insets read; until then retry for a few frames while the view attaches.
+    insets_ok: bool,
+    insets_tries: u32,
+}
+
+impl App {
+    fn scale(&self) -> f32 { self.gfx.as_ref().map(|g| g.window.scale_factor() as f32).unwrap_or(1.0) }
+
+    fn wake(&self) { if let Some(g) = &self.gfx { g.window.request_redraw(); } }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        let Some(g) = &mut self.gfx else { return };
+        let Some(r) = &self.renderer else { return };
+        g.config.width = w.max(1);
+        g.config.height = h.max(1);
+        g.surface.configure(&r.device, &g.config);
+        let s = g.window.scale_factor() as f32;
+        self.ui.w = w as f32 / s;
+        self.ui.h = h as f32 / s;
+        self.insets();
+    }
+
+    #[cfg(target_os = "android")]
+    fn insets(&mut self) {
+        // Android 15 draws every app edge to edge, so ask the decor view for the real system bar sizes.
+        let s = self.scale();
+        if let Some((top, bottom)) = android::system_bar_insets() {
+            self.ui.top = top as f32 / s;
+            self.ui.bottom = bottom as f32 / s;
+            self.insets_ok = true;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    fn insets(&mut self) {}
+
+    fn draw(&mut self) {
+        let s = self.scale();
+        let Some(g) = &self.gfx else { return };
+        let Some(r) = &mut self.renderer else { return };
+        let frame = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            _ => { g.surface.configure(&r.device, &g.config); return; }
+        };
+        let mut d = ui::Draw::new(&mut self.atlas, s);
+        self.ui.build(&mut d);
+        let f = d.f;
+        r.render(&f, &mut self.atlas, g.config.width, g.config.height, s);
+        let view = frame.texture.create_view(&Default::default());
+        r.present(&view, g.config.format);
+        g.window.pre_present_notify();
+        r.queue.present(frame);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_some() { return; }
+        let window = Arc::new(el.create_window(Window::default_attributes().with_title("Androi").with_inner_size(winit::dpi::LogicalSize::new(393, 852))).expect("window"));
+        let inst = self.instance.get_or_insert_with(|| instance(Some(Box::new(el.owned_display_handle()))));
+        let surface = inst.create_surface(window.clone()).expect("surface");
+        if self.renderer.is_none() {
+            let (a, dev, q) = pollster::block_on(device(inst, Some(&surface))).expect("no usable GPU");
+            let (name, vulkan) = gpu_info(&a);
+            self.ui.set_gpu(&name, vulkan);
+            self.adapter = Some(a);
+            self.renderer = Some(gfx::Renderer::new(dev, q));
+        }
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        let r = self.renderer.as_ref().unwrap();
+        let adapter = self.adapter.as_ref().unwrap();
+        let caps = surface.get_capabilities(adapter);
+        let format = caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(caps.formats[0]);
+        let mut config = surface.get_default_config(adapter, w, h).expect("surface config");
+        config.format = format;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.desired_maximum_frame_latency = 2;
+        surface.configure(&r.device, &config);
+        self.gfx = Some(Gfx { window, surface, config });
+        self.resize(w, h);
+        self.last = Instant::now();
+        self.wake();
+    }
+
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        // Android destroys the native window when the app goes to the background.
+        self.gfx = None;
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        let s = self.scale();
+        match ev {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(sz) => self.resize(sz.width, sz.height),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(g) = &self.gfx { let sz = g.window.inner_size(); self.resize(sz.width, sz.height); }
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = (now - self.last).as_secs_f32().min(0.05);
+                self.last = now;
+                let mut moving = self.ui.update(dt);
+                if !self.insets_ok && self.insets_tries < 120 {
+                    self.insets_tries += 1;
+                    self.insets();
+                    moving = true;
+                }
+                self.draw();
+                if moving { self.wake(); }
+            }
+            WindowEvent::Touch(t) => {
+                let (x, y) = (t.location.x as f32 / s, t.location.y as f32 / s);
+                let phase = match t.phase { TouchPhase::Started => 0, TouchPhase::Moved => 1, _ => 2 };
+                self.ui.touch(t.id, phase, x, y);
+                self.wake();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32 / s, position.y as f32 / s);
+                if self.mouse_down { self.ui.touch(0, 1, self.cursor.0, self.cursor.1); self.wake(); }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                self.mouse_down = state == ElementState::Pressed;
+                self.ui.touch(0, if self.mouse_down { 0 } else { 2 }, self.cursor.0, self.cursor.1);
+                self.wake();
+            }
+            WindowEvent::Focused(true) => {
+                self.ui.focus();
+                self.wake();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                use winit::keyboard::{Key, NamedKey};
+                let back = matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack | NamedKey::Escape));
+                if back && event.state == ElementState::Pressed && !event.repeat {
+                    if !self.ui.back() { el.exit(); }
+                    self.wake();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta { MouseScrollDelta::LineDelta(_, y) => -y * 48.0, MouseScrollDelta::PixelDelta(p) => -p.y as f32 / s };
+                self.ui.wheel(dy);
+                self.wake();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Sleep until the next input when nothing animates: no wasted frames or battery.
+        el.set_control_flow(ControlFlow::Wait);
+    }
+}
+
+pub fn run(event_loop: EventLoop<()>) {
+    log::info!("Androi {} on {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+    let mut app = App {
+        instance: None,
+        renderer: None,
+        adapter: None,
+        atlas: atlas::Atlas::new(),
+        ui: ui::Ui::new(),
+        gfx: None,
+        last: Instant::now(),
+        cursor: (0.0, 0.0),
+        mouse_down: false,
+        insets_ok: cfg!(not(target_os = "android")),
+        insets_tries: 0,
+    };
+    event_loop.run_app(&mut app).expect("event loop");
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    if let Some(p) = app.internal_data_path() { let _ = DATA_DIR.set(p); }
+    logs::init();
+    android::init(&app);
+    log::info!("Android SDK {}", android::sdk());
+    let event_loop = EventLoop::builder().with_android_app(app.clone()).build().expect("event loop");
+    run(event_loop);
+}
