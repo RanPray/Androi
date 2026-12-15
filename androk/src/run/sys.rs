@@ -202,6 +202,14 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
+        116 => {
+            // gettimeofday(tv, tz, mach_time): 64-bit seconds and microseconds.
+            let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
+            unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
+            if a[0] != 0 { put(a[0], [tv.tv_sec as i64, tv.tv_usec as i64])?; }
+            if a[2] != 0 { put(a[2], commpage::absolute_time())?; }
+            Ok((0, 0))
+        }
         // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
         97 => host(unsafe { libc::socket(a[0] as i32, a[1] as i32, a[2] as i32) } as i64),
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
@@ -262,12 +270,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         372 => ok(unsafe { libc::gettid() } as u64),
         381 => {
             // __mac_syscall("AMFI", 90): dyld's policy; allow everything, as iDroid does.
-            if cstr(a[0])? == b"AMFI" && a[1] == 90 && a[2] != 0 {
-                let out = unsafe { *((a[2] + 8) as *const u64) };
-                if out != 0 { put(out, 0x3FFu64)?; }
-                return ok(0);
+            let policy = cstr(a[0])?;
+            match (policy, a[1]) {
+                (b"AMFI", 90) if a[2] != 0 => {
+                    let out = unsafe { *((a[2] + 8) as *const u64) };
+                    if out != 0 { put(out, 0x3FFu64)?; }
+                    ok(0)
+                }
+                // amfi_launch_constraint_matches_process: every constraint matches (code 0).
+                (b"AMFI", 102) if a[2] != 0 => { let r = unsafe { *((a[2] + 0x30) as *const u64) }; put(r, 0u32)?; ok(0) }
+                // sandbox_container_path_for_pid: no container.
+                (b"Sandbox", 4) => Err(ENOTSUP),
+                // Every other Sandbox call (init, check, container expected): allowed, nothing denied.
+                (b"Sandbox", _) => ok(0),
+                (p, n) => { log(&format!("androk: __mac_syscall {} {n} missing", String::from_utf8_lossy(p))); Err(ENOSYS) }
             }
-            Err(ENOSYS)
         }
         483 => Err(1), // csrctl: EPERM
         500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
