@@ -1,6 +1,6 @@
 //! Desktop runner for development, plus a headless screenshot mode:
 //! `androi-desktop --shot out.png [--setup 0..3 | --tab 0..2] [--scroll dp] [--fw none|dl|done|import|bad]
-//!  [--size 393x852] [--scale 3] [--press x,y]`. ANDROI_FAKE_DEVICE=sd680|sd8g2|old fakes the phone.
+//!  [--size 393x852] [--scale 3] [--press x,y] [--tap x,y[,frames]]`. ANDROI_FAKE_DEVICE=sd680|sd8g2|old fakes the phone.
 use androi::{atlas, firmware, gfx, ui};
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -33,8 +33,8 @@ fn shot(args: &[String], out: &str) {
     u.h = h;
     u.top = 36.0;
     u.bottom = 16.0;
-    u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None => ui::Screen::Main };
     u.set_tab(arg(args, "--tab").and_then(|s| s.parse().ok()).unwrap_or(0));
+    u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None => ui::Screen::Main };
     u.fw = match arg(args, "--fw").as_deref() {
         Some("dl") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: false },
         Some("done") => firmware::State::Downloaded,
@@ -54,6 +54,15 @@ fn shot(args: &[String], out: &str) {
     if let Some(sc) = arg(args, "--scroll").and_then(|s| s.parse::<f32>().ok()) {
         u.wheel(sc);
         for _ in 0..30 { frame(&mut u, &mut atlas, &mut r); }
+    }
+    // Tap (down and up) somewhere, e.g. to open a dialog.
+    if let Some(p) = arg(args, "--tap") {
+        let n: Vec<f32> = p.split(',').filter_map(|v| v.parse().ok()).collect();
+        u.touch(1, 0, n[0], n[1]);
+        u.touch(1, 2, n[0], n[1]);
+        // Optional third number: frames to run after the tap (default 60), to catch an animation midway.
+        let k = n.get(2).map_or(60, |f| *f as usize);
+        for _ in 0..k { frame(&mut u, &mut atlas, &mut r); }
     }
     // Hold a finger down (no release) to capture the pressed look of glass.
     if let Some(p) = arg(args, "--press") {
