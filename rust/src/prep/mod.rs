@@ -156,7 +156,7 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
 
     let rd = tmp.join("ramdisk.im4p");
     unpack(f, zip::find(&m, RAMDISK)?, &rd, &mut |a, b| bar.set(Step::Ramdisk, a, b))?;
-    replace(&dir.join("ramdisk"), |d| open_image(&rd)?.extract(d, &skip, &mut |_, _| {}))?;
+    replace(&dir.join("ramdisk"), |d| { open_image(&rd)?.extract(d, &skip, &mut |_, _| {})?; boot_dirs(d) })?;
     fs::remove_file(&rd)?;
 
     let root = dir.join("root");
@@ -165,7 +165,8 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     replace(&root, |d| {
         let mut r = open_image(&img)?;
         let total = r.files;
-        r.extract(d, &skip, &mut |n, _| bar.set(Step::System, n, total))
+        r.extract(d, &skip, &mut |n, _| bar.set(Step::System, n, total))?;
+        boot_dirs(d)
     })?;
     fs::remove_file(&img)?;
 
@@ -182,6 +183,14 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     unpack(f, zip::find(&m, APP_OS)?, &img, &mut |_, _| {})?;
     replace(&cryptexes.join("App"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
     fs::remove_file(&img)
+}
+
+/// Folders iOS makes at boot and the images do not ship.
+fn boot_dirs(root: &Path) -> Result<()> {
+    for d in ["private/tmp", "private/var/tmp", "private/var/run"] { fs::create_dir_all(root.join(d))?; }
+    // The restore ramdisk has no /tmp at all.
+    if fs::symlink_metadata(root.join("tmp")).is_err() { std::os::unix::fs::symlink("private/tmp", root.join("tmp"))?; }
+    Ok(())
 }
 
 /// Builds `path` in a sibling folder and swaps it in, so a failed run never leaves half a tree.

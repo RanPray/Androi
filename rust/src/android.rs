@@ -61,6 +61,8 @@ pub fn download_state() -> Option<(i32, u64, u64)> {
 }
 /// Back on Home: to the background like the Home button. Finishing the activity would leave the
 /// process (download, preparation) running, and winit cannot make a second event loop in it.
+/// System bars hidden while iOS starts (`keep_nav`: the navigation bar stays), or shown again.
+pub fn immersive(on: bool, keep_nav: bool) { call_s(jni_str!("immersive"), if !on { "" } else if keep_nav { "nav" } else { "all" }); }
 pub fn to_back() { call_s(jni_str!("toBack"), ""); }
 /// Opens Androi again in a new process and ends this one.
 pub fn restart() { call_s(jni_str!("restart"), ""); }

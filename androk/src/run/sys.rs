@@ -10,8 +10,9 @@ use std::os::unix::ffi::OsStrExt;
 
 const CARRY: u64 = 1 << 29;
 static mut FS: Option<Fs> = None;
+static mut EXE: String = String::new();
 
-pub fn init(fs: Fs) { unsafe { FS = Some(fs) }; }
+pub fn init(fs: Fs, exe: String) { unsafe { FS = Some(fs); EXE = exe; } }
 #[allow(static_mut_refs)]
 fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
 
@@ -34,6 +35,90 @@ fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
 use crate::ipc;
+
+/// A path relative to a directory descriptor (AT_FDCWD is -2 on XNU), as a host path.
+fn at(dirfd: u64, a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
+    let g = cstr(a)?;
+    if dirfd as i32 == -2 || g.first() == Some(&b'/') { return path(a, follow); }
+    let dir = std::fs::read_link(format!("/proc/self/fd/{}", dirfd as i32)).map_err(|_| EBADF)?;
+    let mut full = fs().guest(&dir);
+    full.push(b'/');
+    full.extend_from_slice(g);
+    let p = fs().host(&full, follow)?;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
+}
+
+/// getdirentries64(fd, buf, size, basep): Linux getdents64 entries rewritten as XNU's direntry
+/// (ino, seekoff, reclen, namlen, type, name, 8-byte aligned).
+fn getdirentries(fd: i32, buf: u64, size: u64, basep: u64) -> R {
+    let start = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let mut tmp = vec![0u8; size as usize];
+    let n = unsafe { libc::syscall(libc::SYS_getdents64, fd, tmp.as_mut_ptr(), tmp.len()) };
+    if n < 0 { return Err(host_err()); }
+    let out = bytes(buf, size);
+    let (mut i, mut o, mut last) = (0usize, 0usize, start);
+    while i < n as usize {
+        let ino = u64::from_le_bytes(tmp[i..i + 8].try_into().unwrap());
+        let off = u64::from_le_bytes(tmp[i + 8..i + 16].try_into().unwrap());
+        let reclen = u16::from_le_bytes(tmp[i + 16..i + 18].try_into().unwrap()) as usize;
+        let kind = tmp[i + 18];
+        let name = &tmp[i + 19..i + reclen];
+        let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+        let len = (21 + name.len() + 1 + 7) & !7;
+        if o + len > out.len() {
+            // No room: the next read starts at this entry (after the last one given).
+            if o == 0 { return Err(EINVAL); }
+            unsafe { libc::lseek(fd, last, libc::SEEK_SET) };
+            break;
+        }
+        out[o..o + len].fill(0);
+        out[o..o + 8].copy_from_slice(&ino.to_le_bytes());
+        out[o + 8..o + 16].copy_from_slice(&off.to_le_bytes());
+        out[o + 16..o + 18].copy_from_slice(&(len as u16).to_le_bytes());
+        out[o + 18..o + 20].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out[o + 20] = kind; // DT_* values match
+        out[o + 21..o + 21 + name.len()].copy_from_slice(name);
+        o += len;
+        i += reclen;
+        last = off as i64;
+    }
+    if basep != 0 { put(basep, start as i64)?; }
+    ok(o as u64)
+}
+
+/// XNU's struct statfs (64-bit inodes, 2168 bytes): sizes from Linux, the names of an iPhone's APFS root.
+fn statfs_out(st: &libc::statfs, out: u64) -> R {
+    let mut b = vec![0u8; 2168];
+    let w4 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let w8 = |b: &mut [u8], at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    w4(&mut b, 0, st.f_bsize as u32);
+    w4(&mut b, 4, 1 << 20);
+    for (at, v) in [(8, st.f_blocks), (16, st.f_bfree), (24, st.f_bavail), (32, st.f_files), (40, st.f_ffree)] { w8(&mut b, at, v as u64); }
+    w4(&mut b, 60, 0x1a); // f_type: apfs
+    w4(&mut b, 64, 0x0000_5000); // MNT_ROOTFS | MNT_LOCAL... as a writable local volume
+    b[72..76].copy_from_slice(b"apfs");
+    b[88] = b'/';
+    b[1112..1126].copy_from_slice(b"/dev/disk0s1s1");
+    bytes(out, b.len() as u64).copy_from_slice(&b);
+    ok(0)
+}
+
+/// A socket address from XNU (len, family as bytes) to Linux (family as u16); unix paths go under the root.
+fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
+    let d = bytes(a, len.max(2)).to_vec();
+    let fam = d[1] as u16;
+    if fam == 1 {
+        let end = d[2..].iter().position(|&c| c == 0).map_or(d.len(), |p| p + 2);
+        let p = fs().host(&d[2..end], true)?;
+        let mut v = fam.to_le_bytes().to_vec();
+        v.extend_from_slice(p.as_os_str().as_bytes());
+        v.push(0);
+        return Ok(v);
+    }
+    let mut v = fam.to_le_bytes().to_vec();
+    v.extend_from_slice(&d[2..]);
+    Ok(v)
+}
 fn new_port() -> u64 { ipc::new_port() as u64 }
 
 pub fn call(m: &mut libc::mcontext_t) {
@@ -190,13 +275,81 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
     match n {
         1 => unsafe { libc::_exit(a[0] as i32) },
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
+        // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
+        328 => host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64),
+        // __semwait_signal(_nocancel): nothing else can signal, so wait out the timeout.
+        334 | 423 => {
+            let ns = a[4] as i64 * 1_000_000_000 + a[5] as i64;
+            // (cond, mutex, timeout?, relative?, sec, nsec)
+            if a[2] != 0 && ns > 0 { std::thread::sleep(std::time::Duration::from_nanos(ns as u64)); }
+            Err(60) // ETIMEDOUT
+        }
+        478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
+        336 => proc_info(a),
+        10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
+        // unlinkat: AT_REMOVEDIR 0x80, AT_REMOVEDIR_DATALESS 0x100 (what rm uses).
+        472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
+        12 => {
+            let p = fs().host(cstr(a[0])?, true)?;
+            if !p.is_dir() { return Err(ENOENT); }
+            let g = fs().guest(&p);
+            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+            ok(0)
+        }
+        13 => {
+            let p = std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?;
+            let g = fs().guest(&p);
+            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+            ok(0)
+        }
+        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        136 => { let p = path(a[0], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[1] as u32) } as i64) }
+        475 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[2] as u32) } as i64) }
+        137 => { let p = path(a[0], false)?; host(unsafe { libc::rmdir(p.as_ptr()) } as i64) }
+        // symlink(target, path): the target is kept as the guest wrote it (resolved under the root on use).
+        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        473 => {
+            let p = at(a[0], a[1], false)?;
+            let t = std::fs::read_link(std::ffi::OsStr::from_bytes(p.as_bytes())).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
+            let t = t.as_os_str().as_bytes();
+            let n = t.len().min(a[3] as usize);
+            bytes(a[2], n as u64).copy_from_slice(&t[..n]);
+            ok(n as u64)
+        }
+        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
+        124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
+        16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
+        41 => host(unsafe { libc::dup(fd) } as i64),
+        90 => host(unsafe { libc::dup2(fd, a[1] as i32) } as i64),
+        42 => { let mut p = [0i32; 2]; if unsafe { libc::pipe(p.as_mut_ptr()) } < 0 { return Err(host_err()); } Ok((p[0] as u64, p[1] as u64)) }
+        95 => host(unsafe { libc::fsync(fd) } as i64),
+        200 => { let p = path(a[0], true)?; host(unsafe { libc::truncate(p.as_ptr(), a[1] as i64) } as i64) }
+        201 => host(unsafe { libc::ftruncate(fd, a[1] as i64) } as i64),
+        344 => getdirentries(fd, a[1], a[2], a[3]),
+        // getattrlist, getattrlistbulk, fgetattrlist: not offered, so libc falls back to stat and readdir.
+        220 | 228 | 461 | 476 => Err(ENOTSUP),
+        345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
+        346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
+        98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
+        104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
+        116 => {
+            // gettimeofday(tv, tz, mach_time): 64-bit seconds and microseconds.
+            let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
+            unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
+            if a[0] != 0 { put(a[0], [tv.tv_sec as i64, tv.tv_usec as i64])?; }
+            if a[2] != 0 { put(a[2], commpage::absolute_time())?; }
+            Ok((0, 0))
+        }
+        // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
+        97 => host(unsafe { libc::socket(a[0] as i32, a[1] as i32, a[2] as i32) } as i64),
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
-        463 | 464 => { // openat: relative paths go from the guest cwd (dirfd AT_FDCWD = -2 on XNU)
-            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
-            let p = path(a[1], a[2] & 0x100 == 0)?;
+        463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
+            let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
         }
         6 | 399 => host(unsafe { libc::close(fd) } as i64),
@@ -239,8 +392,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
         339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }
         470 => {
-            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
-            let p = path(a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
+            let p = at(a[0], a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
             let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
             stat_out(r, &st, a[2])
         }
@@ -248,12 +400,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         372 => ok(unsafe { libc::gettid() } as u64),
         381 => {
             // __mac_syscall("AMFI", 90): dyld's policy; allow everything, as iDroid does.
-            if cstr(a[0])? == b"AMFI" && a[1] == 90 && a[2] != 0 {
-                let out = unsafe { *((a[2] + 8) as *const u64) };
-                if out != 0 { put(out, 0x3FFu64)?; }
-                return ok(0);
+            let policy = cstr(a[0])?;
+            match (policy, a[1]) {
+                (b"AMFI", 90) if a[2] != 0 => {
+                    let out = unsafe { *((a[2] + 8) as *const u64) };
+                    if out != 0 { put(out, 0x3FFu64)?; }
+                    ok(0)
+                }
+                // amfi_launch_constraint_matches_process: every constraint matches (code 0).
+                (b"AMFI", 102) if a[2] != 0 => { let r = unsafe { *((a[2] + 0x30) as *const u64) }; put(r, 0u32)?; ok(0) }
+                // sandbox_container_path_for_pid: no container.
+                (b"Sandbox", 4) => Err(ENOTSUP),
+                // Every other Sandbox call (init, check, container expected): allowed, nothing denied.
+                (b"Sandbox", _) => ok(0),
+                (p, n) => { log(&format!("androk: __mac_syscall {} {n} missing", String::from_utf8_lossy(p))); Err(ENOSYS) }
             }
-            Err(ENOSYS)
         }
         483 => Err(1), // csrctl: EPERM
         500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
@@ -274,6 +435,51 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             log(&format!("androk: bsd {} ({n}) missing", crate::names::bsd(n)));
             Err(ENOSYS)
         }
+    }
+}
+
+/// proc_info(callnum, pid, flavor, arg, buffer, size) about this process, laid out as XNU's
+/// sys/proc_info.h (after iDroid's bsd_proc.cpp).
+#[allow(static_mut_refs)]
+fn proc_info(a: [u64; 8]) -> R {
+    let me = unsafe { libc::getpid() } as u32;
+    let ppid = unsafe { libc::getppid() } as u32;
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let (buf, cap) = (a[4], a[5] as usize);
+    let out = |b: &[u8]| -> R {
+        if buf == 0 || cap < b.len() { return Err(12); } // ENOMEM
+        bytes(buf, b.len() as u64).copy_from_slice(b);
+        ok(b.len() as u64)
+    };
+    let exe = unsafe { EXE.as_str() };
+    let name = exe.rsplit('/').next().unwrap_or(exe).as_bytes();
+    let w = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let bsdinfo = |b: &mut [u8]| {
+        for (i, v) in [0x10, 2, 0, me, ppid, uid, gid, uid, gid, uid, gid].into_iter().enumerate() { w(b, i * 4, v); }
+        let n = name.len().min(15);
+        b[48..48 + n].copy_from_slice(&name[..n]);
+        let n = name.len().min(31);
+        b[64..64 + n].copy_from_slice(&name[..n]);
+        w(b, 100, me);
+    };
+    match (a[0], a[2]) {
+        (1, _) => if buf == 0 { ok(256) } else { out(&me.to_le_bytes()) }, // LISTPIDS: only this one
+        (2, _) if a[1] != 0 && a[1] as u32 != me => Err(3), // ESRCH: one process
+        (2, 3) => { let mut b = [0u8; 136]; bsdinfo(&mut b); out(&b) }
+        (2, 2) => { let mut b = [0u8; 232]; bsdinfo(&mut b); b[136..144].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
+        (2, 4) => { let mut b = [0u8; 96]; b[..8].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
+        (2, 11) => { let mut p = exe.as_bytes().to_vec(); p.push(0); if cap < p.len() { return Err(12); } bytes(buf, p.len() as u64).copy_from_slice(&p); ok(0) }
+        (2, 13) => {
+            let mut b = [0u8; 64];
+            for (i, v) in [me, ppid, me, 2].into_iter().enumerate() { w(&mut b, i * 4, v); }
+            let n = name.len().min(15);
+            b[16..16 + n].copy_from_slice(&name[..n]);
+            for (i, v) in [0x10, uid, gid, uid, gid, uid, gid].into_iter().enumerate() { w(&mut b, 32 + i * 4, v); }
+            out(&b)
+        }
+        (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
+        (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
+        (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
 }
 
