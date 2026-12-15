@@ -35,6 +35,73 @@ fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
 use crate::ipc;
+
+/// A path relative to a directory descriptor (AT_FDCWD is -2 on XNU), as a host path.
+fn at(dirfd: u64, a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
+    let g = cstr(a)?;
+    if dirfd as i32 == -2 || g.first() == Some(&b'/') { return path(a, follow); }
+    let dir = std::fs::read_link(format!("/proc/self/fd/{}", dirfd as i32)).map_err(|_| EBADF)?;
+    let mut full = fs().guest(&dir);
+    full.push(b'/');
+    full.extend_from_slice(g);
+    let p = fs().host(&full, follow)?;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
+}
+
+/// getdirentries64(fd, buf, size, basep): Linux getdents64 entries rewritten as XNU's direntry
+/// (ino, seekoff, reclen, namlen, type, name, 8-byte aligned).
+fn getdirentries(fd: i32, buf: u64, size: u64, basep: u64) -> R {
+    let start = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let mut tmp = vec![0u8; size as usize];
+    let n = unsafe { libc::syscall(libc::SYS_getdents64, fd, tmp.as_mut_ptr(), tmp.len()) };
+    if n < 0 { return Err(host_err()); }
+    let out = bytes(buf, size);
+    let (mut i, mut o, mut last) = (0usize, 0usize, start);
+    while i < n as usize {
+        let ino = u64::from_le_bytes(tmp[i..i + 8].try_into().unwrap());
+        let off = u64::from_le_bytes(tmp[i + 8..i + 16].try_into().unwrap());
+        let reclen = u16::from_le_bytes(tmp[i + 16..i + 18].try_into().unwrap()) as usize;
+        let kind = tmp[i + 18];
+        let name = &tmp[i + 19..i + reclen];
+        let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+        let len = (21 + name.len() + 1 + 7) & !7;
+        if o + len > out.len() {
+            // No room: the next read starts at this entry (after the last one given).
+            if o == 0 { return Err(EINVAL); }
+            unsafe { libc::lseek(fd, last, libc::SEEK_SET) };
+            break;
+        }
+        out[o..o + len].fill(0);
+        out[o..o + 8].copy_from_slice(&ino.to_le_bytes());
+        out[o + 8..o + 16].copy_from_slice(&off.to_le_bytes());
+        out[o + 16..o + 18].copy_from_slice(&(len as u16).to_le_bytes());
+        out[o + 18..o + 20].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out[o + 20] = kind; // DT_* values match
+        out[o + 21..o + 21 + name.len()].copy_from_slice(name);
+        o += len;
+        i += reclen;
+        last = off as i64;
+    }
+    if basep != 0 { put(basep, start as i64)?; }
+    ok(o as u64)
+}
+
+/// A socket address from XNU (len, family as bytes) to Linux (family as u16); unix paths go under the root.
+fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
+    let d = bytes(a, len.max(2)).to_vec();
+    let fam = d[1] as u16;
+    if fam == 1 {
+        let end = d[2..].iter().position(|&c| c == 0).map_or(d.len(), |p| p + 2);
+        let p = fs().host(&d[2..end], true)?;
+        let mut v = fam.to_le_bytes().to_vec();
+        v.extend_from_slice(p.as_os_str().as_bytes());
+        v.push(0);
+        return Ok(v);
+    }
+    let mut v = fam.to_le_bytes().to_vec();
+    v.extend_from_slice(&d[2..]);
+    Ok(v)
+}
 fn new_port() -> u64 { ipc::new_port() as u64 }
 
 pub fn call(m: &mut libc::mcontext_t) {
@@ -202,6 +269,41 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
+        10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
+        472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x80 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
+        12 => {
+            let p = fs().host(cstr(a[0])?, true)?;
+            if !p.is_dir() { return Err(ENOENT); }
+            let g = fs().guest(&p);
+            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+            ok(0)
+        }
+        13 => {
+            let p = std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?;
+            let g = fs().guest(&p);
+            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+            ok(0)
+        }
+        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        136 => { let p = path(a[0], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[1] as u32) } as i64) }
+        475 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[2] as u32) } as i64) }
+        137 => { let p = path(a[0], false)?; host(unsafe { libc::rmdir(p.as_ptr()) } as i64) }
+        // symlink(target, path): the target is kept as the guest wrote it (resolved under the root on use).
+        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
+        124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
+        16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
+        41 => host(unsafe { libc::dup(fd) } as i64),
+        90 => host(unsafe { libc::dup2(fd, a[1] as i32) } as i64),
+        42 => { let mut p = [0i32; 2]; if unsafe { libc::pipe(p.as_mut_ptr()) } < 0 { return Err(host_err()); } Ok((p[0] as u64, p[1] as u64)) }
+        95 => host(unsafe { libc::fsync(fd) } as i64),
+        200 => { let p = path(a[0], true)?; host(unsafe { libc::truncate(p.as_ptr(), a[1] as i64) } as i64) }
+        201 => host(unsafe { libc::ftruncate(fd, a[1] as i64) } as i64),
+        344 => getdirentries(fd, a[1], a[2], a[3]),
+        98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
+        104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         116 => {
             // gettimeofday(tv, tz, mach_time): 64-bit seconds and microseconds.
             let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
