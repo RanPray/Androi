@@ -659,9 +659,15 @@ impl Ui {
                     None => { self.toast("androk is missing from this build"); return; }
                 }
                 self.boot_t = 0.0;
+                #[cfg(target_os = "android")]
+                crate::android::immersive(true, self.toggles[0]);
                 self.nav(Screen::Boot, self.tab, Nav::Fade);
             }
-            Action::CloseBoot => self.nav(Screen::Main, self.tab, Nav::Fade),
+            Action::CloseBoot => {
+                #[cfg(target_os = "android")]
+                crate::android::immersive(false, false);
+                self.nav(Screen::Main, self.tab, Nav::Fade);
+            }
             Action::Prepare => {
                 #[cfg(target_os = "android")]
                 {

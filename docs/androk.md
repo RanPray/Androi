@@ -5,9 +5,10 @@ normal Linux processes inside the Androi app. It does not boot a machine: Linux 
 kernel. androk loads iOS programs, traps the system calls they make and answers them the way XNU
 would.
 
-> **State:** androk loads Mach-O programs and dyld, traps system calls and answers a first set of
-> BSD calls and Mach traps. It runs in CI on an arm64 Linux machine. It has not run on a phone yet,
-> and no iOS process gets past dyld yet.
+> **State:** iOS command-line programs from the restore ramdisk run to their end under androk:
+> `expr 6 '*' 7` prints `42`, and `cat`, `sed`, `mkdir`, `mv`, `rm -r` and `ln -s` work. They run
+> in CI on an arm64 Linux machine on every push, and the self-test runs on phones (Poco F7). One
+> process with one thread; launchd and the Home Screen need more (see [Next](#next)).
 
 androk follows the design of iDroid's kernel, `ikernel` (GPL-3.0), ported to Rust. See
 [Licenses](../README.md#licenses).
@@ -75,10 +76,15 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
 
 ## What works
 
-- **BSD:** `exit`, `read`, `write`, `open`, `openat`, `close`, `pread`, `pwrite`, `lseek`,
-  `stat`/`lstat`/`fstat`/`fstatat`, `access`, `readlink`, `fcntl` (with `F_GETPATH`), `mmap`,
-  `munmap`, `mprotect`, `madvise`, signal masks, `sysctl`, `sysctlbyname`, `getentropy`, `csops`,
-  `getrlimit`, `thread_selfid`, `ulock`, `abort_with_payload`.
+- **Files:** `open`/`openat`, `read`, `write`, `pread`, `pwrite`, `lseek`, `close`, `dup`, `pipe`,
+  `stat`/`lstat`/`fstat`/`fstatat`, `statfs64`, `access`, `readlink`(`at`), `mkdir`(`at`), `rmdir`,
+  `unlink`(`at`), `rename`(`at`), `symlink`(`at`), `chdir`, `fchdir`, `chmod`, `truncate`,
+  `getdirentries64`, `fcntl` (with `F_GETPATH`). Paths relative to a directory descriptor work.
+- **Process:** `exit`, `getpid`, `proc_info`, `csops`, `gettimeofday`, signal masks, `__pthread_kill`,
+  `sysctl`, `sysctlbyname`, `getentropy`, `getrlimit`, `thread_selfid`, `ulock`,
+  `abort_with_payload`, `__mac_syscall` (AMFI and Sandbox allow everything).
+- **Memory:** `mmap`, `munmap`, `mprotect`, `madvise`.
+- **Sockets:** `socket`, `connect`, `bind` (unix paths go under the iOS root).
 - **Mach:** ports, `task_self`, `host_self`, `vm_allocate`, `vm_map`, `vm_deallocate`, `vm_protect`,
   `mach_timebase_info`, `mach_absolute_time`.
 - **Mach messages** (`mach_msg`, `mach_msg2`), one task: messages between the task's own ports (with
