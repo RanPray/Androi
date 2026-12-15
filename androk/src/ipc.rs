@@ -472,7 +472,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if flavor != 17 && flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
             Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
         }
-        (Kobj::Host | Kobj::HostPriv, 225) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag
+        (Kobj::Host | Kobj::HostPriv, 225 | 228) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag, _multiuser_config_flags
         (Kobj::Task, 3403) => Reply::simple(0, &[]), // mach_ports_register (shortcut: not kept for lookup)
         // No exception handlers: 32 null port descriptors, NDR, masksCnt 0 (after iDroid).
         (Kobj::Host | Kobj::HostPriv, 415) | (Kobj::Task, 3414) | (Kobj::Thread, 3614) => {
@@ -574,8 +574,8 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         body.extend(addr.to_le_bytes());
         body.extend(u32s(&[1 << 24 | 1 << 8, n])); // type OOL, virtual copy
     }
-    body.extend(u32s(&[0, 1]));
-    body.extend(out.data);
+    // A reply with only descriptors has no NDR record.
+    if !out.data.is_empty() { body.extend(u32s(&[0, 1])); body.extend(out.data); }
     Reply { body, complex: true }
 }
 fn get32(d: &[u8], o: usize) -> u32 { d.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) }

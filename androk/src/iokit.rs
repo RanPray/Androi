@@ -546,6 +546,13 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         }
         // aks_get_device_state: a DER SET with "sls" (lock state) 3, disabled: no passcode.
         ("AppleKeyStore", 17) => obytes = vec![0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3],
+        // The panel, as iBoot leaves it: the XR's 828 x 1792 at 326 ppi, on, the main display.
+        ("IOMobileFramebufferShim", 8) => { if oscal.len() >= 2 { oscal[0] = 828; oscal[1] = 1792; } }
+        ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }
+        ("IOMobileFramebufferShim", 29) => { obytes.extend((1792.0f32 / 326.0).to_le_bytes()); obytes.extend((828.0f32 / 326.0).to_le_bytes()); }
+        ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
+        ("IOMobileFramebufferShim", 4) => { static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
+        ("IOMobileFramebufferShim", 5 | 6) => {} // SwapEnd: shown nowhere yet
         // kPMRequestIdleSleepRevert: awake.
         ("IOPMrootDomain", 17) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
         _ => log(&format!("androk: IOKit {cls} method {sel} (in {}/{}, out {scalar_out}/{inband_out}): zeroes", scalars.len(), inband.len())),
