@@ -22,7 +22,8 @@ pub static mut LOG_FD: i32 = 2;
 pub static mut TRACE: bool = false;
 
 pub fn log(s: &str) {
-    let mut line = s.to_string();
+    // Every guest process writes to the same log: each line says whose it is.
+    let mut line = format!("[{}] {s}", unsafe { libc::getpid() });
     line.push('\n');
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }

@@ -315,7 +315,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
     let fd = a[0] as i32;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     match n {
-        1 => unsafe { libc::_exit(a[0] as i32) },
+        1 => { log(&format!("exit({})", a[0] as i32)); unsafe { libc::_exit(a[0] as i32) } }
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
         // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
         328 => host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64),
