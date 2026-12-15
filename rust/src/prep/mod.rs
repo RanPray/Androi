@@ -98,6 +98,19 @@ pub fn im4p_payload(head: &[u8]) -> Result<(u64, u64)> {
     unreachable!()
 }
 
+/// The payload of an IM4P (LZFSE-compressed or plain), such as the DeviceTree.
+pub fn im4p_decode(b: &[u8]) -> Result<Vec<u8>> {
+    let (at, len) = im4p_payload(b)?;
+    let p = b.get(at as usize..(at + len) as usize).ok_or_else(|| bad("IM4P: truncated"))?;
+    if !p.starts_with(b"bvx") { return Ok(p.to_vec()); }
+    let mut out = Vec::new();
+    lzfse_rust::decode_bytes(p, &mut out).map_err(|e| bad(format!("LZFSE: {e:?}")))?;
+    Ok(out)
+}
+
+/// Where androk reads the phone's DeviceTree (the IOKit registry's IODeviceTree plane).
+pub const DEVICETREE: &str = "usr/standalone/androi/DeviceTree.bin";
+
 /// Opens an APFS image: a raw image, or one wrapped in IM4P (the restore ramdisk).
 pub fn open_image(path: &Path) -> Result<apfs::Reader> {
     let f = File::open(path)?;
@@ -169,6 +182,10 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
         boot_dirs(d)
     })?;
     fs::remove_file(&img)?;
+    let dt = tmp.join("devicetree.im4p");
+    unpack(f, zip::find(&m, "Firmware/all_flash/DeviceTree.n841ap.im4p")?, &dt, &mut |_, _| {})?;
+    fs::create_dir_all(root.join(DEVICETREE).parent().unwrap())?;
+    fs::write(root.join(DEVICETREE), im4p_decode(&fs::read(&dt)?)?)?;
 
     // /System/Cryptexes/OS and /App are links into the preboot volume, as on an iPhone.
     let cryptexes = root.join("private/preboot/Cryptexes");
