@@ -375,7 +375,12 @@ pub fn returned(changes: u64, n: u64) {
     let s = g.get_or_insert_with(State::default);
     let kq = LOOP.with(|l| l.replace(0));
     let kq = if kq == 0 { -1 } else { s.serving.remove(&kq); kq };
-    for i in 0..n.min(64) { change(s, kq, read(374, changes + i * 72)); }
+    for i in 0..n.min(64) {
+        let e = read(374, changes + i * 72);
+        if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
+        // shortcut: a sync wait among a returning thread's changes does not wait (it is leaving).
+        if e.filter == WORKLOOP { let _ = workloop(s, kq, e); } else { change(s, kq, e); }
+    }
     let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
     for (kq, id) in mine {
         if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
