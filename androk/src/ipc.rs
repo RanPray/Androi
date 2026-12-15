@@ -70,6 +70,12 @@ fn lock() -> std::sync::MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e|
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 
+/// _kernelrpc_mach_port_type: receive and send rights for a port of ours, send for a kernel one.
+pub fn port_type(name: u32) -> Option<u32> {
+    let _g = lock();
+    t().ports.get(&name).map(|p| if matches!(p, Port::Recv(_)) { 0x3_0000 } else { 0x1_0000 })
+}
+
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 
 fn recv_port() -> u32 {
@@ -276,6 +282,17 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
             let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
             t().special.insert(which, name);
             Reply::simple(0, &[])
+        }
+        (Kobj::Host | Kobj::HostPriv, 413) => {
+            // host_set_special_port(which, port): kept for host_get_special_port.
+            let name = u32::from_le_bytes(msg.get(28..32).unwrap_or(&[0; 4]).try_into().unwrap());
+            let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
+            t().host_special.insert(which, name);
+            Reply::simple(0, &[])
+        }
+        (Kobj::Clock, 1000) => { // clock_get_time: {sec, nsec} of the realtime clock
+            let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            Reply::simple(0, &u32s(&[d.as_secs() as u32, d.subsec_nanos()]))
         }
         (Kobj::Task, 3204) => Reply::simple(0, &recv_port().to_le_bytes()), // mach_port_allocate
         (Kobj::Task, 3206 | 3208 | 3214 | 3218) => Reply::simple(0, &[]), // deallocate, mod_refs, insert_right, set_attributes

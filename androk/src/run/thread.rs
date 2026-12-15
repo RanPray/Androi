@@ -97,6 +97,8 @@ fn spawn(r: Regs, port: u32) -> Result<(), i32> {
     unsafe { *((r.x18 + PORT_OFFSET.load(Relaxed)) as *mut u32) = port };
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
+        // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
+        unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
         super::altstack();
         unsafe { enter(&r) }
     }).map(|_| ()).map_err(|_| 35) // EAGAIN
