@@ -294,7 +294,7 @@ pub fn run(o: Options) -> Result<(), String> {
     crate::shm::init(o.shm)?;
     crate::ipc::init(o.task);
     if crate::ipc::task() < 0 { return Err("no Mach task".into()); }
-    crate::ipc::set_exe(&o.argv[0]);
+    crate::ipc::set_task(crate::ipc::task(), unsafe { libc::getpid() }, &o.argv[0]);
     if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
     unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
