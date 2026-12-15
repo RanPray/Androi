@@ -9,6 +9,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 
 /**
  * Java glue: the app itself is the Rust library libandroi.so. NativeActivity cannot
@@ -18,6 +22,44 @@ public class MainActivity extends NativeActivity {
     private static final int PICK_IPSW = 7;
     private static final long FIRMWARE_SIZE = 8683872901L;
     private volatile String picked;
+    /** System bars while iOS starts or runs: "" shown, "all" hidden, "nav" all but the navigation bar. */
+    private String bars = "";
+    private final Runnable rehide = this::applyBars;
+
+    /** iOS fills the whole screen, as in iDroid: sticky immersive, an edge swipe shows the bars for a moment. */
+    public void immersive(String mode) { runOnUiThread(() -> { bars = mode; applyBars(); }); }
+
+    @SuppressWarnings("deprecation")
+    private void applyBars() {
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(rehide);
+        boolean on = !bars.isEmpty(), keepNav = bars.equals("nav");
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams a = getWindow().getAttributes();
+            a.layoutInDisplayCutoutMode = !on ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    : Build.VERSION.SDK_INT >= 30 ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(a);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c == null) return;
+            if (!on) { c.show(WindowInsets.Type.systemBars()); return; }
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsets.Type.statusBars() | (keepNav ? 0 : WindowInsets.Type.navigationBars()));
+        } else {
+            int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (on) f |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | (keepNav ? 0 : View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+            decor.setSystemUiVisibility(f);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        // Back from the share sheet or a notification: hide the bars again, after a moment as iDroid does.
+        if (focus && !bars.isEmpty()) getWindow().getDecorView().postDelayed(rehide, 2000);
+    }
 
     /** Starts the firmware download, or goes on from where Stop left it. */
     public void startDownload(String url) {
