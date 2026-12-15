@@ -38,25 +38,79 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     v
 }
 
-/// Rewrites the executable mappings of every cache file in place, once.
+/// Prepares every cache file in place, once, as XNU and dyld would at each boot (iDroid's
+/// tools/fwprep/cache.go, GPL-3.0): slide info v5 applied with slide 0, so each chained rebase
+/// becomes the plain pointer (PAC keys are off: a signed pointer is the plain one); the
+/// thread-pointer reads in executable mappings rewritten. Rebases are not idempotent: a marker
+/// records that it was done.
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
-    let marker = dir.join(format!(".androk-rewritten-{}", if pac { "pac" } else { "nopac" }));
+    let marker = dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
     if marker.exists() { return Ok(()); }
     let t = std::time::Instant::now();
-    let mut n = 0;
+    let (mut words, mut rebases) = (0, 0);
     for p in files(dir) {
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let Some((_, maps)) = mappings(&f) else { continue };
-        for m in maps.iter().filter(|m| m.prot & 4 != 0 && m.size > 0) {
-            let r = unsafe { libc::mmap(std::ptr::null_mut(), m.size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), m.off as i64) };
-            if r == libc::MAP_FAILED { return Err(format!("{}: {}", p.display(), std::io::Error::last_os_error())); }
-            n += crate::rewrite::code(unsafe { std::slice::from_raw_parts_mut(r as *mut u32, (m.size / 4) as usize) }, pac);
-            unsafe { libc::msync(r, m.size as usize, libc::MS_SYNC); libc::munmap(r, m.size as usize); }
-        }
+        let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
+        let r = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) };
+        if r == libc::MAP_FAILED { return Err(format!("{}: {}", p.display(), std::io::Error::last_os_error())); }
+        let b = unsafe { std::slice::from_raw_parts_mut(r as *mut u8, len) };
+        let res = prepare_file(b, pac);
+        unsafe { libc::msync(r, len, libc::MS_SYNC); libc::munmap(r, len); }
+        let (w, n) = res.map_err(|e| format!("{}: {e}", p.display()))?;
+        words += w;
+        rebases += n;
     }
     std::fs::write(&marker, b"").map_err(|e| e.to_string())?;
-    log(&format!("androk: shared cache: {n} code words rewritten in {:?}", t.elapsed()));
+    log(&format!("androk: shared cache prepared: {rebases} rebases, {words} code words, in {:?}", t.elapsed()));
     Ok(())
+}
+
+fn prepare_file(b: &mut [u8], pac: bool) -> Result<(usize, usize), String> {
+    if b.len() < 0x200 || &b[..7] != b"dyld_v1" { return Ok((0, 0)); }
+    let get = |b: &[u8], o: u64, n: u64| -> Result<(), String> { if o.checked_add(n).is_some_and(|e| e <= b.len() as u64) { Ok(()) } else { Err(format!("out of range at {o:#x}")) } };
+    let mut rebases = 0;
+    // mappings with slide info: 56-byte entries at 0x138/0x13c
+    let (so, sc) = (le32(b, 0x138) as u64, le32(b, 0x13c) as u64);
+    if so != 0 {
+        get(b, so, sc * 56)?;
+        for i in 0..sc {
+            let e = (so + i * 56) as usize;
+            let (foff, sfoff, sfsize) = (le64(b, e + 16), le64(b, e + 24), le64(b, e + 32));
+            if sfsize == 0 { continue; }
+            get(b, sfoff, 24)?;
+            let s = sfoff as usize;
+            let (version, page_size, count, value_add) = (le32(b, s), le32(b, s + 4) as u64, le32(b, s + 8) as u64, le64(b, s + 16));
+            if version != 5 { return Err(format!("slide info v{version} not handled")); }
+            get(b, sfoff + 24, count * 2)?;
+            for page in 0..count {
+                let start = u16::from_le_bytes([b[s + 24 + page as usize * 2], b[s + 25 + page as usize * 2]]);
+                if start == 0xFFFF { continue; }
+                let mut loc = foff + page * page_size + start as u64;
+                loop {
+                    get(b, loc, 8)?;
+                    let raw = le64(b, loc as usize);
+                    let (offset, next) = (raw & ((1 << 34) - 1), (raw >> 52) & 0x7FF);
+                    let v = if raw >> 63 != 0 { value_add + offset } else { (value_add + offset) | ((raw >> 34) & 0xFF) << 56 };
+                    b[loc as usize..loc as usize + 8].copy_from_slice(&v.to_le_bytes());
+                    rebases += 1;
+                    if next == 0 { break; }
+                    loc += next * 8;
+                }
+            }
+        }
+    }
+    let (mo, mc) = (le32(b, 0x10) as u64, le32(b, 0x14) as u64);
+    get(b, mo, mc * 32)?;
+    let mut words = 0;
+    for i in 0..mc {
+        let e = (mo + i * 32) as usize;
+        let (size, foff, prot) = (le64(b, e + 8), le64(b, e + 16), le32(b, e + 28));
+        if prot & 4 == 0 || size == 0 { continue; }
+        get(b, foff, size)?;
+        let code = &mut b[foff as usize..(foff + size) as usize];
+        words += crate::rewrite::code(unsafe { std::slice::from_raw_parts_mut(code.as_mut_ptr() as *mut u32, code.len() / 4) }, pac);
+    }
+    Ok((words, rebases))
 }
 
 /// Maps the cache under `root` (if any). Returns the end of the shared region.
