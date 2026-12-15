@@ -15,6 +15,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     let p = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
     (p != libc::MAP_FAILED).then_some(p as u64)
 };
+/// A free guest range of the given size (androk's allocator), for mach_vm_map anywhere.
+pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
 /// Called when a message is queued here, so kevent can deliver it.
 pub static mut ON_QUEUE: fn() = || {};
 fn log(s: &str) { unsafe { LOG(s) } }
@@ -39,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -50,7 +52,12 @@ struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, he
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
-struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], ports: [PortS; MAXP], tasks: [TaskS; MAXT] }
+struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT] }
+/// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entry { off: u64, size: u64 }
+const MAXE: usize = 4096;
 #[repr(C)]
 struct MsgS { next: u64, len: u32 }
 
@@ -164,6 +171,13 @@ pub fn init_pid() -> i32 { k().init_pid }
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 
+fn kernel_port_with(kind: Kobj, data: u64) -> u32 { let id = new_id(kind, data, -1); name_in(me(), id) }
+/// The kernel object a name of task t stands for.
+fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
+    let id = id_of(t, name);
+    let p = &k().ports[id as usize];
+    (id != 0 && p.used != 0).then_some((p.kobj, p.kdata as usize))
+}
 fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name_in(me(), id) }
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
@@ -494,6 +508,8 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // semaphore_create(policy, value): the semaphore traps need no state with one thread.
         (Kobj::Task, 3418) => Reply::port(kernel_port(Kobj::Semaphore), PORT_SEND),
         (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
+        (Kobj::Task, 4817) => make_entry(kdata, msg),
+        (Kobj::Task, 4811) => vm_map(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
         _ => {
@@ -507,6 +523,69 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
     let mut out = bytemuck(&h).to_vec();
     out.extend_from_slice(&r.body);
     out
+}
+
+/// Where a MIG request's data starts: after the header, the port descriptors (complex) and the NDR.
+fn data_of(msg: &[u8]) -> &[u8] {
+    let complex = msg.len() >= 4 && u32::from_le_bytes(msg[..4].try_into().unwrap()) & COMPLEX != 0;
+    let start = if complex { 24 + 4 + 12 * msg.get(24..28).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize + 8 } else { 32 };
+    msg.get(start..).unwrap_or(&[])
+}
+fn get32(d: &[u8], o: usize) -> u32 { d.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) }
+fn get64(d: &[u8], o: usize) -> u64 { d.get(o..o + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())) }
+/// The name in a request's first port descriptor (0 for none).
+fn first_port(msg: &[u8]) -> u32 { if get32(msg, 0) & COMPLEX != 0 && get32(msg, 24) > 0 { get32(msg, 28) } else { 0 } }
+
+/// _mach_make_memory_entry(parent; size, offset, permission) -> entry, size. MAP_MEM_NAMED_CREATE
+/// makes new pages; otherwise the caller's range at `offset` moves into new shared pages (its
+/// contents copied, the range mapped over them), so the entry shares it as XNU's would.
+/// After iDroid's memobj.cpp (GPL-3.0), much reduced.
+fn make_entry(task: usize, msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    let (size, offset, perm) = (get64(d, 0), get64(d, 8), get32(d, 16));
+    let size = (size + 0x3fff) & !0x3fff;
+    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    let Some(off) = shm::alloc_pages(size) else { return Reply::simple(6, &[]) }; // KERN_RESOURCE_SHORTAGE
+    if perm & 0x20000 == 0 {
+        let at = offset & !0x3fff;
+        unsafe {
+            std::ptr::copy_nonoverlapping(at as *const u8, (shm::BASE + off) as *mut u8, size as usize);
+            let p = libc::mmap(at as _, size as usize, (perm & 7) as i32 | libc::PROT_READ, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
+            if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+        }
+    }
+    let _g = lock();
+    let k = k();
+    let Some(i) = (0..MAXE).find(|&i| k.entries[i].size == 0) else { return Reply::simple(6, &[]) };
+    k.entries[i] = Entry { off, size };
+    let name = kernel_port_with(Kobj::MemEntry, i as u64);
+    let mut r = Reply::port(name, PORT_SEND);
+    r.body.extend(u32s(&[0, 1]));
+    r.body.extend(size.to_le_bytes());
+    r
+}
+
+/// mach_vm_map(target; address, size, mask, flags, object, offset, copy, cur, max, inheritance)
+/// -> address, for a memory entry (or no object: new zeroed memory).
+fn vm_map(task: usize, msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    let (addr, size, mask, flags, offset, copy, cur) = (get64(d, 0), get64(d, 8), get64(d, 16), get32(d, 24), get64(d, 28), get32(d, 36), get32(d, 40));
+    let size = (size + 0x3fff) & !0x3fff;
+    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    let _ = mask; // shortcut: alignment beyond 16 KiB is not honoured
+    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let obj = first_port(msg);
+    let p = if obj == 0 {
+        unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) }
+    } else {
+        let Some((Kobj::MemEntry, e)) = kobject(me(), obj) else { return Reply::simple(KERN_INVALID_ARGUMENT, &[]) };
+        let e = k().entries[e];
+        if offset + size > e.size { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+        let share = if copy != 0 { libc::MAP_PRIVATE } else { libc::MAP_SHARED };
+        unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, share | libc::MAP_FIXED, shm::fd(), (e.off + offset) as i64) }
+    };
+    if p == libc::MAP_FAILED { return Reply::simple(3, &[]); } // KERN_NO_SPACE
+    Reply::simple(0, &at.to_le_bytes())
 }
 
 #[cfg(test)]
