@@ -127,8 +127,7 @@ jobs:
           mkdir -p iosroot/private/preboot/Cryptexes
           $D --apfs sys.dmg iosroot/private/preboot/Cryptexes/OS 2>&1 | tail -1
           rm sys.dmg
-          mkdir -p iosroot/private/tmp iosroot/private/var/tmp iosroot/private/var/run
-          [ -e iosroot/tmp ] || ln -s private/tmp iosroot/tmp
+          $D --data iosroot
           python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.n841ap.im4p dt.im4p
           mkdir -p iosroot/usr/standalone/androi
           $D --im4p dt.im4p iosroot/usr/standalone/androi/DeviceTree.bin && rm dt.im4p

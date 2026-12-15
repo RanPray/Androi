@@ -44,6 +44,12 @@ fn main() {
         eprintln!("{r:?}");
         std::process::exit(r.is_err() as i32);
     }
+    if let Some(root) = arg(&args, "--data") {
+        // --data root: what a restore leaves in the Data volume (CI).
+        let r = androi::prep::data(root.as_ref());
+        eprintln!("{r:?}");
+        std::process::exit(r.is_err() as i32);
+    }
     if let Some(src) = arg(&args, "--im4p") {
         // --im4p in.im4p out: the decoded payload (CI: the DeviceTree for androk).
         let r = std::fs::read(&src).and_then(|b| androi::prep::im4p_decode(&b)).and_then(|d| std::fs::write(args.last().unwrap(), d));
