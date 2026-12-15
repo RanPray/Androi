@@ -17,6 +17,50 @@ pub fn init(fs: Fs, exe: String) { unsafe { FS = Some(fs); EXE = exe; } }
 fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
 /// launchd refuses to run unless it is pid 1 (with no parent), so androk gives it that pid.
 #[allow(static_mut_refs)]
+/// csops(pid, ops, addr, size): status of a valid platform binary; identity, team and
+/// entitlements from the executable's signature. Adapted from iDroid's codesign.cpp (GPL-3.0).
+fn csops(a: [u64; 8]) -> R {
+    let pid = a[0] as i32;
+    let hp = if pid == 0 || pid == self::pid() as i32 { unsafe { libc::getpid() } } else if pid == 1 { crate::ipc::init_pid() } else { pid };
+    let exe = if hp == unsafe { libc::getpid() } { unsafe { EXE.clone() } } else { crate::ipc::exe_of(hp).ok_or(3)? };
+    let sig = || crate::codesign::of(&fs().host(exe.as_bytes(), true).unwrap_or_default());
+    let (addr, size) = (a[2], a[3]);
+    // A blob as XNU copies it: whole, or its 8-byte header with the length when it does not fit.
+    let token = |b: &[u8]| -> R {
+        if size < 8 { return Err(34); }
+        if b.is_empty() { bytes(addr, 8).fill(0); return ok(0); }
+        if (size as usize) < b.len() { bytes(addr, 8).fill(0); bytes(addr + 4, 4).copy_from_slice(&(b.len() as u32).to_be_bytes()); return Err(34); }
+        bytes(addr, b.len() as u64).copy_from_slice(b);
+        ok(0)
+    };
+    match a[1] {
+        // STATUS: valid, hardened, platform binary with validated entitlements
+        0 => { put(addr, 0x1u32 | 0x100 | 0x200 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x200_0000 | 0x400_0000 | 0x2000_0000)?; ok(0) }
+        // shortcut: CDHASH is zeros, compute it when something compares hashes
+        5 => { if size < 20 { return Err(34); } bytes(addr, 20).fill(0); ok(0) }
+        6 => { put(addr, 0u64)?; ok(0) } // PIDOFFSET: thin binaries
+        10 => { let s = sig(); if s.blob.is_empty() { return Err(2); } token(&s.blob) }
+        7 => token(&sig().ents),
+        16 => token(&sig().der),
+        11 | 14 => {
+            let s = sig();
+            let id = if a[1] == 11 { s.ident } else { s.team };
+            if id.is_empty() { return Err(2); }
+            if size < 8 { return Err(34); }
+            let len = id.len() as u32 + 9;
+            bytes(addr, 8).fill(0);
+            bytes(addr + 4, 4).copy_from_slice(&len.to_be_bytes());
+            if size < len as u64 { return Err(34); }
+            bytes(addr + 8, id.len() as u64).copy_from_slice(&id);
+            bytes(addr + 8 + id.len() as u64, 1)[0] = 0;
+            ok(0)
+        }
+        17 => { put(addr, 1u32)?; ok(0) } // VALIDATION_CATEGORY: platform
+        1 | 2 | 3 | 8 | 9 | 12 | 13 | 15 => ok(0),
+        op => { log(&format!("androk: csops op {op} missing")); Err(22) }
+    }
+}
+
 fn init_proc() -> bool { unsafe { EXE == "/sbin/launchd" } }
 fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
 fn ppid() -> u32 {
@@ -433,11 +477,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         92 | 406 => fcntl(fd, a[1] as i32, a[2]),
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
         154 | 415 => host(unsafe { libc::pwrite(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
-        169 | 170 => {
-            // csops: a valid platform binary; anything else reads as zeros.
-            if a[1] == 0 { put(a[2], 0x0400_0001u32 | 0x2000_0000)?; } else if a[2] != 0 { bytes(a[2], a[3]).fill(0); }
-            ok(0)
-        }
+        169 | 170 => csops(a),
         194 => { put(a[1], [u64::MAX >> 1; 2])?; ok(0) } // getrlimit: unlimited
         195 => ok(0),
         197 => mmap(a),

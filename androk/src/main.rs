@@ -9,6 +9,7 @@ mod darwin;
 mod macho;
 mod ipc;
 mod shm;
+mod codesign;
 mod names;
 mod path;
 mod rewrite;
