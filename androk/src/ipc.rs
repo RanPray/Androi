@@ -216,11 +216,11 @@ impl Reply {
         body.extend_from_slice(data);
         Reply { body, complex: false }
     }
-    fn port(name: u32, disposition: u32) -> Reply {
-        let mut body = 1u32.to_le_bytes().to_vec();
-        body.extend_from_slice(&name.to_le_bytes());
-        body.extend_from_slice(&0u32.to_le_bytes());
-        body.extend_from_slice(&(disposition << 16).to_le_bytes());
+    fn port(name: u32, disposition: u32) -> Reply { Reply::ports(&[name], disposition) }
+    /// Port descriptors, one per name.
+    fn ports(names: &[u32], disposition: u32) -> Reply {
+        let mut body = (names.len() as u32).to_le_bytes().to_vec();
+        for n in names { body.extend(u32s(&[*n, 0, disposition << 16])); }
         Reply { body, complex: true }
     }
 }
@@ -266,7 +266,7 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
             if flavor != 17 && flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
             Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
         }
-        (Kobj::Task, 3404) => Reply::simple(0, &0u32.to_le_bytes()), // mach_ports_lookup: none registered (shortcut: not an OOL array)
+        (Kobj::Task, 3404) => Reply::ports(&[0, 0, 0], PORT_SEND), // mach_ports_lookup3: none registered
         (Kobj::Task, 3409) => Reply::port(*t().special.get(&(arg(msg, 0) as i32)).unwrap_or(&0), PORT_SEND), // task_get_special_port
         (Kobj::Task, 3410) => {
             // task_set_special_port(which, port): the port arrives as a descriptor.
