@@ -179,8 +179,7 @@ fn mmap(a: [u64; 8]) -> R {
             if let Some(v) = crate::rewrite::tls_word(*w).or_else(|| if pac { None } else { crate::rewrite::pac_word(*w) }) { *w = v; n += 1; }
         }
         unsafe { libc::mprotect(at as _, len as usize, prot) };
-        extern "C" { fn __clear_cache(start: *mut libc::c_char, end: *mut libc::c_char); }
-        unsafe { __clear_cache(at as _, (at + len) as _) };
+        super::clear_cache(at, len);
         if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
     }
     ok(at)

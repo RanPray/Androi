@@ -68,9 +68,18 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
     Ok(Loaded { mh, entry, end })
 }
 
-fn clear_cache(a: u64, len: u64) {
-    extern "C" { fn __clear_cache(start: *mut libc::c_char, end: *mut libc::c_char); }
-    unsafe { __clear_cache(a as _, (a + len) as _) };
+/// Make rewritten code visible to the CPU. Android's libgcc has no `__clear_cache`, so do it by hand
+/// (64-byte lines: the smallest on arm64 phones; CTR_EL0 is not read).
+pub fn clear_cache(a: u64, len: u64) {
+    let (start, end) = (a & !63, a + len);
+    unsafe {
+        let mut p = start;
+        while p < end { core::arch::asm!("dc cvau, {0}", in(reg) p); p += 64; }
+        core::arch::asm!("dsb ish");
+        p = start;
+        while p < end { core::arch::asm!("ic ivau, {0}", in(reg) p); p += 64; }
+        core::arch::asm!("dsb ish", "isb");
+    }
 }
 
 fn open_image(fs: &Fs, guest: &str) -> Result<(std::fs::File, macho::Image), String> {
