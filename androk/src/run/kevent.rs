@@ -24,6 +24,7 @@ const WRITE: i16 = -2;
 const TIMER: i16 = -7;
 const MACHPORT: i16 = -8;
 const USER: i16 = -10;
+const WORKLOOP: i16 = -17;
 
 const IMMEDIATE: u64 = 0x1;
 const ERROR_EVENTS: u64 = 0x2;
@@ -44,7 +45,16 @@ struct Knote {
 }
 
 #[derive(Default)]
-struct State { kqs: HashMap<i64, Vec<Knote>>, next: u64, poller: bool }
+struct State {
+    kqs: HashMap<i64, Vec<Knote>>,
+    next: u64,
+    poller: bool,
+    /// Workloops that asked for a thread, with the QoS asked for.
+    requests: HashMap<i64, i32>,
+    /// Workloops (kevent_id) and the ones a thread serves now: one thread each, as XNU.
+    loops: std::collections::HashSet<i64>,
+    serving: std::collections::HashSet<i64>,
+}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static WAKE: Condvar = Condvar::new();
@@ -56,6 +66,8 @@ pub fn wake() { WAKE.notify_all(); }
 thread_local! {
     /// The knotes this kevent thread was started with.
     static MINE: std::cell::RefCell<Vec<(i64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The workloop this thread serves (0 for none).
+    static LOOP: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 fn layout(n: u64) -> u64 { match n { 363 => 32, 369 => 64, _ => 72 } }
@@ -115,6 +127,11 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     let list = s.kqs.entry(kq).or_default();
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
     let at = list.iter().position(same);
+    // A workloop's thread request (NOTE_WL_THREAD_REQUEST): a thread is wanted to drain it.
+    if e.filter == WORKLOOP {
+        if e.flags & EV_DELETE != 0 || e.fflags & 1 == 0 { s.requests.remove(&kq); } else { s.requests.insert(kq, e.qos); }
+        return 0;
+    }
     if e.flags & EV_DELETE != 0 {
         return match at { Some(i) => { list.remove(i); 0 } None => 2 };
     }
@@ -233,7 +250,8 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
             return Err(err);
         }
     }
-    if workq && !s.poller { s.poller = true; std::thread::spawn(poller); }
+    if n == 375 { s.loops.insert(kq); }
+    if (workq || n == 375) && !s.poller { s.poller = true; std::thread::spawn(poller); }
     drop(g);
     wake();
     if out > 0 || flags & ERROR_EVENTS != 0 || room == 0 || workq || n == 375 { return Ok(out); }
@@ -257,24 +275,37 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     }
 }
 
-/// The workqueue's queue: ready events start kevent threads.
+/// The workqueue's queue and the workloops: ready events (or a workloop's thread request) start
+/// kevent threads.
 fn poller() {
     loop {
         let mut g = state();
         let s = g.as_mut().unwrap();
         let now = Instant::now();
-        let any = s.kqs.get(&-1).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some()));
-        if let Some((stack, list, data)) = if any { thread::kevent_stack() } else { None } {
-            let (mut buf, mut left) = (data, list - data);
-            let got = collect(s, -1, 16, &mut buf, &mut left, true);
-            if got.is_empty() {
+        let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
+        kqs.push(-1);
+        let wanted = kqs.into_iter().find(|kq| s.requests.contains_key(kq) || s.kqs.get(kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())));
+        if let Some((kq, (stack, list, data))) = wanted.and_then(|kq| Some((kq, thread::kevent_stack()?))) {
+            let (mut buf, mut left) = (data, list - 16 - data);
+            let got = collect(s, kq, 16, &mut buf, &mut left, true);
+            let asked = s.requests.remove(&kq);
+            if got.is_empty() && asked.is_none() {
                 thread::free_stack(stack);
             } else {
                 for (i, (e, _)) in got.iter().enumerate() { write(374, list + i as u64 * 72, e); }
-                let ids: Vec<(i64, u64)> = got.iter().map(|(_, id)| (-1, *id)).collect();
+                let ids: Vec<(i64, u64)> = got.iter().map(|(_, id)| (kq, *id)).collect();
                 let n = got.len() as u64;
+                let mut flags = 0x0008_0000; // KEVENT
+                if kq != -1 {
+                    flags |= 0x0040_0000; // WORKLOOP: the workloop's id sits just before the list
+                    unsafe { *((list - 8) as *mut i64) = kq };
+                    s.serving.insert(kq);
+                }
                 drop(g);
-                thread::start_kevent(stack, list, n, Box::new(move || MINE.with(|m| *m.borrow_mut() = ids)));
+                thread::start_kevent(stack, list, n, flags, Box::new(move || {
+                    MINE.with(|m| *m.borrow_mut() = ids);
+                    LOOP.with(|l| l.set(if kq == -1 { 0 } else { kq }));
+                }));
                 continue;
             }
         }
@@ -286,7 +317,9 @@ fn poller() {
 pub fn returned(changes: u64, n: u64) {
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
-    for i in 0..n.min(64) { change(s, -1, read(374, changes + i * 72)); }
+    let kq = LOOP.with(|l| l.replace(0));
+    let kq = if kq == 0 { -1 } else { s.serving.remove(&kq); kq };
+    for i in 0..n.min(64) { change(s, kq, read(374, changes + i * 72)); }
     let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
     for (kq, id) in mine {
         if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }

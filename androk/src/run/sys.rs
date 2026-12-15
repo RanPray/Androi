@@ -140,6 +140,8 @@ pub fn call(m: &mut libc::mcontext_t) {
     }
     if (num as i64) < 0 {
         let n = (num as i64).unsigned_abs();
+        // The trace shows a call that may wait before it does, so a hang names its call.
+        if unsafe { TRACE } && matches!(n, 31 | 32 | 47) && x[1] & 2 != 0 { log(&format!("mach {} receive on {:#x}: may wait", crate::names::mach(n), if n == 47 { x[5] >> 32 } else { x[4] })); }
         let kr = mach(n, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
         if unsafe { TRACE } { log(&format!("mach {}({:#x}, {:#x}, {:#x}) = {kr:#x}", crate::names::mach(n), x[0], x[1], x[2])); }
         x[0] = kr;
@@ -147,6 +149,7 @@ pub fn call(m: &mut libc::mcontext_t) {
     }
     let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
     if n == 521 || n == 520 { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
+    if unsafe { TRACE } && matches!(n, 111 | 410 | 363 | 369 | 374 | 375 | 515 | 544 | 334 | 423) { log(&format!("{}({:#x}, {:#x}, {:#x}): may wait", crate::names::bsd(n), a[0], a[1], a[2])); }
     let r = bsd(n, a);
     if unsafe { TRACE } {
         let res = match r { Ok((v, _)) => format!("{v:#x}"), Err(e) => format!("errno {e}") };
