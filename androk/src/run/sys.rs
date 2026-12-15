@@ -258,6 +258,10 @@ pub fn call(m: &mut libc::mcontext_t) {
     }
 }
 
+static TIMERS: std::sync::Mutex<std::collections::BTreeMap<u32, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// The timer's next generation (arming or cancelling ends the one before).
+fn timer_gen(name: u32) -> u64 { let mut t = TIMERS.lock().unwrap(); let g = t.entry(name).or_insert(0); *g += 1; *g }
+
 fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
@@ -280,6 +284,20 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         16 | 24 => { let p = new_port(); unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
         33..=39 => OK,                       // semaphores: one thread, nothing to wait for
+        // mk_timer: a port that gets a message at the armed time. Each arm or cancel bumps the
+        // timer's generation; a sleeping arm whose generation is gone does nothing.
+        91 => new_port(),
+        92 | 94 => { timer_gen(a[0] as u32); OK }
+        93 => {
+            let (name, deadline) = (a[0] as u32, a[1]);
+            let g = timer_gen(name);
+            std::thread::spawn(move || {
+                let now = super::commpage::absolute_time();
+                if deadline > now { std::thread::sleep(std::time::Duration::from_nanos((deadline - now) * 125 / 3)); }
+                if TIMERS.lock().unwrap().get(&name) == Some(&g) { ipc::timer_fire(name); }
+            });
+            OK
+        }
         22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
