@@ -16,6 +16,8 @@ pub fn fd() -> i32 { FD.load(Relaxed) as i32 }
 
 /// Maps the arena: a new one, or the one inherited as `fd`. Idempotent.
 pub fn init(inherit: Option<i32>) -> Result<(), String> {
+    static ONCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _once = ONCE.lock().unwrap(); // tests start it from several threads
     if FD.load(Relaxed) != u32::MAX { return Ok(()); }
     let fd = match inherit {
         Some(fd) => fd,
@@ -92,6 +94,20 @@ pub fn alloc(size: usize) -> Option<*mut u8> {
         *(block as *mut u64) = class as u64;
     }
     Some((block + 16) as *mut u8)
+}
+
+/// Zeroed pages (16 KiB aligned) for a memory entry: their offset in the kernel memory file,
+/// which every process maps. shortcut: never given back; a page free list when entries churn.
+pub fn alloc_pages(size: u64) -> Option<u64> {
+    let size = (size + 0x3fff) & !0x3fff;
+    let h = head();
+    let _g = h.lock.lock();
+    let b = (h.bump.load(Relaxed).max(START) + 0x3fff) & !0x3fff;
+    let end = b.checked_add(size)?;
+    if end > BASE + SIZE { return None; }
+    h.bump.store(end, Relaxed);
+    unsafe { std::ptr::write_bytes(b as *mut u8, 0, size as usize) };
+    Some(b - BASE)
 }
 
 pub fn free(p: *mut u8) {

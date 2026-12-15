@@ -304,6 +304,7 @@ pub fn run(o: Options) -> Result<(), String> {
     unsafe {
         crate::ipc::LOG = log;
         crate::ipc::ON_QUEUE = kevent::wake;
+        crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::MAP = |size| {
             let size = vm::round(size);
             let at = vm::alloc(size, vm::PAGE)?;
