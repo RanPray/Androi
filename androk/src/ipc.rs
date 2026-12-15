@@ -48,7 +48,7 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32 }
+struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
@@ -75,7 +75,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0;
+            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0;
             return k.next_port;
         }
     }
@@ -183,6 +183,15 @@ fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
+
+/// mach_port_insert_member / extract_member: messages to `member` go to `set` (or back to it).
+pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
+    let _g = lock();
+    let (m, s) = (id_of(me(), member), id_of(me(), set));
+    if m == 0 || s == 0 { return false; }
+    k().ports[m as usize].set = if insert { s } else { 0 };
+    true
+}
 
 /// _kernelrpc_mach_port_type: receive and send rights for a port this task receives on, send otherwise.
 pub fn port_type(name: u32) -> Option<u32> {
@@ -349,6 +358,8 @@ fn descriptors(msg: &mut [u8], mut f: impl FnMut(u8, &mut [u8])) {
 
 /// Queues a message (global form) on port id, with the lock held.
 fn enqueue(id: u32, msg: Vec<u8>) {
+    // A member of a port set: its messages are received from the set.
+    let id = match k().ports[id as usize].set { 0 => id, s => s };
     let p = &mut k().ports[id as usize];
     if id == 0 || p.kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
     let Some(b) = shm::alloc(16 + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
