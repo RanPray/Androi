@@ -126,8 +126,6 @@ jobs:
             echo "exit code: $?" >> more.out
           done
           cat more.out
-          mkdir -p ramdisk/private/tmp/d1/d2 && touch ramdisk/private/tmp/d1/f
-          timeout 60 androk/target/release/androk --root ramdisk --trace --log rm.log /bin/rm -r /tmp/d1; echo "rm exit $?"; grep -v 'vm_\|mach_msg\|_trap' rm.log | tail -n 40
           grep -v '^androk 0' more.log | sort | uniq -c | sort -rn | head -40
           rm -rf ramdisk
 
