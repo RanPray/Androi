@@ -49,8 +49,6 @@ struct State {
     kqs: HashMap<i64, Vec<Knote>>,
     next: u64,
     poller: bool,
-    /// Workloops that asked for a thread, with the QoS asked for.
-    requests: HashMap<i64, i32>,
     /// Workloops (kevent_id) and the ones a thread serves now: one thread each, as XNU.
     loops: std::collections::HashSet<i64>,
     serving: std::collections::HashSet<i64>,
@@ -127,11 +125,6 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     let list = s.kqs.entry(kq).or_default();
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
     let at = list.iter().position(same);
-    // A workloop's thread request (NOTE_WL_THREAD_REQUEST): a thread is wanted to drain it.
-    if e.filter == WORKLOOP {
-        if e.flags & EV_DELETE != 0 || e.fflags & 1 == 0 { s.requests.remove(&kq); } else { s.requests.insert(kq, e.qos); }
-        return 0;
-    }
     if e.flags & EV_DELETE != 0 {
         return match at { Some(i) => { list.remove(i); 0 } None => 2 };
     }
@@ -159,8 +152,10 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
         k.ev.fflags = match e.fflags & 0xc000_0000 { 0x4000_0000 => k.ev.fflags & low, 0x8000_0000 => k.ev.fflags | low, 0xc000_0000 => low, _ => k.ev.fflags };
         if e.fflags & 0x0100_0000 != 0 { k.triggered = true; } // NOTE_TRIGGER
     }
+    // A workloop's thread request (NOTE_WL_THREAD_REQUEST) fires once per poke, as an event.
+    if e.filter == WORKLOOP { k.ev.fflags = e.fflags; k.ev.qos = e.qos; k.triggered = e.fflags & 1 != 0 && e.flags & (EV_ADD | EV_ENABLE) != 0; }
     if e.filter == TIMER && (e.flags & EV_ADD != 0) { (k.deadline, k.period) = timer(&e); }
-    if ![READ, WRITE, TIMER, MACHPORT, USER].contains(&e.filter) && at.is_none() {
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP].contains(&e.filter) && at.is_none() {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
     0
@@ -181,7 +176,7 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
             if p.revents & libc::POLLHUP != 0 { e.flags |= 0x8000; } // EV_EOF
         }
         TIMER => { if k.deadline? > now { return None; } e.data = 1; }
-        USER => { if !k.triggered { return None; } }
+        USER | WORKLOOP => { if !k.triggered { return None; } }
         MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
         _ => return None,
     }
@@ -196,7 +191,7 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
     if f & EV_DISPATCH != 0 { k.enabled = false; }
     else if workq { k.inflight = true; }
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
-    if f & EV_CLEAR != 0 || k.ev.filter == USER { k.triggered = false; }
+    if f & EV_CLEAR != 0 || k.ev.filter == USER || k.ev.filter == WORKLOOP { k.triggered = false; }
     false
 }
 
@@ -284,12 +279,11 @@ fn poller() {
         let now = Instant::now();
         let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
         kqs.push(-1);
-        let wanted = kqs.into_iter().find(|kq| s.requests.contains_key(kq) || s.kqs.get(kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())));
+        let wanted = kqs.into_iter().find(|kq| s.kqs.get(kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())));
         if let Some((kq, (stack, list, data))) = wanted.and_then(|kq| Some((kq, thread::kevent_stack()?))) {
             let (mut buf, mut left) = (data, list - 16 - data);
             let got = collect(s, kq, 16, &mut buf, &mut left, true);
-            let asked = s.requests.remove(&kq);
-            if got.is_empty() && asked.is_none() {
+            if got.is_empty() {
                 thread::free_stack(stack);
             } else {
                 for (i, (e, _)) in got.iter().enumerate() { write(374, list + i as u64 * 72, e); }
