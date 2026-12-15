@@ -526,6 +526,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
+        216 => { let p = path(a[0], true)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;

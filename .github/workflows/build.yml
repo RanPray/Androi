@@ -158,7 +158,7 @@ jobs:
             grep -v 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
             grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
             grep -A1 'androk: thread ' stage3.log | head -40
-            rm stage3.log
+            mv stage3.log "stage3-$(basename ${cmd%% *}).log"
           done
           grep -v '^androk 0' more.log | sort | uniq -c | sort -rn | head -40
           rm -rf ramdisk
@@ -173,4 +173,5 @@ jobs:
             more.log
             expr.out
             androk.log
+            stage3-*.log
 
