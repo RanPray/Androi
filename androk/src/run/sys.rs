@@ -205,7 +205,17 @@ fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> {
         b"hw.cputype" => i(0x0100_000c),
         b"hw.cpusubtype" => i(2),
         b"hw.cpufamily" => i(0x07d34b9f),
-        b"kern.bootargs" => s(""),
+        b"kern.bootargs" | b"hw.osenvironment" | b"kern.bootobjectspath" => s(""),
+        b"kern.osreleasetype" => s("User"),
+        b"hw.targettype" => s("N841"),
+        b"kern.maxproc" => i(2000),
+        b"kern.maxfiles" => i(150000),
+        b"kern.maxfilesperproc" => i(10240),
+        b"kern.maxprocperuid" => i(1000),
+        b"kern.initproc_spawned" => i(1),
+        b"kern.minimalboot" | b"kern.willshutdown" | b"kern.willuserspacereboot" | b"kern.darkboot" | b"kern.roots_installed"
+        | b"security.mac.asp.willshutdown" => i(0),
+        b"security.mac.amfi.developer_mode_status" => i(1),
         _ => None,
     }
 }
@@ -213,7 +223,11 @@ fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> {
 /// Names name2oid can hand out; their oid is [0x7fff, index].
 const NAMES: &[&str] = &["kern.osproductversion", "kern.osversion", "kern.osrelease", "kern.ostype", "kern.hostname",
     "hw.machine", "hw.model", "hw.ncpu", "hw.activecpu", "hw.logicalcpu", "hw.physicalcpu", "hw.logicalcpu_max",
-    "hw.physicalcpu_max", "hw.pagesize", "vm.pagesize", "hw.memsize", "hw.cputype", "hw.cpusubtype", "hw.cpufamily", "kern.bootargs"];
+    "hw.physicalcpu_max", "hw.pagesize", "vm.pagesize", "hw.memsize", "hw.cputype", "hw.cpusubtype", "hw.cpufamily", "kern.bootargs",
+    "hw.osenvironment", "kern.bootobjectspath", "kern.osreleasetype", "hw.targettype", "kern.maxproc", "kern.maxfiles",
+    "kern.maxfilesperproc", "kern.maxprocperuid", "kern.initproc_spawned", "kern.minimalboot", "kern.willshutdown",
+    "kern.willuserspacereboot", "kern.darkboot", "kern.roots_installed", "security.mac.asp.willshutdown",
+    "security.mac.amfi.developer_mode_status"];
 
 fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
     let name: &[u8] = match mib {
@@ -221,6 +235,10 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
         [1, 1] => b"kern.ostype",
         [1, 10] => b"kern.hostname",
         [1, 65] => b"kern.osversion",
+        [1, 6] => b"kern.maxproc",
+        [1, 7] => b"kern.maxfiles",
+        [1, 29] => b"kern.maxfilesperproc",
+        [1, 30] => b"kern.maxprocperuid",
         [6, 1] => b"hw.machine",
         [6, 2] => b"hw.model",
         [6, 3] => b"hw.ncpu",
