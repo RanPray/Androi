@@ -1,0 +1,187 @@
+//! Firmware preparation: turns the IPSW into folders androk can run from.
+//! Restore ramdisk (a complete iOS userland, as Bergamota found) first, then the OS image and the
+//! SystemOS and AppOS cryptexes.
+
+pub mod aea;
+pub mod apfs;
+mod lzbitmap;
+pub mod zip;
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Error, ErrorKind, Read, Result, Write};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+fn bad(m: impl std::fmt::Display) -> Error { Error::new(ErrorKind::InvalidData, m.to_string()) }
+
+/// Members of iOS 18.7.2 (22H124) for iPhone11,8, from its BuildManifest (Erase identity).
+pub const RAMDISK: &str = "043-81325-026.dmg";
+pub const OS: &str = "043-81469-025.dmg.aea";
+pub const SYSTEM_OS: &str = "043-82189-026.dmg.aea";
+pub const APP_OS: &str = "043-81658-026.dmg";
+
+/// What the preparation is doing, for the progress screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step { Ramdisk, Decrypt, System, Cryptex, Done }
+
+/// Streams one member out of the IPSW, checking its CRC.
+pub fn unpack(f: &File, m: &zip::Member, out: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    struct At<'a> { f: &'a File, pos: u64, end: u64 }
+    impl Read for At<'_> {
+        fn read(&mut self, b: &mut [u8]) -> Result<usize> {
+            let n = (b.len() as u64).min(self.end - self.pos) as usize;
+            let n = self.f.read_at(&mut b[..n], self.pos)?;
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+    let raw = std::io::BufReader::with_capacity(1 << 20, At { f, pos: m.data, end: m.data + m.packed });
+    let mut src: Box<dyn Read> = match m.method {
+        0 => Box::new(raw),
+        8 => Box::new(flate2::read::DeflateDecoder::new(raw)),
+        n => return Err(bad(format!("IPSW: compression {n}"))),
+    };
+    let mut w = BufWriter::with_capacity(1 << 20, File::create(out)?);
+    let mut crc = flate2::Crc::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done = 0u64;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 { break; }
+        crc.update(&buf[..n]);
+        w.write_all(&buf[..n])?;
+        done += n as u64;
+        progress(done, m.size);
+    }
+    w.flush()?;
+    if done != m.size || crc.sum() != m.crc { return Err(bad(format!("IPSW: {} is damaged", m.name))); }
+    Ok(())
+}
+
+/// Offset of the payload inside an IM4P wrapper (DER: SEQUENCE { "IM4P", type, desc, OCTET STRING }).
+pub fn im4p_payload(head: &[u8]) -> Result<(u64, u64)> {
+    fn tlv(b: &[u8], at: usize) -> Result<(u8, usize, usize)> {
+        let t = *b.get(at).ok_or_else(|| bad("IM4P: truncated"))?;
+        let l = *b.get(at + 1).ok_or_else(|| bad("IM4P: truncated"))? as usize;
+        if l < 0x80 { return Ok((t, at + 2, l)); }
+        let n = l & 0x7f;
+        if n == 0 || n > 8 || at + 2 + n > b.len() { return Err(bad("IM4P: bad length")); }
+        let len = b[at + 2..at + 2 + n].iter().fold(0usize, |a, &x| a << 8 | x as usize);
+        Ok((t, at + 2 + n, len))
+    }
+    let (t, mut at, _) = tlv(head, 0)?;
+    if t != 0x30 { return Err(bad("IM4P: not a sequence")); }
+    for i in 0..4 {
+        let (t, body, len) = tlv(head, at)?;
+        if i == 0 && (t != 0x16 || head.get(body..body + 4) != Some(b"IM4P")) { return Err(bad("IM4P: no magic")); }
+        if i == 3 {
+            if t != 0x04 { return Err(bad("IM4P: no payload")); }
+            return Ok((body as u64, len as u64));
+        }
+        at = body + len;
+    }
+    unreachable!()
+}
+
+/// Opens an APFS image: a raw image, or one wrapped in IM4P (the restore ramdisk).
+pub fn open_image(path: &Path) -> Result<apfs::Reader> {
+    let f = File::open(path)?;
+    let size = f.metadata()?.len();
+    let mut head = [0u8; 64];
+    f.read_exact_at(&mut head, 0)?;
+    let (base, len) = if &head[32..36] == b"NXSB" { (0, size) } else { im4p_payload(&head)? };
+    let mut magic = [0u8; 4];
+    f.read_exact_at(&mut magic, base)?;
+    if &magic == b"bvx2" { return Err(bad("compressed IM4P payloads are not supported yet")); }
+    if base + len > size { return Err(bad("image is truncated")); }
+    apfs::Reader::open(apfs::Source { f, base, size: len })
+}
+
+/// Decrypts an AEA member of the IPSW to `out`. `fetch` downloads the wrapping key's URL.
+pub fn decrypt(f: &File, m: &zip::Member, keys: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, out: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    if m.method != 0 { return Err(bad("AEA member is compressed")); }
+    let a = aea::Archive { f, base: m.data, size: m.size };
+    let md = aea::metadata(&a)?;
+    // The private key is cached so a second preparation needs no network.
+    let cached = keys.join(format!("{}.pem", m.name));
+    let pem = match fs::read(&cached) {
+        Ok(p) => p,
+        Err(_) => {
+            let url = aea::key_url(&md).ok_or_else(|| bad("AEA: no key URL"))?;
+            let p = fetch(&url)?;
+            fs::create_dir_all(keys)?;
+            fs::write(&cached, &p)?;
+            p
+        }
+    };
+    let sym = aea::key(&md, &pem)?;
+    let mut w = BufWriter::with_capacity(4 << 20, File::create(out)?);
+    aea::decrypt(&a, &sym, &mut w, progress)?;
+    w.flush()
+}
+
+/// Runs the whole preparation into `dir`. Work files go to `dir/tmp` and are removed after use,
+/// also when a step fails (they take gigabytes).
+pub fn prepare(ipsw: &File, dir: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, u64, u64)) -> Result<()> {
+    let tmp = dir.join("tmp");
+    let r = steps(ipsw, dir, &tmp, fetch, progress);
+    let _ = fs::remove_dir_all(&tmp);
+    r?;
+    fs::write(dir.join("prepared"), "22H124\n")?;
+    progress(Step::Done, 1, 1);
+    Ok(())
+}
+
+fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, u64, u64)) -> Result<()> {
+    let m = zip::members(f)?;
+    fs::create_dir_all(tmp)?;
+    let keys = dir.join("keys");
+    let skip = |_: &str| false;
+
+    let rd = tmp.join("ramdisk.im4p");
+    unpack(f, zip::find(&m, RAMDISK)?, &rd, &mut |a, b| progress(Step::Ramdisk, a, b))?;
+    replace(&dir.join("ramdisk"), |d| open_image(&rd)?.extract(d, &skip, &mut |_, _| {}))?;
+    fs::remove_file(&rd)?;
+
+    let root = dir.join("root");
+    let img = tmp.join("os.dmg");
+    decrypt(f, zip::find(&m, OS)?, &keys, fetch, &img, &mut |a, b| progress(Step::Decrypt, a, b))?;
+    replace(&root, |d| {
+        let mut r = open_image(&img)?;
+        let total = r.files;
+        r.extract(d, &skip, &mut |n, _| progress(Step::System, n, total))
+    })?;
+    fs::remove_file(&img)?;
+
+    // /System/Cryptexes/OS and /App are links into the preboot volume, as on an iPhone.
+    let cryptexes = root.join("private/preboot/Cryptexes");
+    fs::create_dir_all(&cryptexes)?;
+    let img = tmp.join("systemos.dmg");
+    decrypt(f, zip::find(&m, SYSTEM_OS)?, &keys, fetch, &img, &mut |a, b| progress(Step::Cryptex, a, b))?;
+    replace(&cryptexes.join("OS"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
+    fs::remove_file(&img)?;
+    let img = tmp.join("appos.dmg");
+    unpack(f, zip::find(&m, APP_OS)?, &img, &mut |_, _| {})?;
+    replace(&cryptexes.join("App"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
+    fs::remove_file(&img)
+}
+
+/// Builds `path` in a sibling folder and swaps it in, so a failed run never leaves half a tree.
+fn replace(path: &Path, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let work = path.with_extension("part");
+    let _ = fs::remove_dir_all(&work);
+    build(&work)?;
+    let _ = fs::remove_dir_all(path);
+    fs::rename(&work, path)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn im4p_header() {
+        // Header of the 22H124 restore ramdisk: payload starts at 0x1B.
+        let h = [0x30, 0x84, 0x0a, 0x80, 0x00, 0x15, 0x16, 0x04, b'I', b'M', b'4', b'P', 0x16, 0x04, b'r', b'd', b's', b'k',
+            0x16, 0x01, b'0', 0x04, 0x84, 0x0a, 0x80, 0x00, 0x00, 0, 0];
+        assert_eq!(super::im4p_payload(&h).unwrap(), (0x1B, 0x0a80_0000));
+    }
+}

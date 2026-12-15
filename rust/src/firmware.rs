@@ -13,8 +13,8 @@ pub const FILE_NAME: &str = "iPhone11,8_18.7.2_22H124_Restore.ipsw";
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     None,
-    /// DownloadManager is fetching it: bytes done, paused or waiting for the network.
-    Downloading { done: u64, paused: bool },
+    /// Bytes done; `paused` after Stop (Play goes on from there), `waiting` while the network is gone.
+    Downloading { done: u64, paused: bool, waiting: bool },
     Failed,
     Downloaded,
     /// An .ipsw picked from the phone's storage; `ok` when its name and size match this build.
@@ -28,7 +28,7 @@ impl State {
         let s = std::fs::read_to_string(crate::data_dir().join("firmware")).unwrap_or_default();
         let mut it = s.trim().splitn(3, '\t');
         match it.next() {
-            Some("downloading") => State::Downloading { done: 0, paused: false },
+            Some("downloading") => State::Downloading { done: 0, paused: false, waiting: true },
             Some("downloaded") => State::Downloaded,
             Some("imported") => {
                 let size: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);

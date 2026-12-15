@@ -1,0 +1,117 @@
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+//! androk: Androi's kernel. Runs one iOS program from a prepared firmware root, with this process
+//! as its kernel: guest code runs natively, its XNU system calls are trapped and answered here.
+//!
+//!   androk --root DIR [--trace] [--log FILE] [-e KEY=VALUE]... /guest/path [args...]
+//!   androk --selftest      a tiny built-in Mach-O prints a line through `svc #0x80`
+
+mod darwin;
+mod macho;
+mod names;
+mod path;
+mod rewrite;
+#[cfg(target_arch = "aarch64")]
+mod run;
+
+/// A static arm64 Mach-O that writes `msg` and exits 7 (for --selftest and the tests).
+pub fn hello(msg: &[u8]) -> Vec<u8> {
+    let base = 0x1_0000_0000u64;
+    let code: [u32; 8] = [
+        0xD2800020,                                 // mov x0, #1
+        0x10000000 | (7 << 5) | 1,                  // adr x1, msg (right after the code)
+        0xD2800002 | ((msg.len() as u32) << 5),     // mov x2, #len
+        0xD2800090,                                 // mov x16, #4 (write)
+        0xD4001001,                                 // svc #0x80
+        0xD28000E0,                                 // mov x0, #7
+        0xD2800030,                                 // mov x16, #1 (exit)
+        0xD4001001,                                 // svc #0x80
+    ];
+    let mut text: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    text.extend_from_slice(msg);
+    let name16 = |name: &str| { let mut n = [0u8; 16]; n[..name.len()].copy_from_slice(name.as_bytes()); n };
+    let mut cmds = Vec::new();
+    let mut seg = |name: &str, vm: u64, vms: u64, fs: u64, prot: u32, code: Option<u64>| {
+        cmds.extend(0x19u32.to_le_bytes());
+        cmds.extend((72 + 80 * code.is_some() as u32).to_le_bytes());
+        cmds.extend(name16(name));
+        for v in [vm, vms, 0, fs] { cmds.extend(v.to_le_bytes()); }
+        cmds.extend(prot.to_le_bytes());
+        cmds.extend(prot.to_le_bytes());
+        cmds.extend((code.is_some() as u32).to_le_bytes());
+        cmds.extend(0u32.to_le_bytes());
+        if let Some(size) = code {
+            cmds.extend(name16("__text"));
+            cmds.extend(name16(name));
+            cmds.extend((vm + 0x1000).to_le_bytes());
+            cmds.extend(size.to_le_bytes());
+            for v in [0x1000u32, 2, 0, 0, 0x8000_0400, 0, 0, 0] { cmds.extend(v.to_le_bytes()); }
+        }
+    };
+    seg("__PAGEZERO", 0, base, 0, 0, None);
+    seg("__TEXT", base, 0x4000, (0x1000 + text.len()) as u64, 5, Some(32));
+    cmds.extend(5u32.to_le_bytes());
+    cmds.extend((16 + 34 * 8u32).to_le_bytes());
+    cmds.extend(6u32.to_le_bytes());
+    cmds.extend(68u32.to_le_bytes());
+    let mut regs = [0u64; 34];
+    regs[32] = base + 0x1000;
+    for r in regs { cmds.extend(r.to_le_bytes()); }
+    let mut f = Vec::new();
+    for v in [0xfeed_facfu32, 0x0100_000c, 0, macho::MH_EXECUTE, 3, cmds.len() as u32, 0, 0] { f.extend(v.to_le_bytes()); }
+    f.extend(cmds);
+    f.resize(0x1000, 0);
+    f.extend(text);
+    f
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut root = None;
+    let (mut trace, mut log, mut env, mut rest) = (false, None, Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" => { root = args.get(i + 1).cloned(); i += 1; }
+            "--log" => { log = args.get(i + 1).cloned(); i += 1; }
+            "-e" => { if let Some(e) = args.get(i + 1) { env.push(e.clone()); } i += 1; }
+            "--trace" => trace = true,
+            "--selftest" => {
+                let dir = std::env::temp_dir().join(format!("androk-selftest-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(dir.join("bin"));
+                std::fs::write(dir.join("bin/hello"), hello(b"androk: hello from iOS code\n")).expect("selftest file");
+                root = Some(dir.to_string_lossy().into_owned());
+                rest = vec!["/bin/hello".to_string()];
+                break;
+            }
+            _ => { rest = args[i..].to_vec(); break; }
+        }
+        i += 1;
+    }
+    let (Some(root), false) = (root, rest.is_empty()) else {
+        eprintln!("usage: androk --root DIR [--trace] [--log FILE] [-e KEY=VALUE]... /guest/path [args...] | --selftest");
+        std::process::exit(2);
+    };
+    #[cfg(target_arch = "aarch64")]
+    {
+        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env });
+        if let Err(e) = r { eprintln!("androk: {e}"); std::process::exit(1); }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (root, trace, log, env);
+        eprintln!("androk runs iOS code natively, so only on arm64");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hello_parses() {
+        let img = crate::macho::parse(&crate::hello(b"hi\n")).unwrap();
+        assert_eq!(img.filetype, crate::macho::MH_EXECUTE);
+        assert_eq!(img.thread_pc, Some(0x1_0000_1000));
+        assert_eq!(img.code, vec![(0x1_0000_1000, 32)]);
+        assert_eq!(img.span(0x1_0000_0000), (0x1_0000_0000, 0x1_0000_4000));
+    }
+}

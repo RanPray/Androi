@@ -1,0 +1,142 @@
+package com.androi;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.Environment;
+import android.os.IBinder;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+/**
+ * Downloads the firmware with HTTP ranges into a .part file, so Stop keeps what is downloaded and
+ * Play goes on from the same byte. Runs as a foreground service so it keeps going with the app closed.
+ */
+public class DownloadService extends Service {
+    static final int PENDING = 1, RUNNING = 2, PAUSED = 4, DONE = 8, FAILED = 16;
+    private static final String CHANNEL = "download";
+
+    static volatile int status;
+    static volatile long done, total;
+    private static volatile Thread worker;
+
+    static File target(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw"); }
+    static File part(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw.part"); }
+
+    /** "status done total", also when the service is not running (from the files on disk), or null. */
+    static String state(Context c, long size) {
+        if (worker != null) return status + " " + done + " " + total;
+        if (status == FAILED) return FAILED + " " + done + " " + size;
+        if (target(c).isFile()) return DONE + " " + size + " " + size;
+        File p = part(c);
+        return p.isFile() ? PAUSED + " " + p.length() + " " + size : null;
+    }
+
+    static void start(Context c, String url, long size) {
+        Intent i = new Intent(c, DownloadService.class).putExtra("url", url).putExtra("size", size);
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+    }
+
+    /** Stop: the thread ends at its next read and the .part file stays. */
+    static void pause() { Thread w = worker; worker = null; if (w != null) w.interrupt(); status = PAUSED; }
+
+    static void cancel(Context c) { pause(); part(c).delete(); target(c).delete(); status = 0; done = 0; }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int id) {
+        String url = intent == null ? null : intent.getStringExtra("url");
+        long size = intent == null ? 0 : intent.getLongExtra("size", 0);
+        startAsForeground();
+        if (url == null || worker != null) return START_NOT_STICKY;
+        status = PENDING;
+        total = size;
+        done = part(this).length();
+        Thread t = new Thread(() -> run(url, size), "androi-download");
+        worker = t;
+        t.start();
+        return START_NOT_STICKY;
+    }
+
+    private void run(String url, long size) {
+        File part = part(this);
+        int tries = 0;
+        while (worker == Thread.currentThread()) {
+            try {
+                fetch(url, part, size);
+                if (worker != Thread.currentThread()) break;
+                if (part.length() != size || !part.renameTo(target(this))) throw new IOException("size " + part.length());
+                status = DONE;
+                break;
+            } catch (IOException e) {
+                if (worker != Thread.currentThread()) break;
+                // Network gone: wait and go on from the same byte, up to about ten minutes.
+                status = PENDING;
+                if (++tries > 40) { status = FAILED; break; }
+                try { Thread.sleep(15000); } catch (InterruptedException ie) { break; }
+            }
+        }
+        if (worker == Thread.currentThread()) worker = null;
+        stopForeground(true);
+        stopSelf();
+    }
+
+    private void fetch(String url, File part, long size) throws IOException {
+        long from = part.length();
+        if (from >= size) return;
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(30000);
+        c.setRequestProperty("Range", "bytes=" + from + "-");
+        int code = c.getResponseCode();
+        if (code == 200) from = 0; else if (code != 206) throw new IOException("HTTP " + code);
+        try (InputStream in = c.getInputStream(); RandomAccessFile out = new RandomAccessFile(part, "rw")) {
+            out.setLength(from);
+            out.seek(from);
+            byte[] buf = new byte[1 << 20];
+            done = from;
+            status = RUNNING;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (worker != Thread.currentThread()) return;
+                out.write(buf, 0, n);
+                done += n;
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private void startAsForeground() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Firmware download", NotificationManager.IMPORTANCE_LOW));
+            b = new Notification.Builder(this, CHANNEL);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = b.setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("Downloading iOS firmware")
+                .setContentText("Open Androi to see the progress")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build();
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(1, n);
+    }
+
+    @Override
+    public IBinder onBind(Intent i) { return null; }
+}

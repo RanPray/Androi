@@ -1,0 +1,248 @@
+//! Running a guest: map the program and dyld into guest memory, build the stack XNU would, install
+//! the seccomp filter and the SIGSYS handler, and jump in. Every `svc #0x80` the guest makes then
+//! comes back as SIGSYS and is answered by `sys`. The design follows iDroid's ikernel (GPL-3.0).
+
+mod commpage;
+mod sys;
+mod vm;
+
+use crate::macho;
+use crate::path::Fs;
+use std::ffi::CString;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+
+pub fn host_err() -> i32 { crate::darwin::errno(std::io::Error::last_os_error().raw_os_error().unwrap_or(5)) }
+
+/// The log androk writes, away from the guest's descriptors.
+pub static mut LOG_FD: i32 = 2;
+pub static mut TRACE: bool = false;
+
+pub fn log(s: &str) {
+    let mut line = s.to_string();
+    line.push('\n');
+    unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
+}
+
+pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String> }
+
+struct Loaded { mh: u64, entry: u64, end: u64 }
+
+/// Maps one Mach-O at `slide` and rewrites its code. Returns its header address and entry point.
+fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Result<Loaded, String> {
+    let (mut mh, mut end) = (0, 0);
+    for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
+        let a = s.vmaddr + slide;
+        if !vm::inside(a, s.vmsize) { return Err(format!("segment {} at {a:#x} is outside guest memory", s.name)); }
+        let prot = (s.initprot & 7) as i32;
+        let filesize = s.filesize.min(s.vmsize);
+        let mapped = (filesize + 4095) & !4095;
+        if filesize > 0 {
+            let r = unsafe { libc::mmap(a as _, mapped as usize, prot | libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_FIXED, file.as_raw_fd(), (img.base + s.fileoff) as libc::off_t) };
+            if r == libc::MAP_FAILED { return Err(format!("map {}: {}", s.name, std::io::Error::last_os_error())); }
+            if s.fileoff == 0 { mh = a; }
+        }
+        if s.vmsize > mapped {
+            let r = unsafe { libc::mmap((a + mapped) as _, (s.vmsize - mapped) as usize, prot | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+            if r == libc::MAP_FAILED { return Err(format!("zero-fill {}: {}", s.name, std::io::Error::last_os_error())); }
+        }
+        if mapped > filesize {
+            // The rest of the last file page is not part of the segment's file bytes.
+            unsafe { std::ptr::write_bytes((a + filesize) as *mut u8, 0, (mapped - filesize).min(s.vmsize - filesize) as usize) };
+        }
+        end = end.max(a + s.vmsize);
+    }
+    let mut changed = 0;
+    for &(addr, size) in &img.code {
+        let words = unsafe { std::slice::from_raw_parts_mut((addr + slide) as *mut u32, (size / 4) as usize) };
+        changed += crate::rewrite::code(words, pac);
+    }
+    for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
+        let a = s.vmaddr + slide;
+        unsafe { libc::mprotect(a as _, s.vmsize as usize, (s.initprot & 7) as i32) };
+        if s.initprot & 4 != 0 { clear_cache(a, s.vmsize); }
+    }
+    if mh == 0 { return Err("no Mach-O header mapped".into()); }
+    let entry = match (img.thread_pc, img.main_off) { (Some(pc), _) => pc + slide, (None, Some(off)) => mh + off, _ => 0 };
+    if unsafe { TRACE } { log(&format!("androk: mapped {:#x}..{end:#x}, entry {entry:#x}, {changed} code words rewritten", mh)); }
+    Ok(Loaded { mh, entry, end })
+}
+
+fn clear_cache(a: u64, len: u64) {
+    extern "C" { fn __clear_cache(start: *mut libc::c_char, end: *mut libc::c_char); }
+    unsafe { __clear_cache(a as _, (a + len) as _) };
+}
+
+fn open_image(fs: &Fs, guest: &str) -> Result<(std::fs::File, macho::Image), String> {
+    let host = fs.host(guest.as_bytes(), true).map_err(|e| format!("{guest}: error {e}"))?;
+    let bytes = std::fs::read(&host).map_err(|e| format!("{guest}: {e}"))?;
+    let img = macho::parse(&bytes).map_err(|e| format!("{guest}: {e}"))?;
+    Ok((std::fs::File::open(&host).map_err(|e| e.to_string())?, img))
+}
+
+/// The main stack as XNU builds it for dyld: mach_header, argc, argv, envp, apple[], then the strings.
+fn stack(exe: &Loaded, argv: &[String], env: &[String]) -> Result<u64, String> {
+    let lo = vm::STACK_TOP - vm::STACK_SIZE;
+    let r = unsafe { libc::mmap(lo as _, vm::STACK_SIZE as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    if r == libc::MAP_FAILED { return Err("stack".into()); }
+    let mut rnd = [0u64; 4];
+    unsafe { libc::getrandom(rnd.as_mut_ptr() as _, 32, 0) };
+    let apple = [
+        format!("executable_path={}", argv[0]),
+        format!("ptr_munge=0x{:x}", rnd[0]),
+        format!("main_stack=0x{:x},0x{:x},0x{lo:x},0x0", vm::STACK_TOP, vm::STACK_SIZE),
+        "executable_cdhash=0000000000000000000000000000000000000000".into(),
+        "executable_boothash=0000000000000000000000000000000000000000".into(),
+        "arm64e_abi=os".into(),
+        format!("th_port=0x{:x}", sys::THREAD_PORT),
+        format!("stack_guard=0x{:x}", rnd[1] & !0xFF),
+        format!("malloc_entropy=0x{:x},0x{:x}", rnd[2], rnd[3]),
+    ];
+    let mut sp = vm::STACK_TOP;
+    let mut push = |s: &str| -> u64 {
+        let c = CString::new(s).unwrap_or_default();
+        let b = c.as_bytes_with_nul();
+        sp -= b.len() as u64;
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), sp as *mut u8, b.len()) };
+        sp
+    };
+    let mut p = vec![exe.mh, argv.len() as u64];
+    p.extend(argv.iter().map(|a| push(a)));
+    p.push(0);
+    p.extend(env.iter().map(|e| push(e)));
+    p.push(0);
+    p.extend(apple.iter().map(|a| push(a)));
+    p.push(0);
+    sp &= !15;
+    sp -= p.len() as u64 * 8;
+    sp &= !15;
+    unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), sp as *mut u64, p.len()) };
+    Ok(sp)
+}
+
+/// Lets androk's own system calls through and traps those made from guest memory.
+fn seccomp() -> Result<(), String> {
+    let f = |code: u16, k: u32, jt: u8, jf: u8| libc::sock_filter { code, jt, jf, k };
+    // seccomp_data: nr, arch, instruction_pointer (u64, little-endian: high word at 12).
+    const LD_W_ABS: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+    const JGE_K: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
+    const RET_K: u16 = 0x06; // BPF_RET | BPF_K
+    let prog = [
+        f(LD_W_ABS, 12, 0, 0),
+        f(JGE_K, (vm::LO >> 32) as u32, 0, 2),
+        f(JGE_K, (vm::HI >> 32) as u32, 1, 0),
+        f(RET_K, libc::SECCOMP_RET_TRAP, 0, 0),
+        f(RET_K, libc::SECCOMP_RET_ALLOW, 0, 0),
+    ];
+    let fp = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr() as *mut _ };
+    unsafe {
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 { return Err(format!("no_new_privs: {}", std::io::Error::last_os_error())); }
+        if libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &fp as *const _) != 0 {
+            return Err(format!("seccomp: {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
+extern "C" fn on_sigsys(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &mut *(ctx as *mut libc::ucontext_t) };
+    sys::call(&mut uc.uc_mcontext);
+}
+
+/// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
+extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
+    let m = &uc.uc_mcontext;
+    let addr = unsafe { (*info).si_addr() } as u64;
+    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
+    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
+    let mut fp = m.regs[29];
+    s += "\nframes:";
+    for _ in 0..24 {
+        if fp & 7 != 0 || !vm::inside(fp, 16) { break; }
+        let (next, lr) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        if lr == 0 { break; }
+        s += &format!(" {:#x}", lr & 0xff_ffff_ffff);
+        if next <= fp { break; }
+        fp = next;
+    }
+    log(&s);
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+        libc::_exit(128 + sig);
+    }
+}
+
+fn handlers() {
+    unsafe {
+        let size = 256 << 10;
+        let st = libc::stack_t { ss_sp: libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
+        libc::sigaltstack(&st, std::ptr::null_mut());
+        for (sig, f) in [(libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = f;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Pointer authentication keys off, as iDroid does: signed and plain pointers are then the same.
+fn pac_off() -> bool {
+    const PR_PAC_SET_ENABLED_KEYS: i32 = 60;
+    let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
+    let pac = hw & (1 << 30) != 0; // HWCAP_PACA
+    if pac { unsafe { libc::prctl(PR_PAC_SET_ENABLED_KEYS, 0xf, 0, 0, 0) }; }
+    pac
+}
+
+/// Jumps into guest code with a fresh register file; never returns.
+unsafe fn enter(pc: u64, sp: u64) -> ! {
+    std::arch::asm!(
+        "mov sp, {sp}",
+        "mov x18, xzr", "mov x0, xzr", "mov x1, xzr", "mov x2, xzr", "mov x3, xzr", "mov x4, xzr", "mov x5, xzr",
+        "mov x6, xzr", "mov x7, xzr", "mov x29, xzr", "mov x30, xzr",
+        "br {pc}",
+        sp = in(reg) sp, pc = in(reg) pc, options(noreturn)
+    )
+}
+
+pub fn run(o: Options) -> Result<(), String> {
+    unsafe {
+        TRACE = o.trace;
+        if let Some(l) = &o.log {
+            let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;
+            LOG_FD = libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 900);
+        }
+    }
+    let fs = Fs { root: o.root.clone(), cwd: "/".into() };
+    let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
+    let lse = hw & (1 << 8) != 0; // HWCAP_ATOMICS
+    let pac = pac_off();
+    log(&format!("androk {}: {} (LSE {lse}, PAC {pac})", env!("CARGO_PKG_VERSION"), o.argv.join(" ")));
+    vm::reserve()?;
+    commpage::install(lse)?;
+    let (ef, eimg) = open_image(&fs, &o.argv[0])?;
+    if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }
+    let (lo, hi) = eimg.span(vm::LO);
+    let slide = if eimg.flags & macho::MH_PIE != 0 { vm::PAGE * (1 + (std::process::id() as u64 % 1024)) } else { 0 };
+    let _ = (lo, hi);
+    let exe = map(&ef, &eimg, slide, pac)?;
+    let mut entry = exe.entry;
+    if let Some(dl) = &eimg.dylinker {
+        let (df, dimg) = open_image(&fs, dl)?;
+        let (_, dhi) = dimg.span(0);
+        let base = vm::alloc(dhi, vm::PAGE).ok_or("no room for dyld")?;
+        let d = map(&df, &dimg, base, pac)?;
+        entry = d.entry;
+        log(&format!("androk: dyld {dl} at {base:#x}"));
+    }
+    let _ = exe.end;
+    sys::init(fs);
+    let sp = stack(&exe, &o.argv, &o.env)?;
+    handlers();
+    seccomp()?;
+    let _ = std::io::stdout().flush();
+    unsafe { enter(entry, sp) }
+}

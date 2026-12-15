@@ -1,0 +1,78 @@
+//! Rewrites of guest code as it is mapped, 4 bytes for 4 bytes so nothing moves:
+//! - `mrs xN, tpidrro_el0` reads the guest thread pointer from x18 (Linux keeps TPIDRRO_EL0 at 0),
+//!   `mrs xN, tpidr_el0` reads 0 (the host's TLS lives there). Idea from iDroid's loader (GPL-3.0).
+//! - On a CPU without pointer authentication, the ARMv8.3 PAC instructions that are not hints become
+//!   their plain forms (`pac_word`, from Bergamota's pacstrip, MIT, Moizes Sousa and contributors).
+
+const MRS_TPIDRRO: u32 = 0xD53B_D060;
+const MRS_TPIDR: u32 = 0xD53B_D040;
+pub const NOP: u32 = 0xD503_201F;
+const RET: u32 = 0xD65F_03C0;
+
+/// The rewrite of one word for the thread pointer, if any.
+pub fn tls_word(w: u32) -> Option<u32> {
+    match w & !31 {
+        MRS_TPIDRRO => Some(0xAA12_03E0 | (w & 31)), // mov xN, x18
+        MRS_TPIDR => Some(0xD280_0000 | (w & 31)),   // movz xN, #0
+        _ => None,
+    }
+}
+
+/// Bergamota's pacstrip `rewrite_word`, rewrites only: RETA*, BRA*, BLRA*, LDRA*, PAC*/AUT*/XPAC*, PACGA.
+pub fn pac_word(w: u32) -> Option<u32> {
+    match w >> 24 {
+        0xD6 | 0xD7 => {
+            if w == 0xD65F_0BFF || w == 0xD65F_0FFF { return Some(RET); }
+            let rn = (w >> 5) & 31;
+            if w & 0xFEFF_F800 == 0xD61F_0800 { return Some(0xD61F_0000 | rn << 5); }
+            if w & 0xFEFF_F800 == 0xD63F_0800 { return Some(0xD63F_0000 | rn << 5); }
+            None
+        }
+        0xDA if w & 0xFFFF_C000 == 0xDAC1_0000 || w & 0xFFFF_FBE0 == 0xDAC1_43E0 => Some(NOP),
+        0x9A if w & 0xFFE0_FC00 == 0x9AC0_3000 => {
+            let (rd, rn, rm) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
+            if rm == 31 { return Some(0xAA00_03E0 | rn << 16 | rd); }
+            Some(0xCA00_0000 | 3 << 22 | rm << 16 | 13 << 10 | rn << 5 | rd)
+        }
+        0xF8 if w & 0xFF20_0400 == 0xF820_0400 => {
+            let (s, imm9, wb) = ((w >> 22) & 1, (w >> 12) & 0x1FF, (w >> 11) & 1);
+            let (rn, rt) = ((w >> 5) & 31, w & 31);
+            let imm = (((s << 9) | imm9) as i32 - if s != 0 { 1 << 10 } else { 0 }) * 8;
+            if wb != 0 {
+                (-256..=255).contains(&imm).then(|| 0xF840_0C00 | ((imm as u32) & 0x1FF) << 12 | rn << 5 | rt)
+            } else if imm >= 0 {
+                Some(0xF940_0000 | ((imm / 8) as u32) << 10 | rn << 5 | rt)
+            } else {
+                (imm >= -256).then(|| 0xF840_0000 | ((imm as u32) & 0x1FF) << 12 | rn << 5 | rt)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Rewrites an executable range in place; returns how many words changed.
+pub fn code(words: &mut [u32], pac: bool) -> usize {
+    let mut n = 0;
+    for w in words.iter_mut() {
+        let new = tls_word(*w).or_else(|| if pac { None } else { pac_word(*w) });
+        if let Some(v) = new { *w = v; n += 1; }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn words() {
+        assert_eq!(tls_word(0xD53B_D063), Some(0xAA12_03E3)); // mrs x3, tpidrro_el0 -> mov x3, x18
+        assert_eq!(tls_word(0xD53B_D048), Some(0xD280_0008)); // mrs x8, tpidr_el0 -> movz x8, #0
+        assert_eq!(pac_word(0xD65F_0FFF), Some(RET));         // retab
+        assert_eq!(pac_word(0xD63F_0A1F), Some(0xD63F_0200)); // blraa x16, x31 -> blr x16
+        assert_eq!(pac_word(0xDAC1_0A30), Some(NOP));         // pacia x16, x17
+        assert_eq!(pac_word(0xD503_233F), None);               // paciasp is a hint: stays
+        let mut c = [0xD53B_D060u32, 0xD65F_0BFF];
+        assert_eq!(code(&mut c, true), 1);
+        assert_eq!(c, [0xAA12_03E0, 0xD65F_0BFF]);
+    }
+}

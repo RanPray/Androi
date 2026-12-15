@@ -6,7 +6,9 @@ pub mod atlas;
 pub mod device;
 pub mod firmware;
 pub mod gfx;
+pub mod ios;
 pub mod logs;
+pub mod prep;
 pub mod ui;
 
 use std::sync::Arc;
