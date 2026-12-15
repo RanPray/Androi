@@ -248,7 +248,7 @@ pub fn run(o: Options) -> Result<(), String> {
         log(&format!("androk: dyld {dl} at {base:#x}"));
     }
     let _ = exe.end;
-    sys::init(fs);
+    sys::init(fs, o.argv[0].clone());
     unsafe {
         crate::ipc::LOG = log;
         crate::ipc::MAP = |size| {

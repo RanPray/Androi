@@ -10,8 +10,9 @@ use std::os::unix::ffi::OsStrExt;
 
 const CARRY: u64 = 1 << 29;
 static mut FS: Option<Fs> = None;
+static mut EXE: String = String::new();
 
-pub fn init(fs: Fs) { unsafe { FS = Some(fs) }; }
+pub fn init(fs: Fs, exe: String) { unsafe { FS = Some(fs); EXE = exe; } }
 #[allow(static_mut_refs)]
 fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
 
@@ -200,6 +201,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             Err(60) // ETIMEDOUT
         }
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
+        336 => proc_info(a),
+        // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
+        97 => host(unsafe { libc::socket(a[0] as i32, a[1] as i32, a[2] as i32) } as i64),
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
@@ -284,6 +288,51 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             log(&format!("androk: bsd {} ({n}) missing", crate::names::bsd(n)));
             Err(ENOSYS)
         }
+    }
+}
+
+/// proc_info(callnum, pid, flavor, arg, buffer, size) about this process, laid out as XNU's
+/// sys/proc_info.h (after iDroid's bsd_proc.cpp).
+#[allow(static_mut_refs)]
+fn proc_info(a: [u64; 8]) -> R {
+    let me = unsafe { libc::getpid() } as u32;
+    let ppid = unsafe { libc::getppid() } as u32;
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let (buf, cap) = (a[4], a[5] as usize);
+    let out = |b: &[u8]| -> R {
+        if buf == 0 || cap < b.len() { return Err(12); } // ENOMEM
+        bytes(buf, b.len() as u64).copy_from_slice(b);
+        ok(b.len() as u64)
+    };
+    let exe = unsafe { EXE.as_str() };
+    let name = exe.rsplit('/').next().unwrap_or(exe).as_bytes();
+    let w = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let bsdinfo = |b: &mut [u8]| {
+        for (i, v) in [0x10, 2, 0, me, ppid, uid, gid, uid, gid, uid, gid].into_iter().enumerate() { w(b, i * 4, v); }
+        let n = name.len().min(15);
+        b[48..48 + n].copy_from_slice(&name[..n]);
+        let n = name.len().min(31);
+        b[64..64 + n].copy_from_slice(&name[..n]);
+        w(b, 100, me);
+    };
+    match (a[0], a[2]) {
+        (1, _) => if buf == 0 { ok(256) } else { out(&me.to_le_bytes()) }, // LISTPIDS: only this one
+        (2, _) if a[1] != 0 && a[1] as u32 != me => Err(3), // ESRCH: one process
+        (2, 3) => { let mut b = [0u8; 136]; bsdinfo(&mut b); out(&b) }
+        (2, 2) => { let mut b = [0u8; 232]; bsdinfo(&mut b); b[136..144].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
+        (2, 4) => { let mut b = [0u8; 96]; b[..8].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
+        (2, 11) => { let mut p = exe.as_bytes().to_vec(); p.push(0); if cap < p.len() { return Err(12); } bytes(buf, p.len() as u64).copy_from_slice(&p); ok(0) }
+        (2, 13) => {
+            let mut b = [0u8; 64];
+            for (i, v) in [me, ppid, me, 2].into_iter().enumerate() { w(&mut b, i * 4, v); }
+            let n = name.len().min(15);
+            b[16..16 + n].copy_from_slice(&name[..n]);
+            for (i, v) in [0x10, uid, gid, uid, gid, uid, gid].into_iter().enumerate() { w(&mut b, 32 + i * 4, v); }
+            out(&b)
+        }
+        (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
+        (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
+        (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
 }
 
