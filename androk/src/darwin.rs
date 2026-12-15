@@ -51,8 +51,11 @@ pub fn stat64(s: &libc::stat) -> [u8; 144] {
     put(4, &(s.st_mode as u16).to_le_bytes());
     put(6, &(s.st_nlink as u16).to_le_bytes());
     put(8, &(s.st_ino as u64).to_le_bytes());
-    put(16, &(s.st_uid as u32).to_le_bytes());
-    put(20, &(s.st_gid as u32).to_le_bytes());
+    // Files of the app's own host user are the system's: root and wheel.
+    // shortcut: /var/mobile reads as root too; give it uid 501 when a daemon checks its owner.
+    let own = s.st_uid == unsafe { libc::getuid() };
+    put(16, &(if own { 0 } else { s.st_uid as u32 }).to_le_bytes());
+    put(20, &(if own { 0 } else { s.st_gid as u32 }).to_le_bytes());
     put(24, &(s.st_rdev as i32).to_le_bytes());
     for (o, sec, ns) in [(32, s.st_atime, s.st_atime_nsec), (48, s.st_mtime, s.st_mtime_nsec), (64, s.st_ctime, s.st_ctime_nsec), (80, s.st_mtime, s.st_mtime_nsec)] {
         put(o, &(sec as i64).to_le_bytes());
