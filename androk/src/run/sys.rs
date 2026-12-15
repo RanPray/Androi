@@ -175,6 +175,52 @@ fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
     v.extend_from_slice(&d[2..]);
     Ok(v)
 }
+/// A Linux socket address back to XNU's (length and family as bytes); unix paths lose the root.
+fn sockaddr_out(s: &[u8], out: u64, lenp: u64) -> Result<(), i32> {
+    if out == 0 || lenp == 0 { return Ok(()); }
+    let fam = u16::from_le_bytes([s[0], s[1]]);
+    let mut v = vec![0u8, fam as u8];
+    if fam == 1 {
+        let p = &s[2..s[2..].iter().position(|&c| c == 0).map_or(s.len(), |p| p + 2)];
+        let root = fs().root.as_os_str().as_bytes();
+        v.extend_from_slice(p.strip_prefix(root).unwrap_or(p));
+        v.push(0);
+    } else {
+        v.extend_from_slice(&s[2..]);
+    }
+    v[0] = v.len().min(255) as u8;
+    let cap = unsafe { *(lenp as *const u32) } as usize;
+    let n = v.len().min(cap);
+    bytes(out, n as u64).copy_from_slice(&v[..n]);
+    put(lenp, v.len() as u32)
+}
+
+/// XNU's MSG_* flags as Linux numbers them; writes never raise SIGPIPE (XNU sockets set SO_NOSIGPIPE often).
+fn msg_flags(f: u64) -> i32 {
+    let mut r = (f & 0xf) as i32; // OOB, PEEK, DONTROUTE, EOR
+    if f & 0x40 != 0 { r |= libc::MSG_WAITALL; }
+    if f & 0x80 != 0 { r |= libc::MSG_DONTWAIT; }
+    r | libc::MSG_NOSIGNAL
+}
+
+/// sendmsg/recvmsg: XNU's msghdr as Linux's. shortcut: control data (SCM_RIGHTS) is not carried.
+fn msg(fd: i32, m: u64, flags: u64, send: bool) -> R {
+    let w = |o: u64| unsafe { *((m + o) as *const u64) };
+    let (name, namelen, iov, iovlen) = (w(0), w(8) as u32, w(16), w(24) as u32 as i32);
+    let mut sa = if send && name != 0 { sockaddr(name, namelen as u64)? } else { vec![0u8; 128] };
+    let mut h: libc::msghdr = unsafe { std::mem::zeroed() };
+    if name != 0 { h.msg_name = sa.as_mut_ptr() as _; h.msg_namelen = sa.len() as u32; }
+    h.msg_iov = iov as _; // struct iovec is the same on both
+    h.msg_iovlen = iovlen.max(0) as _;
+    let r = unsafe { if send { libc::sendmsg(fd, &h, msg_flags(flags)) } else { libc::recvmsg(fd, &mut h, msg_flags(flags)) } };
+    if r < 0 { return Err(host_err()); }
+    if !send {
+        if name != 0 { let tmp = m + 8; let _ = sockaddr_out(&sa[..h.msg_namelen as usize], name, tmp); }
+        unsafe { *((m + 40) as *mut u32) = 0; *((m + 44) as *mut i32) = 0; } // no control data; flags
+    }
+    ok(r as u64)
+}
+
 fn new_port() -> u64 { ipc::new_port() as u64 }
 
 pub fn call(m: &mut libc::mcontext_t) {
@@ -450,6 +496,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         220 | 228 | 461 | 476 => Err(ENOTSUP),
         345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
+        133 | 413 => { // sendto
+            let r = if a[4] != 0 { let sa = sockaddr(a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), sa.as_ptr() as _, sa.len() as u32) } }
+                    else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), std::ptr::null(), 0) } };
+            host(r as i64)
+        }
+        29 | 403 => { // recvfrom
+            let mut sa = [0u8; 128];
+            let mut sl = sa.len() as u32;
+            let r = unsafe { libc::recvfrom(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), sa.as_mut_ptr() as _, &mut sl) };
+            if r < 0 { return Err(host_err()); }
+            if sl > 0 { sockaddr_out(&sa[..sl as usize], a[4], a[5])?; } else if a[5] != 0 { put(a[5], 0u32)?; }
+            ok(r as u64)
+        }
+        27 | 401 => msg(fd, a[1], a[2], false), // recvmsg
+        28 | 402 => msg(fd, a[1], a[2], true),  // sendmsg
         98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         116 => {
