@@ -10,6 +10,7 @@ mod macho;
 mod ipc;
 mod shm;
 mod codesign;
+mod iokit;
 mod names;
 mod path;
 mod rewrite;

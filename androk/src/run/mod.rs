@@ -276,6 +276,7 @@ pub fn run(o: Options) -> Result<(), String> {
     commpage::install(lse)?;
     // The shared cache first: it takes fixed addresses, and allocations go above it.
     let end = cache::map(&fs.root, pac)?;
+    let _ = crate::iokit::DEVICETREE.set(fs.root.join("usr/standalone/androi/DeviceTree.bin"));
     if end != 0 { vm::above(end); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
     if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }

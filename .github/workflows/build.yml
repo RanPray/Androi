@@ -129,6 +129,9 @@ jobs:
           rm sys.dmg
           mkdir -p iosroot/private/tmp iosroot/private/var/tmp iosroot/private/var/run
           [ -e iosroot/tmp ] || ln -s private/tmp iosroot/tmp
+          python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.n841ap.im4p dt.im4p
+          mkdir -p iosroot/usr/standalone/androi
+          $D --im4p dt.im4p iosroot/usr/standalone/androi/DeviceTree.bin && rm dt.im4p
           df -h / | tail -1
 
       - name: Run /bin/expr 6 '*' 7 under androk

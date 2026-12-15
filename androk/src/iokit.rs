@@ -1,0 +1,594 @@
+//! IOKit: the registry the system looks things up in, and the user clients it opens. The
+//! IODeviceTree plane is the phone's own DeviceTree (from the firmware, with what iBoot fills in);
+//! the IOService plane holds the services androk answers for (key store, power, storage, the
+//! display). After iDroid's kernel/iokit.cpp and tools/fwprep/registry.go (GPL-3.0), much reduced.
+
+use std::sync::{Mutex, OnceLock};
+
+// ---- values (OSObject trees) ----
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum V { Dict(Vec<(String, V)>), Arr(Vec<V>), Set(Vec<V>), Num(u64, u32), Str(String), Data(Vec<u8>), Bool(bool) }
+
+impl V {
+    pub fn get(&self, k: &str) -> Option<&V> { if let V::Dict(d) = self { d.iter().find(|(n, _)| n == k).map(|(_, v)| v) } else { None } }
+    fn set(&mut self, k: &str, v: V) {
+        if let V::Dict(d) = self {
+            match d.iter_mut().find(|(n, _)| n == k) { Some(e) => e.1 = v, None => d.push((k.into(), v)) }
+        }
+    }
+    fn del(&mut self, k: &str) { if let V::Dict(d) = self { d.retain(|(n, _)| n != k); } }
+    fn s(&self) -> &str { match self { V::Str(s) => s, _ => "" } }
+    fn n(&self) -> u64 { if let V::Num(n, _) = self { *n } else { 0 } }
+}
+fn st(s: &str) -> V { V::Str(s.into()) }
+fn num(n: u64) -> V { V::Num(n, 64) }
+fn data(b: &[u8]) -> V { V::Data(b.to_vec()) }
+fn u32d(v: u32) -> V { V::Data(v.to_le_bytes().to_vec()) }
+fn dict(kv: &[(&str, V)]) -> V { V::Dict(kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()) }
+
+/// Equal as IOKit's matching compares: a string and data with the same bytes are equal.
+fn equal(a: &V, b: &V) -> bool {
+    let bytes = |v: &V| match v { V::Str(s) => Some(s.as_bytes().to_vec()), V::Data(d) => Some(d.strip_suffix(&[0]).unwrap_or(d).to_vec()), _ => None };
+    match (a, b) {
+        (V::Num(x, _), V::Num(y, _)) => x == y,
+        (V::Dict(x), V::Dict(_)) => x.len() == b_len(b) && x.iter().all(|(k, v)| b.get(k).is_some_and(|o| equal(v, o))),
+        (V::Arr(x) | V::Set(x), V::Arr(y) | V::Set(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal(p, q)),
+        (V::Bool(x), V::Bool(y)) => x == y,
+        _ => matches!((bytes(a), bytes(b)), (Some(x), Some(y)) if x == y),
+    }
+}
+fn b_len(v: &V) -> usize { if let V::Dict(d) = v { d.len() } else { 0 } }
+
+/// OSUnserializeBinary.
+pub fn unserialize(b: &[u8]) -> Option<V> {
+    if b.len() < 4 || b[0] != 0xd3 { return None; }
+    let mut pos = 4;
+    let mut objs = Vec::new();
+    one(b, &mut pos, &mut objs).map(|(v, _)| v)
+}
+fn one(b: &[u8], pos: &mut usize, objs: &mut Vec<V>) -> Option<(V, bool)> {
+    let word = |pos: &mut usize| -> Option<u32> { let w = u32::from_le_bytes(b.get(*pos..*pos + 4)?.try_into().ok()?); *pos += 4; Some(w) };
+    let key = word(pos)?;
+    let (ty, len, end) = (key & 0x7F00_0000, (key & 0xFF_FFFF) as usize, key & 0x8000_0000 != 0);
+    let padded = (len + 3) & !3;
+    let take = |pos: &mut usize, n: usize| -> Option<Vec<u8>> { let v = b.get(*pos..*pos + n)?.to_vec(); *pos += (n + 3) & !3; Some(v) };
+    let me = objs.len();
+    objs.push(V::Bool(false));
+    let v = match ty {
+        0x0100_0000 => {
+            let mut d = Vec::new();
+            let mut e = len == 0;
+            while !e {
+                let (k, _) = one(b, pos, objs)?;
+                let (v, ve) = one(b, pos, objs)?;
+                e = ve;
+                d.push((k.s().trim_end_matches('\0').to_string(), v));
+            }
+            V::Dict(d)
+        }
+        0x0200_0000 | 0x0300_0000 => {
+            let mut a = Vec::new();
+            let mut e = len == 0;
+            while !e { let (v, ve) = one(b, pos, objs)?; e = ve; a.push(v); }
+            if ty == 0x0200_0000 { V::Arr(a) } else { V::Set(a) }
+        }
+        0x0400_0000 => { let n = u64::from_le_bytes(b.get(*pos..*pos + 8)?.try_into().ok()?); *pos += 8; V::Num(n, len as u32) }
+        0x0800_0000 => { let s = take(pos, len)?; V::Str(String::from_utf8_lossy(&s[..len.saturating_sub(1)]).into_owned()) }
+        0x0900_0000 => V::Str(String::from_utf8_lossy(&take(pos, len)?).into_owned()),
+        0x0A00_0000 => V::Data(take(pos, len)?),
+        0x0B00_0000 => V::Bool(len != 0),
+        0x0C00_0000 => { objs.pop(); return Some((objs.get(len)?.clone(), end)); }
+        _ => return None,
+    };
+    let _ = padded;
+    objs[me] = v.clone();
+    Some((v, end))
+}
+
+/// OSSerializeBinary.
+pub fn serialize(v: &V) -> Vec<u8> { let mut o = vec![0xd3, 0, 0, 0]; ser(&mut o, v, true); o }
+fn ser(o: &mut Vec<u8>, v: &V, last: bool) {
+    let e = if last { 0x8000_0000u32 } else { 0 };
+    let word = |o: &mut Vec<u8>, w: u32| o.extend_from_slice(&w.to_le_bytes());
+    let bytes = |o: &mut Vec<u8>, b: &[u8]| { o.extend_from_slice(b); while o.len() % 4 != 0 { o.push(0); } };
+    match v {
+        V::Dict(d) => {
+            word(o, 0x0100_0000 | e | d.len() as u32);
+            for (i, (k, x)) in d.iter().enumerate() {
+                word(o, 0x0800_0000 | (k.len() as u32 + 1));
+                let mut kb = k.as_bytes().to_vec(); kb.push(0);
+                bytes(o, &kb);
+                ser(o, x, i + 1 == d.len());
+            }
+        }
+        V::Arr(a) | V::Set(a) => {
+            word(o, if matches!(v, V::Arr(_)) { 0x0200_0000 } else { 0x0300_0000 } | e | a.len() as u32);
+            for (i, x) in a.iter().enumerate() { ser(o, x, i + 1 == a.len()); }
+        }
+        V::Num(n, bits) => { word(o, 0x0400_0000 | e | bits); o.extend_from_slice(&n.to_le_bytes()); }
+        V::Str(s) => { word(o, 0x0900_0000 | e | s.len() as u32); bytes(o, s.as_bytes()); }
+        V::Data(d) => { word(o, 0x0A00_0000 | e | d.len() as u32); bytes(o, d); }
+        V::Bool(b) => word(o, 0x0B00_0000 | e | *b as u32),
+    }
+}
+
+/// The XML form (IOCFSerialize) of a value.
+fn xml(o: &mut String, v: &V) {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    match v {
+        V::Dict(d) => { o.push_str("<dict>"); for (k, x) in d { o.push_str(&format!("<key>{}</key>", esc(k))); xml(o, x); } o.push_str("</dict>"); }
+        V::Arr(a) | V::Set(a) => { o.push_str("<array>"); for x in a { xml(o, x); } o.push_str("</array>"); }
+        V::Num(n, bits) => o.push_str(&format!("<integer size=\"{bits}\">0x{n:x}</integer>")),
+        V::Str(s) => o.push_str(&format!("<string>{}</string>", esc(s))),
+        V::Data(d) => o.push_str(&format!("<data>{}</data>", base64(d))),
+        V::Bool(b) => o.push_str(if *b { "<true/>" } else { "<false/>" }),
+    }
+}
+fn base64(d: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { s.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }); }
+    }
+    s
+}
+
+// ---- the registry ----
+
+pub struct Node { pub name: String, pub cls: String, chain: Vec<String>, pub id: u64, planes: u8, pub props: V, parent: Option<usize>, children: Vec<usize> }
+
+const BASE: [&str; 3] = ["IOService", "IORegistryEntry", "OSObject"];
+
+/// Values iBoot fills in from the phone's syscfg; other placeholders are left out. Made up for
+/// this phone, not any real one's.
+const FILLS: [(&str, &[u8]); 9] = [
+    ("serial-number", b"F2LZA0N0KXKN\0"), ("mlb-serial-number", b"C07Z20000000000AB\0"), ("region-info", b"LL/A\0"),
+    ("model-number", b"MRY42\0"), ("regulatory-model-number", b"A1984\0"), ("unique-chip-id", &0x0012_3456_789A_BCDEu64.to_le_bytes()),
+    ("chip-id", &0x8020u32.to_le_bytes()), ("board-id", &0x0Cu32.to_le_bytes()), ("config-number", &[0; 16]),
+];
+
+struct Builder { nodes: Vec<Node>, next_id: u64 }
+impl Builder {
+    fn add(&mut self, name: &str, cls: &str, chain: &[&str], planes: u8, props: V, parent: Option<usize>) -> usize {
+        let i = self.nodes.len();
+        self.nodes.push(Node { name: name.into(), cls: cls.into(), chain: chain.iter().map(|s| s.to_string()).collect(), id: self.next_id, planes, props, parent, children: vec![] });
+        self.next_id += 1;
+        if let Some(p) = parent { self.nodes[p].children.push(i); }
+        i
+    }
+    fn service(&mut self, name: &str, cls: &str, extra: &[(&str, V)], parent: usize) -> usize {
+        let mut p = dict(&[("IOClass", st(cls)), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st(cls)), ("IOUserClientClass", st(&format!("{cls}UserClient")))]);
+        for (k, v) in extra { p.set(k, v.clone()); }
+        let chain: Vec<&str> = std::iter::once(cls).chain(BASE).collect();
+        self.add(name, cls, &chain, 1, p, Some(parent))
+    }
+    /// A flattened DeviceTree node (XNU's pexpert layout) and its children; returns the end offset.
+    fn devicetree(&mut self, b: &[u8], mut off: usize, parent: usize) -> Option<usize> {
+        let w = |o: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?)) };
+        let (np, nc) = (w(off)?, w(off + 4)?);
+        off += 8;
+        let mut props = V::Dict(vec![]);
+        for _ in 0..np {
+            let name = String::from_utf8_lossy(b.get(off..off + 32)?.split(|&c| c == 0).next()?).into_owned();
+            let len = w(off + 32)?;
+            let (placeholder, len) = (len & 0x8000_0000 != 0, (len & 0x7FFF_FFFF) as usize);
+            let val = b.get(off + 36..off + 36 + len)?;
+            off += 36 + ((len + 3) & !3);
+            if placeholder {
+                if let Some((_, f)) = FILLS.iter().find(|(k, _)| *k == name) { props.set(&name, data(f)); }
+            } else {
+                props.set(&name, data(val));
+            }
+        }
+        let cname = |v: &V| match v { V::Data(d) => String::from_utf8_lossy(d.split(|&c| c == 0).next().unwrap_or(&[])).into_owned(), _ => String::new() };
+        let name = props.get("name").map(cname).filter(|n| !n.is_empty()).unwrap_or_else(|| "device-tree".into());
+        // Hardware no one drives here: without the nodes launchd loads no wifid or baseband
+        // jobs that would wait forever (iDroid's reason).
+        let skip = name == "wlan" || name == "baseband";
+        match name.as_str() {
+            "sep" => props.set("sepfw-loaded", u32d(1)),
+            "chosen" => {
+                props.set("display-scale", u32d(2)); // the XR draws at @2x
+                // A demoted production device: the state in which the firmware skips activation.
+                for (k, v) in [("certificate-production-status", 1), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
+                    ("effective-production-status-sep", 1), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
+            }
+            // One Data volume holds everything: no separate User volume to announce.
+            "filesystems" => props.del("e-apfs"),
+            _ => {}
+        }
+        let me = if skip { None } else { Some(self.add(&name, "IOService", &BASE, 2, props, Some(parent))) };
+        for _ in 0..nc {
+            // Children of a skipped node are walked (to find the end) but go nowhere.
+            let p = me.unwrap_or(usize::MAX);
+            if p == usize::MAX {
+                let mut scratch = Builder { nodes: vec![], next_id: 0 };
+                scratch.nodes.push(Node { name: String::new(), cls: String::new(), chain: vec![], id: 0, planes: 0, props: V::Dict(vec![]), parent: None, children: vec![] });
+                off = scratch.devicetree(b, off, 0)?;
+            } else {
+                off = self.devicetree(b, off, p)?;
+            }
+        }
+        Some(off)
+    }
+}
+
+/// Builds the registry from the DeviceTree bytes (empty: services only).
+pub fn build(dt: &[u8]) -> Vec<Node> {
+    let mut b = Builder { nodes: vec![], next_id: 0x1_0000_0100 };
+    let planes = dict(&[("IOService", st("IOService")), ("IODeviceTree", st("IODeviceTree"))]);
+    let root = b.add("Root", "IORegistryEntry", &["IORegistryEntry", "OSObject"], 3,
+        dict(&[("IOKitBuildVersion", st("Darwin Kernel Version 24.6.0")), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(2, 32)), ("IORegistryPlanes", planes)]), None);
+    let pf = b.add("N841AP", "AppleARMPE", &["AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOPlatformSerialNumber", st("F2LZA0N0KXKN")), ("IOPlatformUUID", st("6B0E3C9A-0841-4F2A-9C11-A1984A000001")),
+            ("model", data(b"iPhone11,8\0")), ("compatible", data(b"N841AP\0iPhone11,8\0AppleARM\0")), ("IOPolledInterface", st(""))]), Some(root));
+    b.service("IOResources", "IOResources", &[("IOKit", V::Bool(true)), ("IOBSD", V::Bool(true)), ("IOConsoleUsers", V::Bool(true))], pf);
+    b.service("AppleMobileFileIntegrity", "AppleMobileFileIntegrity", &[], pf);
+    b.service("IOPMrootDomain", "IOPMrootDomain", &[("SleepSupported", V::Bool(false)), ("System Capabilities", num(0x1f))], pf);
+    b.service("IOCoreSurfaceRoot", "IOSurfaceRoot", &[], pf);
+    b.service("AppleSEPManager", "AppleSEPManager", &[], pf);
+    b.service("AppleKeyStore", "AppleKeyStore", &[], pf);
+    b.service("IOKitDiagnostics", "IOKitDiagnostics", &[], pf);
+    b.service("IOUserServer", "IOUserServer", &[], pf);
+    storage(&mut b, pf);
+    if !dt.is_empty() {
+        let dt_root = b.nodes.len();
+        if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
+    }
+    // The framebuffer service sits on the display pipe, where IOMobileFramebuffer looks for it.
+    if let Some(d) = b.nodes.iter().position(|n| n.name == "disp0" && n.planes & 2 != 0) {
+        b.add("disp0", "IOMobileFramebufferShim", &["IOMobileFramebufferShim", "IOMobileFramebuffer", "IOService", "IORegistryEntry", "OSObject"], 1,
+            dict(&[("IOClass", st("IOMobileFramebufferShim")), ("IOProviderClass", st("AppleARMIODevice")), ("IOUserClientClass", st("IOMobileFramebufferUserClient")),
+                ("IOMFBDisplayExternal", V::Bool(false)), ("IOMFBNumLayers", num(1))]), Some(d));
+    }
+    b.nodes
+}
+
+/// The flash, its APFS container and volumes, as the boot sees them.
+fn storage(b: &mut Builder, pf: usize) {
+    let media = ["IOMedia", "IOStorage", "IOService", "IORegistryEntry", "OSObject"];
+    let apfs = "41504653-0000-11AA-AA11-00306543ECAC";
+    let ssd = b.add("APPLE SSD", "IOMedia", &media, 1, dict(&[("BSD Name", st("disk0")), ("Whole", V::Bool(true)), ("Size", num(64 << 30)),
+        ("BSD Major", num(1)), ("BSD Minor", num(0)), ("Preferred Block Size", num(4096)), ("Content", st("GUID_partition_scheme"))]), Some(pf));
+    let part = b.add("Container", "IOMedia", &media, 1, dict(&[("BSD Name", st("disk0s1")), ("Content", st("7C3457EF-0000-11AA-AA11-00306543ECAC")),
+        ("BSD Major", num(1)), ("BSD Minor", num(1)), ("Preferred Block Size", num(4096)), ("Whole", V::Bool(false)), ("Size", num(64 << 30))]), Some(ssd));
+    let c = b.add("AppleAPFSContainer", "AppleAPFSContainer", &["AppleAPFSContainer", "IOStorage", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("BSD Name", st("disk0s1")), ("Content", st("EF57347C-0000-11AA-AA11-00306543ECAC")), ("UUID", st("D27A0000-0000-4000-8000-0000000000C0"))]), Some(part));
+    let vol_chain = ["AppleAPFSVolume", "IOMedia", "IOStorage", "IOService", "IORegistryEntry", "OSObject"];
+    for (i, (role, rv, writable)) in [("System", 1u64, false), ("Data", 0x40, true), ("Preboot", 0x10, true), ("VM", 8, true), ("Update", 0xC0, true), ("xART", 0x100, true), ("Hardware", 0x140, true)].into_iter().enumerate() {
+        let bsd = format!("disk0s1s{}", i + 1);
+        let props = dict(&[("BSD Name", st(&bsd)), ("RoleValue", num(rv)), ("BSD Major", num(1)), ("BSD Minor", num(i as u64 + 4)), ("Role", V::Arr(vec![st(role)])),
+            ("FullName", st(role)), ("UUID", st(&format!("D27A0000-0000-4000-8000-{:012X}", i + 1))), ("Content", st(apfs)), ("Writable", V::Bool(writable)),
+            ("Sealed", st(if role == "System" { "Yes" } else { "No" })), ("Whole", V::Bool(false)), ("Leaf", V::Bool(true)), ("Removable", V::Bool(false)),
+            ("Ejectable", V::Bool(false)), ("Encrypted", V::Bool(role != "System")), ("Size", num(4 << 30)), ("Preferred Block Size", num(4096)),
+            ("Open", V::Bool(true)), ("Status", st("Online"))]);
+        let v = b.add(role, "AppleAPFSVolume", &vol_chain, 1, props, Some(c));
+        if role == "System" {
+            let snap_chain = ["AppleAPFSSnapshot", "IOMedia", "IOStorage", "IOService", "IORegistryEntry", "OSObject"];
+            b.add("com.apple.os.update-0000000000000000", "AppleAPFSSnapshot", &snap_chain, 1,
+                dict(&[("BSD Name", st(&format!("{bsd}s1"))), ("Role", V::Arr(vec![st(role)])), ("Content", st(apfs)), ("Writable", V::Bool(false))]), Some(v));
+        }
+    }
+}
+
+static REG: OnceLock<Vec<Node>> = OnceLock::new();
+/// Where the DeviceTree is on the host (set at start), read on first use.
+pub static DEVICETREE: OnceLock<std::path::PathBuf> = OnceLock::new();
+pub fn reg() -> &'static [Node] { REG.get_or_init(|| build(&DEVICETREE.get().and_then(|p| std::fs::read(p).ok()).unwrap_or_default())) }
+
+fn conforms(n: &Node, cls: &str) -> bool { n.cls == cls || n.chain.iter().any(|c| c == cls) }
+fn bit(plane: &str) -> u8 { if plane == "IODeviceTree" { 2 } else { 1 } }
+fn children_in(i: usize, b: u8) -> Vec<usize> { reg()[i].children.iter().copied().filter(|&c| reg()[c].planes & b != 0).collect() }
+fn dt_root() -> Option<usize> { reg().iter().position(|n| n.name == "device-tree" && n.planes & 2 != 0) }
+
+fn name_matches(n: &Node, want: &str) -> bool {
+    if n.name == want || want.split('@').next() == Some(n.name.as_str()) { return true; }
+    let list = |k: &str| match n.props.get(k) { Some(V::Data(d)) => d.split(|&c| c == 0).any(|s| s == want.as_bytes()), _ => false };
+    list("compatible") || list("name")
+}
+
+/// "IODeviceTree:/chosen", "IOService:/N841AP/AppleKeyStore", "IODeviceTree:chosen".
+pub fn from_path(path: &str) -> Option<usize> {
+    let (plane, rest) = path.split_once(':').unwrap_or(("IOService", path));
+    if plane == "IOPower" {
+        let last = rest.rsplit('/').next().unwrap_or("");
+        return reg().iter().position(|n| n.planes & 1 != 0 && (n.name == last || n.cls == last));
+    }
+    let b = bit(plane);
+    let mut cur = if b == 2 { dt_root()? } else { 0 };
+    for comp in rest.split('/').filter(|c| !c.is_empty()) {
+        cur = children_in(cur, b).into_iter().find(|&c| name_matches(&reg()[c], comp) || reg()[c].cls == comp)?;
+    }
+    Some(cur)
+}
+
+fn path_of(i: usize, plane: &str) -> String {
+    let b = bit(plane);
+    let stop = if b == 2 { dt_root() } else { Some(0) };
+    let mut comps = vec![];
+    let mut c = Some(i);
+    while let Some(x) = c { if Some(x) == stop { break; } comps.push(reg()[x].name.clone()); c = reg()[x].parent; }
+    comps.reverse();
+    format!("{plane}:/{}", comps.join("/"))
+}
+
+pub fn matches(i: usize, m: &V) -> bool {
+    let n = &reg()[i];
+    if let Some(v) = m.get("IOProviderClass") { if !conforms(n, v.s()) { return false; } }
+    if let Some(v) = m.get("IOClass") { if !conforms(n, v.s()) { return false; } }
+    if let Some(v) = m.get("IONameMatch") {
+        let any = match v { V::Str(s) => name_matches(n, s), V::Arr(a) => a.iter().any(|x| name_matches(n, x.s())), _ => false };
+        if !any { return false; }
+    }
+    let pm = |want: &V| if let V::Dict(d) = want { d.iter().all(|(k, x)| n.props.get(k).is_some_and(|h| equal(h, x))) } else { false };
+    if let Some(v) = m.get("IOPropertyMatch") {
+        let ok = match v { V::Dict(_) => pm(v), V::Arr(a) => a.iter().any(pm), _ => true };
+        if !ok { return false; }
+    }
+    if let Some(v) = m.get("IOPropertyExistsMatch") { if n.props.get(v.s()).is_none() { return false; } }
+    if let Some(v) = m.get("IOPathMatch") { if from_path(v.s()) != Some(i) { return false; } }
+    if let Some(v) = m.get("IORegistryEntryID") { if v.n() != n.id { return false; } }
+    if let Some(v) = m.get("IOParentMatch") { if !n.parent.is_some_and(|p| matches(p, v)) { return false; } }
+    if let Some(v) = m.get("IOResourceMatch") {
+        if !reg().iter().any(|r| r.cls == "IOResources" && r.props.get(v.s()).is_some()) { return false; }
+    }
+    const SPECIAL: [&str; 17] = ["IOProviderClass", "IOClass", "IONameMatch", "IOPropertyMatch", "IOPropertyExistsMatch", "IOPathMatch", "IORegistryEntryID",
+        "IOParentMatch", "IOResourceMatch", "IOMatchCategory", "IOProbeScore", "IOKitDebug", "IOUserClientClass", "IOMatchedPersonality", "IONameMatched", "IOMatchedAtBoot", "IOServiceMatchDeferred"];
+    if let V::Dict(d) = m {
+        for (k, want) in d {
+            if SPECIAL.contains(&k.as_str()) { continue; }
+            if k == "IOLocationMatch" { return false; }
+            let key = if k == "IOBSDName" { "BSD Name" } else { k };
+            if !n.props.get(key).is_some_and(|h| equal(h, want)) { return false; }
+        }
+    }
+    true
+}
+pub fn match_all(m: &V) -> Vec<usize> { (0..reg().len()).filter(|&i| matches(i, m)).collect() }
+
+// ---- MIG ----
+
+/// What a request on an IOKit port asks the IPC layer to send back.
+pub struct Out { pub ret: i32, pub ports: Vec<Obj>, pub ool: Option<Vec<u8>>, pub data: Vec<u8> }
+/// An object a reply hands out: a registry entry, an iterator over entries, a user client.
+pub enum Obj { Null, Entry(usize), Iter(Vec<usize>), Connect(usize, u32) }
+impl Out {
+    fn ok() -> Out { Out { ret: 0, ports: vec![], ool: None, data: vec![] } }
+    fn err(r: i32) -> Out { Out { ret: r, ..Out::ok() } }
+    fn port(o: Obj) -> Out { Out { ports: vec![o], ..Out::ok() } }
+    fn u32(mut self, v: u32) -> Out { self.data.extend(v.to_le_bytes()); self }
+    fn u64(mut self, v: u64) -> Out { self.data.extend(v.to_le_bytes()); self }
+    /// c_string[*:N]: offset 0, count (with the NUL), the bytes padded to 4.
+    fn cstr(mut self, s: &str) -> Out { self.data.extend(0u32.to_le_bytes()); self.data.extend((s.len() as u32 + 1).to_le_bytes()); self.data.extend(s.as_bytes()); self.data.push(0); self.pad() }
+    fn inband(mut self, b: &[u8]) -> Out { self.data.extend((b.len() as u32).to_le_bytes()); self.data.extend(b); self.pad() }
+    fn pad(mut self) -> Out { while self.data.len() % 4 != 0 { self.data.push(0); } self }
+}
+
+const NOT_FOUND: i32 = 0xe00002f0u32 as i32;
+const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
+const NO_RESOURCES: i32 = 0xe00002beu32 as i32;
+const IPC_ERROR: i32 = 0xe00002bfu32 as i32;
+const NO_SPACE: i32 = 0xe00002dbu32 as i32;
+const UNSUPPORTED: i32 = 0xe00002c7u32 as i32;
+
+/// Reads a request's data (after the header, descriptors and NDR).
+struct Rd<'a> { d: &'a [u8], p: usize }
+impl Rd<'_> {
+    fn u32(&mut self) -> u32 { let v = self.d.get(self.p..self.p + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())); self.p += 4; v }
+    fn u64(&mut self) -> u64 { let v = self.d.get(self.p..self.p + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())); self.p += 8; v }
+    fn bytes(&mut self, n: usize) -> Vec<u8> { let v = self.d.get(self.p..(self.p + n).min(self.d.len())).unwrap_or(&[]).to_vec(); self.p += (n + 3) & !3; v }
+    fn cstr(&mut self) -> String { self.u32(); let n = self.u32() as usize; String::from_utf8_lossy(&self.bytes(n)).trim_end_matches('\0').to_string() }
+    fn inband(&mut self) -> Vec<u8> { let n = self.u32() as usize; self.bytes(n) }
+    fn scalars(&mut self) -> Vec<u64> { let n = self.u32().min(16); (0..n).map(|_| self.u64()).collect() }
+}
+
+fn matching(raw: &[u8]) -> Option<V> {
+    if raw.first() == Some(&0xd3) { return unserialize(raw); }
+    // XML matching (the old calls): the class and the name are what anyone asks this way.
+    let s = String::from_utf8_lossy(raw);
+    let get = |k: &str| s.split(&format!("<key>{k}</key>")).nth(1).and_then(|r| r.split("<string>").nth(1)).and_then(|r| r.split("</string>").next()).map(str::to_string);
+    let mut m = V::Dict(vec![]);
+    for k in ["IOProviderClass", "IONameMatch", "IOBSDName"] { if let Some(v) = get(k) { m.set(k, st(&v)); } }
+    Some(m)
+}
+
+fn describe(m: &V) -> String { let mut s = String::new(); xml(&mut s, m); s.chars().take(240).collect() }
+
+/// A request on the IOKit main port (kind 0), an entry (1), an iterator (2) or a user client (3).
+/// `items`/`pos` belong to the iterator. `log` takes the notes.
+pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usize>, usize), id: u32, d: &[u8], log: &dyn Fn(&str)) -> Out {
+    let mut rd = Rd { d, p: 0 };
+    let need = |f: &dyn Fn(usize) -> Out| node.filter(|&n| n < reg().len()).map_or(Out::err(BAD_ARGUMENT), f);
+    match id {
+        2877 => Out::ok().u64(0x0000_0000_1348_0000), // io_server_version
+        2800 => match kind { 2 => Out::ok().cstr("IOUserIterator"), 3 => Out::ok().cstr("IOUserClient"), _ => need(&|n| Out::ok().cstr(&reg()[n].cls)) },
+        2801 => { let c = rd.cstr(); Out::ok().u32(node.is_some_and(|n| conforms(&reg()[n], &c)) as u32) }
+        2860 => {
+            let c = rd.cstr();
+            let sup = reg().iter().find_map(|n| n.chain.windows(2).find(|w| w[0] == c).map(|w| w[1].clone()));
+            sup.map_or(Out::err(NOT_FOUND), |s| Out::ok().cstr(&s))
+        }
+        2802 => { let o = items.0.get(items.1).map_or(Obj::Null, |&i| Obj::Entry(i)); items.1 += 1; Out::port(o) } // io_iterator_next
+        2803 => { items.1 = 0; Out::ok() }
+        2834 => Out::ok().u32(1),
+        2844 | 2882 => need(&|n| {
+            let mut rd = Rd { d, p: 0 };
+            let raw = if id == 2844 { rd.cstr().into_bytes() } else { rd.inband() };
+            matching(&raw).map_or(Out::err(BAD_ARGUMENT), |m| Out::ok().u32(matches(n, &m) as u32))
+        }),
+        2873 | 2804 | 2880 | 2881 => {
+            let raw = if id == 2873 || id == 2804 { rd.cstr().into_bytes() } else { rd.inband() };
+            let Some(m) = matching(&raw) else { return Out::err(BAD_ARGUMENT) };
+            let found = match_all(&m);
+            log(&format!("androk: IOKit match {} -> {}", describe(&m), found.len()));
+            if id == 2873 || id == 2880 { Out::port(found.first().map_or(Obj::Null, |&i| Obj::Entry(i))) } else { Out::port(Obj::Iter(found)) }
+        }
+        2809 => { let p = rd.cstr(); let f = from_path(&p); log(&format!("androk: IOKit path {p} -> {f:?}")); Out::port(f.map_or(Obj::Null, Obj::Entry)) }
+        2827 => Out::port(Obj::Entry(0)),
+        2887 => { let nm = rd.cstr(); Out::ok().u32(reg().iter().any(|n| n.planes & 2 != 0 && n.name == nm) as u32) }
+        2810 | 2843 => need(&|n| Out::ok().cstr(&reg()[n].name)),
+        2854 => need(&|n| {
+            let mut rd = Rd { d, p: 0 };
+            let plane = rd.cstr();
+            let Some(p) = reg()[n].parent else { return Out::err(NOT_FOUND) };
+            let k = children_in(p, bit(&plane)).iter().position(|&c| c == n).unwrap_or(0);
+            Out::ok().cstr(&(k + 1).to_string())
+        }),
+        2826 => need(&|n| { let mut rd = Rd { d, p: 0 }; Out::ok().cstr(&path_of(n, &rd.cstr())) }),
+        2829 => { let pl = rd.cstr(); Out::ok().u32(node.is_some_and(|n| reg()[n].planes & bit(&pl) != 0) as u32) }
+        2871 => Out::ok().u64(node.map_or(0, |n| reg()[n].id)),
+        2813 | 2814 | 2833 | 2806 => {
+            let plane = rd.cstr();
+            let b = bit(&plane);
+            let mut v = vec![];
+            if id == 2813 { if let Some(n) = node { v = children_in(n, b); } }
+            if id == 2814 { if let Some(p) = node.and_then(|n| reg()[n].parent) { v.push(p); } }
+            if id == 2833 || id == 2806 {
+                let opts = rd.u32();
+                let start = if id == 2806 { if b == 2 { dt_root() } else { Some(0) } } else { node };
+                if let Some(s) = start {
+                    let mut q: std::collections::VecDeque<usize> = children_in(s, b).into();
+                    while let Some(c) = q.pop_front() { v.push(c); if opts & 1 != 0 { q.extend(children_in(c, b)); } }
+                }
+            }
+            Out::port(Obj::Iter(v))
+        }
+        2812 => need(&|n| {
+            let mut rd = Rd { d, p: 0 };
+            let (nm, cap) = (rd.cstr(), rd.u32());
+            let Some(v) = reg()[n].props.get(&nm) else { return Out::err(NO_RESOURCES) };
+            let b = match v { V::Data(d) => d.clone(), V::Str(s) => { let mut b = s.as_bytes().to_vec(); b.push(0); b } V::Num(x, bits) => x.to_le_bytes()[..if *bits <= 32 { 4 } else { 8 }].to_vec(),
+                V::Bool(t) => if *t { b"Yes\0".to_vec() } else { b"No\0".to_vec() }, _ => return Out::err(BAD_ARGUMENT) };
+            if b.len() > cap as usize { return Out::err(IPC_ERROR); }
+            Out::ok().inband(&b)
+        }),
+        2805 | 2879 | 2889 | 2855 => need(&|n| {
+            let mut rd = Rd { d, p: 0 };
+            let (nm, opts) = if id == 2805 { (rd.cstr(), 0) } else { let _plane = rd.cstr(); let nm = rd.cstr(); (nm, rd.u32()) };
+            let mut v = reg()[n].props.get(&nm);
+            if v.is_none() && opts & 2 != 0 { let mut c = reg()[n].parent; while let (None, Some(x)) = (v, c) { v = reg()[x].props.get(&nm); c = reg()[x].parent; } }
+            let Some(v) = v else { return Out::err(NOT_FOUND) };
+            let bytes = if id == 2805 || id == 2855 { let mut s = String::new(); xml(&mut s, v); let mut b = s.into_bytes(); b.push(0); b } else { serialize(v) };
+            prop_reply(id == 2889, bytes, &mut rd)
+        }),
+        2811 | 2878 | 2888 => need(&|n| {
+            let mut rd = Rd { d, p: 0 };
+            let all = &reg()[n].props;
+            let bytes = if id == 2811 { let mut s = String::new(); xml(&mut s, all); let mut b = s.into_bytes(); b.push(0); b } else { serialize(all) };
+            prop_reply(id == 2888, bytes, &mut rd)
+        }),
+        2828 | 2821 | 2816 | 2832 | 2890 | 2851 | 2818 | 2867 | 2864 => Out::ok(), // registration, notifications, close: nothing to keep
+        2831 => Out::ok().u32(0), // io_service_get_busy_state
+        2856 => Out::ok().u64(0).u32(0).u64(0), // io_service_get_state
+        2862 => need(&|n| {
+            // io_service_open_extended(task, type, ndr, properties): the user client, and its result
+            let t = data_of_open(d);
+            log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
+            Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
+        }),
+        2817 => need(&|n| Out::port(Obj::Entry(n))), // io_connect_get_service
+        2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
+        _ => { log(&format!("androk: IOKit MIG {id} ({}) missing", crate::names::mig(id))); Out::err(UNSUPPORTED) }
+    }
+}
+
+/// io_service_open_extended's data: connect_type, then the NDR record and the properties count.
+fn data_of_open(d: &[u8]) -> u32 { d.get(0..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) }
+
+/// A property reply: out of line, or for the _buf calls into the caller's buffer when it fits.
+fn prop_reply(buf_call: bool, bytes: Vec<u8>, rd: &mut Rd) -> Out {
+    if buf_call {
+        let (buf, size) = (rd.u64(), rd.u64());
+        if buf != 0 && size >= bytes.len() as u64 {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len()) };
+            return Out { ool: Some(vec![]), ..Out::ok() }.u64(bytes.len() as u64).u32(0);
+        }
+        let n = bytes.len() as u32;
+        return Out { ool: Some(bytes), ..Out::ok() }.u64(0).u32(n);
+    }
+    let n = bytes.len() as u32;
+    Out { ool: Some(bytes), ..Out::ok() }.u32(n)
+}
+
+/// io_connect_method(selector, scalars, inband, ool in, out counts, ool out) of a user client.
+fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &dyn Fn(&str)) -> Out {
+    let mut rd = Rd { d, p: 0 };
+    if async_call { let nref = rd.u32(); for _ in 0..nref.min(8) { rd.u64(); } }
+    let sel = rd.u32();
+    let scalars = rd.scalars();
+    let mut inband = rd.inband();
+    let (ool_in, ool_in_size) = (rd.u64(), rd.u64());
+    if ool_in != 0 && ool_in_size != 0 && ool_in_size <= 64 << 20 { inband = unsafe { std::slice::from_raw_parts(ool_in as *const u8, ool_in_size as usize) }.to_vec(); }
+    let (inband_out, scalar_out) = (rd.u32(), rd.u32().min(16));
+    let cls = reg()[n].cls.as_str();
+    let mut oscal = vec![0u64; scalar_out as usize];
+    let mut obytes: Vec<u8> = vec![];
+    match (cls, sel) {
+        // aks_get_lock_state: no passcode (2), unlocked since boot (4).
+        ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
+        // aks_wrap_key: no SEP keeps the class keys here; a wrapped key is the key in an
+        // envelope (magic 'IDKW', class) that only unwraps as that class (iDroid's way).
+        ("AppleKeyStore", 10) if !inband.is_empty() && inband.len() <= 64 => {
+            let class = scalars.get(1).copied().unwrap_or(0) as u32;
+            if (inband_out as usize) < inband.len() + 8 { return Out::err(NO_SPACE); }
+            obytes.extend(0x574b_4449u32.to_le_bytes());
+            obytes.extend(class.to_le_bytes());
+            obytes.extend(&inband);
+            if let Some(s) = oscal.first_mut() { *s = class as u64; }
+        }
+        ("AppleKeyStore", 11) => {
+            let class = scalars.get(1).copied().unwrap_or(0) as u32;
+            let ok = inband.len() > 8 && inband[..4] == 0x574b_4449u32.to_le_bytes() && inband[4..8] == class.to_le_bytes();
+            if !ok || (inband_out as usize) < inband.len() - 8 { return Out::err(BAD_ARGUMENT); }
+            obytes = inband[8..].to_vec();
+        }
+        // aks_get_device_state: a DER SET with "sls" (lock state) 3, disabled: no passcode.
+        ("AppleKeyStore", 17) => obytes = vec![0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3],
+        // kPMRequestIdleSleepRevert: awake.
+        ("IOPMrootDomain", 17) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
+        _ => log(&format!("androk: IOKit {cls} method {sel} (in {}/{}, out {scalar_out}/{inband_out}): zeroes", scalars.len(), inband.len())),
+    }
+    if obytes.len() > inband_out as usize { obytes.truncate(inband_out as usize); }
+    let mut o = Out::ok().inband(&obytes).u32(scalar_out);
+    for s in oscal { o = o.u64(s); }
+    o.u64(0) // ool_output_size
+}
+
+/// Iterators of this process (an iterator port's data is its index here).
+pub static ITERS: Mutex<Vec<(Vec<usize>, usize)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_round_trip() {
+        let v = dict(&[("IOProviderClass", st("AppleKeyStore")), ("n", num(7)), ("a", V::Arr(vec![V::Bool(true), data(b"x")]))]);
+        assert_eq!(unserialize(&serialize(&v)), Some(v));
+    }
+
+    #[test]
+    fn services_match_and_paths_resolve() {
+        let m = dict(&[("IOProviderClass", st("AppleKeyStore"))]);
+        let found = match_all(&m);
+        assert_eq!(found.len(), 1);
+        assert_eq!(reg()[found[0]].name, "AppleKeyStore");
+        assert_eq!(from_path("IOService:/N841AP/AppleKeyStore"), Some(found[0]));
+        assert_eq!(path_of(found[0], "IOService"), "IOService:/N841AP/AppleKeyStore");
+        let bsd = match_all(&dict(&[("IOProviderClass", st("IOMedia")), ("BSD Name", st("disk0s1s2"))]));
+        assert_eq!(bsd.len(), 1);
+    }
+
+    #[test]
+    fn devicetree_of_the_phone() {
+        // The XR's DeviceTree, when this machine has it (ANDROK_DT=path): chosen, disp0, the shim.
+        let Some(b) = std::env::var_os("ANDROK_DT").and_then(|p| std::fs::read(p).ok()) else { return };
+        let r = build(&b);
+        let names: Vec<&str> = r.iter().map(|n| n.name.as_str()).collect();
+        for want in ["device-tree", "chosen", "arm-io", "disp0"] { assert!(names.contains(&want), "{want}"); }
+        assert!(r.iter().any(|n| n.cls == "IOMobileFramebufferShim"));
+        assert!(!names.contains(&"wlan"));
+    }
+}

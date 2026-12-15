@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -509,18 +509,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3418) => Reply::port(kernel_port(Kobj::Semaphore), PORT_SEND),
         (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
         (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
-        // IOKit, first steps: no services yet. Each lookup is logged with what it asks for.
-        (Kobj::IoMain, 2804 | 2873 | 2880 | 2881 | 2809) => {
-            let d = data_of(msg);
-            let n = (get32(d, 0) as usize).min(d.len().saturating_sub(4));
-            let what: String = String::from_utf8_lossy(&d[4..4 + n]).chars().filter(|c| !c.is_control()).take(300).collect();
-            log(&format!("androk: IOKit {} {what}: none", crate::names::mig(id)));
-            match id { 2804 | 2881 => Reply::port(kernel_port(Kobj::IoIterator), PORT_SEND), _ => Reply::port(0, PORT_SEND) }
-        }
-        (Kobj::IoMain, 2877) => Reply::simple(0, &u32s(&[0, 0])), // io_server_version
-        (Kobj::IoIterator, 2802) => Reply::port(0, PORT_SEND), // io_iterator_next: the end
-        (Kobj::IoIterator, 2803) => Reply::simple(0, &[]),     // io_iterator_reset
-        (Kobj::IoIterator, 2834) => Reply::simple(0, &1u32.to_le_bytes()), // io_iterator_is_valid
+        (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
         (Kobj::Task, 4817) => make_entry(kdata, msg),
         (Kobj::Task, 4811) => vm_map(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
@@ -538,11 +527,56 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
     out
 }
 
-/// Where a MIG request's data starts: after the header, the port descriptors (complex) and the NDR.
+/// Where a MIG request's data starts: after the header, the descriptors (complex) and the NDR.
 fn data_of(msg: &[u8]) -> &[u8] {
-    let complex = msg.len() >= 4 && u32::from_le_bytes(msg[..4].try_into().unwrap()) & COMPLEX != 0;
-    let start = if complex { 24 + 4 + 12 * msg.get(24..28).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) as usize + 8 } else { 32 };
+    let mut start = 32;
+    if get32(msg, 0) & COMPLEX != 0 {
+        start = 28;
+        for _ in 0..get32(msg, 24).min(64) { start += if msg.get(start + 11) == Some(&0) { 12 } else { 16 }; }
+        start += 8;
+    }
     msg.get(start..).unwrap_or(&[])
+}
+
+thread_local! {
+    /// Out-of-line reply bytes, alive until the reply is copied into the arena.
+    static OOL: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A request on an IOKit object, answered by iokit.rs. An entry's data is its registry index, an
+/// iterator's its index in this process's list, a user client's node | type << 32.
+fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
+    use crate::iokit::{self, Obj};
+    let (k, node, ctype) = match kind {
+        Kobj::IoMain => (0, None, 0),
+        Kobj::IoEntry => (1, Some(kdata), 0),
+        Kobj::IoIterator => (2, None, 0),
+        _ => (3, Some(kdata & 0xffff_ffff), (kdata >> 32) as u32),
+    };
+    let mut iters = iokit::ITERS.lock().unwrap();
+    let mut none = (vec![], 0);
+    let items = if kind == Kobj::IoIterator { iters.get_mut(kdata).unwrap_or(&mut none) } else { &mut none };
+    let out = iokit::serve(k, node, ctype, items, id, data_of(msg), &|s| log(s));
+    if out.ret != 0 { return Reply::simple(out.ret, &[]); }
+    if out.ports.is_empty() && out.ool.is_none() { return Reply::simple(0, &out.data); }
+    let mut body = ((out.ports.len() + out.ool.is_some() as usize) as u32).to_le_bytes().to_vec();
+    for o in out.ports {
+        let name = match o {
+            Obj::Null => 0,
+            Obj::Entry(i) => kernel_port_with(Kobj::IoEntry, i as u64),
+            Obj::Iter(v) => { iters.push((v, 0)); kernel_port_with(Kobj::IoIterator, iters.len() as u64 - 1) }
+            Obj::Connect(n, t) => kernel_port_with(Kobj::IoConnect, n as u64 | (t as u64) << 32),
+        };
+        body.extend(u32s(&[name, 0, PORT_SEND << 16]));
+    }
+    if let Some(b) = out.ool {
+        let (addr, n) = OOL.with(|k| { *k.borrow_mut() = b; let k = k.borrow(); (if k.is_empty() { 0 } else { k.as_ptr() as u64 }, k.len() as u32) });
+        body.extend(addr.to_le_bytes());
+        body.extend(u32s(&[1 << 24 | 1 << 8, n])); // type OOL, virtual copy
+    }
+    body.extend(u32s(&[0, 1]));
+    body.extend(out.data);
+    Reply { body, complex: true }
 }
 fn get32(d: &[u8], o: usize) -> u32 { d.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())) }
 fn get64(d: &[u8], o: usize) -> u64 { d.get(o..o + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())) }
