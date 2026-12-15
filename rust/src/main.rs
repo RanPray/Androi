@@ -18,10 +18,10 @@ fn main() {
             if !o.status.success() { return Err(std::io::Error::other(format!("curl failed for {url}"))); }
             Ok(o.stdout)
         };
-        let mut last = (androi::prep::Step::Done, 0u64);
+        let mut last = (androi::prep::Step::Done, 0u32);
         let f = std::fs::File::open(&ipsw).expect("IPSW");
-        let r = androi::prep::prepare(&f, dir.as_ref(), &fetch, &mut |s, a, b| {
-            let pct = if b > 0 { a * 100 / b } else { 0 };
+        let r = androi::prep::prepare(&f, dir.as_ref(), &fetch, &mut |s, k| {
+            let pct = (k * 100.0) as u32;
             if (s, pct) != last { last = (s, pct); eprintln!("{s:?} {pct}%"); }
         });
         eprintln!("{r:?}");
@@ -75,7 +75,7 @@ fn shot(args: &[String], out: &str) {
         let _ = std::fs::write(&marker, "22H124\n");
     }
     match ios.as_deref() {
-        Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, done: 41, total: 100 }),
+        Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, frac: 0.41, left: Some(272) }),
         Some(m @ "boot") => {
             u.screen = ui::Screen::Boot;
             for l in ["$ androk --selftest", "androk 0.1.0: /bin/hello (LSE true, PAC true)"] { androi::ios::line(l); }

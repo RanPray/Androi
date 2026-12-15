@@ -103,7 +103,7 @@ fn stack(exe: &Loaded, argv: &[String], env: &[String]) -> Result<u64, String> {
         "executable_cdhash=0000000000000000000000000000000000000000".into(),
         "executable_boothash=0000000000000000000000000000000000000000".into(),
         "arm64e_abi=os".into(),
-        format!("th_port=0x{:x}", sys::THREAD_PORT),
+        format!("th_port=0x{:x}", crate::ipc::THREAD),
         format!("stack_guard=0x{:x}", rnd[1] & !0xFF),
         format!("malloc_entropy=0x{:x},0x{:x}", rnd[2], rnd[3]),
     ];
@@ -249,6 +249,15 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     let _ = exe.end;
     sys::init(fs);
+    unsafe {
+        crate::ipc::LOG = log;
+        crate::ipc::MAP = |size| {
+            let size = vm::round(size);
+            let at = vm::alloc(size, vm::PAGE)?;
+            let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0);
+            (p != libc::MAP_FAILED).then_some(at)
+        };
+    }
     let sp = stack(&exe, &o.argv, &o.env)?;
     handlers();
     seccomp()?;

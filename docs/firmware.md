@@ -74,7 +74,8 @@ half-made system. The marker `ios/prepared` holds the build number.
 | Whole preparation | 18 GB, 213,666 files, 244 s |
 | Peak memory | 95 MB |
 
-These are desktop numbers. A phone is slower; Androi says "about 5 minutes".
+On a Poco F7 (Snapdragon 8s Gen 4) the whole preparation took 459 s. The progress bar weighs each
+step by its time there, and the time left is worked out from the time so far.
 
 ## Other firmware
 

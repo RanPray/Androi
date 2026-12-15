@@ -79,9 +79,13 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   `stat`/`lstat`/`fstat`/`fstatat`, `access`, `readlink`, `fcntl` (with `F_GETPATH`), `mmap`,
   `munmap`, `mprotect`, `madvise`, signal masks, `sysctl`, `sysctlbyname`, `getentropy`, `csops`,
   `getrlimit`, `thread_selfid`, `ulock`, `abort_with_payload`.
-- **Mach:** ports, `task_self`, `vm_allocate`, `vm_map`, `vm_deallocate`, `vm_protect`,
+- **Mach:** ports, `task_self`, `host_self`, `vm_allocate`, `vm_map`, `vm_deallocate`, `vm_protect`,
   `mach_timebase_info`, `mach_absolute_time`.
-- **Not yet:** Mach messages (`mach_msg` is logged and refused), threads, IOKit, launchd, XPC.
+- **Mach messages** (`mach_msg`, `mach_msg2`), one task: messages between the task's own ports (with
+  out-of-line memory), and the kernel's answers on the task, host and thread ports: `host_info`,
+  `host_page_size`, `host_get_clock_service`, `host_get_special_port`, `task_info`,
+  `task_get_special_port`, `task_set_special_port`, `mach_port_allocate` and more.
+- **Not yet:** threads, a receive that waits, IOKit, launchd, XPC.
   Every missing call is written to the log with its name.
 
 ## Running androk

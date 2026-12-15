@@ -9,10 +9,6 @@ use std::ffi::CStr;
 use std::os::unix::ffi::OsStrExt;
 
 const CARRY: u64 = 1 << 29;
-pub const TASK_PORT: u64 = 0x103;
-pub const THREAD_PORT: u64 = 0x203;
-const HOST_PORT: u64 = 0x303;
-static mut NEXT_PORT: u64 = 0x1003;
 static mut FS: Option<Fs> = None;
 
 pub fn init(fs: Fs) { unsafe { FS = Some(fs) }; }
@@ -37,7 +33,8 @@ fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
     let p = fs().host(cstr(a)?, follow)?;
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
-fn new_port() -> u64 { unsafe { NEXT_PORT += 0x100; NEXT_PORT } }
+use crate::ipc;
+fn new_port() -> u64 { ipc::new_port() as u64 }
 
 pub fn call(m: &mut libc::mcontext_t) {
     let x = &mut m.regs;
@@ -74,9 +71,9 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
         26 | 50 => new_port(), // mach_reply_port, thread_get_special_reply_port
-        27 => THREAD_PORT,
-        28 => TASK_PORT,
-        29 => HOST_PORT,
+        27 => ipc::THREAD as u64,
+        28 => ipc::TASK as u64,
+        29 => ipc::HOST as u64,
         // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
         10 | 15 => {
             let size = vm::round(a[2]);
@@ -93,12 +90,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
         33..=39 => OK,                       // semaphores: one thread, nothing to wait for
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
-        31 | 32 | 47 => {
-            // mach_msg: no Mach IPC yet; the message's id says what was asked.
-            let id = unsafe { *((a[0] + 20) as *const i32) };
-            log(&format!("androk: mach_msg id {id} to port {:#x}: no Mach IPC yet", unsafe { *((a[0] + 8) as *const u32) }));
-            0x1000_0003 // MACH_SEND_INVALID_DEST
-        }
+        31 | 32 => ipc::mach_msg(a), // mach_msg_trap, mach_msg_overwrite_trap
+        47 => ipc::mach_msg2(a),
         _ => { log(&format!("androk: mach trap {} ({n}) missing", crate::names::mach(n))); 0x5 } // KERN_FAILURE
     }
 }
@@ -196,6 +189,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     match n {
         1 => unsafe { libc::_exit(a[0] as i32) },
+        38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
+        347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }

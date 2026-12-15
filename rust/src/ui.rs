@@ -675,7 +675,7 @@ impl Ui {
                     }
                 }
                 #[cfg(not(target_os = "android"))]
-                crate::ios::set(crate::ios::Phase::Preparing { step: crate::prep::Step::System, done: 41, total: 100 });
+                crate::ios::set(crate::ios::Phase::Preparing { step: crate::prep::Step::System, frac: 0.41, left: Some(272) });
             }
             Action::None => {}
         }
@@ -956,15 +956,14 @@ impl Ui {
             State::Downloaded | State::Imported { ok: true, .. } => {
                 let phase = crate::ios::status().phase.clone();
                 match phase {
-                    Phase::Preparing { step, done, total } => {
-                        let k = done as f32 / total.max(1) as f32;
+                    Phase::Preparing { step, frac: k, left } => {
                         d.text(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), step_label(step));
                         let pct = format!("{:.0}%", k * 100.0);
                         let pw = d.measure(14.0, FontW::Bold, &pct);
                         d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(VIOLET_LIGHT, 1.0), &pct);
                         d.rect(Layer::Over, x + 18.0, sy + 32.0, w - 36.0, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
                         d.rect(Layer::Over, x + 18.0, sy + 32.0, ((w - 36.0) * k).max(6.0), 6.0, 3.0, rgba(VIOLET_LIGHT, 1.0));
-                        d.text(Layer::Over, x + 18.0, sy + 54.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "About 5 minutes. Keep Androi open.");
+                        d.text(Layer::Over, x + 18.0, sy + 54.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &format!("{} Keep Androi open.", time_left(left)));
                     }
                     _ if crate::ios::prepared() => {
                         d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
@@ -1382,8 +1381,18 @@ fn step_label(s: crate::prep::Step) -> &'static str {
         crate::prep::Step::Ramdisk => "Unpacking the restore ramdisk",
         crate::prep::Step::Decrypt => "Decrypting the system",
         crate::prep::Step::System => "Unpacking the system",
-        crate::prep::Step::Cryptex => "Unpacking the system cryptex",
+        crate::prep::Step::Cryptex => "Decrypting the cryptexes",
+        crate::prep::Step::Apps => "Unpacking the cryptexes",
         crate::prep::Step::Done => "Done",
+    }
+}
+
+/// "About 4 min left." Counted from the time so far, like a download.
+fn time_left(left: Option<u32>) -> String {
+    match left {
+        None => "Working out the time left.".into(),
+        Some(s) if s < 60 => "Less than a minute left.".into(),
+        Some(s) => format!("About {} min left.", s.div_ceil(60)),
     }
 }
 

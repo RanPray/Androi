@@ -59,6 +59,11 @@ pub fn download_state() -> Option<(i32, u64, u64)> {
     let v: Vec<i64> = s.split_whitespace().filter_map(|p| p.parse().ok()).collect();
     (v.len() == 3).then(|| (v[0] as i32, v[1].max(0) as u64, v[2].max(0) as u64))
 }
+/// Back on Home: to the background like the Home button. Finishing the activity would leave the
+/// process (download, preparation) running, and winit cannot make a second event loop in it.
+pub fn to_back() { call_s(jni_str!("toBack"), ""); }
+/// Opens Androi again in a new process and ends this one.
+pub fn restart() { call_s(jni_str!("restart"), ""); }
 pub fn cancel_download() { call_s(jni_str!("cancelDownload"), ""); }
 /// Stop: keeps the downloaded part.
 pub fn pause_download() { call_s(jni_str!("pauseDownload"), ""); }

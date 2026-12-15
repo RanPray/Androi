@@ -7,6 +7,7 @@
 
 mod darwin;
 mod macho;
+mod ipc;
 mod names;
 mod path;
 mod rewrite;
