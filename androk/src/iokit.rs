@@ -425,6 +425,17 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             log(&format!("androk: IOKit match {} -> {}", describe(&m), found.len()));
             if id == 2873 || id == 2880 { Out::port(found.first().map_or(Obj::Null, |&i| Obj::Entry(i))) } else { Out::port(Obj::Iter(found)) }
         }
+        // io_service_add_notification(_bin, _64): an iterator over what matches now; nothing
+        // is published later.
+        2883 | 2884 | 2849 | 2868 => {
+            let ty = rd.cstr();
+            let raw = if id == 2849 || id == 2868 { rd.cstr().into_bytes() } else { rd.inband() };
+            let m = matching(&raw).unwrap_or(V::Dict(vec![]));
+            let found = if matches!(ty.as_str(), "IOServiceFirstPublish" | "IOServicePublish" | "IOServiceFirstMatch" | "IOServiceMatched") { match_all(&m) } else { vec![] };
+            log(&format!("androk: IOKit notification {ty} {} -> {}", describe(&m), found.len()));
+            Out::port(Obj::Iter(found))
+        }
+        2850 | 2869 => Out::port(Obj::Iter(vec![])), // io_service_add_interest_notification: nothing changes
         2809 => { let p = rd.cstr(); let f = from_path(&p); log(&format!("androk: IOKit path {p} -> {f:?}")); Out::port(f.map_or(Obj::Null, Obj::Entry)) }
         2827 => Out::port(Obj::Entry(0)),
         2887 => { let nm = rd.cstr(); Out::ok().u32(reg().iter().any(|n| n.planes & 2 != 0 && n.name == nm) as u32) }
