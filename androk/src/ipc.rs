@@ -132,12 +132,14 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     Some(t as i32)
 }
 
-/// Records this task's guest executable path, for csops and proc_info from other processes.
-pub fn set_exe(p: &str) {
-    let e = &mut k().tasks[me()].exe;
+/// Records task `t`'s host pid and guest executable path, for csops and proc_info from other processes.
+pub fn set_task(t: i32, pid: i32, p: &str) {
+    let _g = lock();
+    let task = &mut k().tasks[t as usize];
+    task.pid = pid;
     let n = p.len().min(255);
-    e[..n].copy_from_slice(&p.as_bytes()[..n]);
-    e[n] = 0;
+    task.exe[..n].copy_from_slice(&p.as_bytes()[..n]);
+    task.exe[n] = 0;
 }
 
 /// The guest executable path of the process with host pid `pid`.

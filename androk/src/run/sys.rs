@@ -22,8 +22,9 @@ fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
 fn csops(a: [u64; 8]) -> R {
     let pid = a[0] as i32;
     let hp = if pid == 0 || pid == self::pid() as i32 { unsafe { libc::getpid() } } else if pid == 1 { crate::ipc::init_pid() } else { pid };
-    let exe = if hp == unsafe { libc::getpid() } { unsafe { EXE.clone() } } else { crate::ipc::exe_of(hp).ok_or(3)? };
-    let sig = || crate::codesign::of(&fs().host(exe.as_bytes(), true).unwrap_or_default());
+    let exe = if hp == unsafe { libc::getpid() } { Some(unsafe { EXE.clone() }) } else { crate::ipc::exe_of(hp) };
+    if exe.is_none() && !matches!(a[1], 0 | 17) { return Err(3); }
+    let sig = || crate::codesign::of(&fs().host(exe.as_deref().unwrap_or("").as_bytes(), true).unwrap_or_default());
     let (addr, size) = (a[2], a[3]);
     // A blob as XNU copies it: whole, or its 8-byte header with the length when it does not fit.
     let token = |b: &[u8]| -> R {

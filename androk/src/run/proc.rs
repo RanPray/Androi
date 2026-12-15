@@ -87,6 +87,8 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
     let child = if setexec { 0 } else { unsafe { libc::fork() } };
     if child < 0 { return Err(35); }
     if child > 0 {
+        // Known before the child has started, as launchd checks its signature at once.
+        crate::ipc::set_task(task, child, &String::from_utf8_lossy(&path));
         if a[0] != 0 { unsafe { *(a[0] as *mut i32) = child } }
         return Ok(0);
     }
