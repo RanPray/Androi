@@ -1,0 +1,96 @@
+//! Android glue over JNI: everything Rust cannot do itself is a small method on MainActivity.
+use jni::objects::{JObject, JValue};
+use jni::{jni_sig, jni_str, Env};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+type JResult<T> = jni::errors::Result<T>;
+
+static VM: AtomicUsize = AtomicUsize::new(0);
+static ACT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn init(app: &winit::platform::android::activity::AndroidApp) {
+    VM.store(app.vm_as_ptr() as usize, Ordering::Release);
+    ACT.store(app.activity_as_ptr() as usize, Ordering::Release);
+}
+
+/// Runs `f` with a JNI env and the activity, in a local frame so references never pile up.
+fn with_env<T>(f: impl FnOnce(&mut Env, &JObject) -> JResult<T>) -> Option<T> {
+    let vm = VM.load(Ordering::Acquire);
+    if vm == 0 { return None; }
+    let vm = unsafe { jni::JavaVM::from_raw(vm as *mut jni::sys::JavaVM) };
+    let r: JResult<T> = vm.attach_current_thread(|env| {
+        env.with_local_frame(32, |env| {
+            let act = unsafe { JObject::from_raw(env, ACT.load(Ordering::Acquire) as jni::sys::jobject) };
+            f(env, &act)
+        })
+    });
+    r.map_err(|e| log::warn!("jni: {e}")).ok()
+}
+
+fn jstr<'a>(env: &mut Env<'a>, s: &str) -> JResult<JObject<'a>> { Ok(env.new_string(s)?.into()) }
+
+/// Calls a `void name(String)` method of MainActivity.
+fn call_s(name: &'static jni::strings::JNIStr, arg: &str) -> bool {
+    with_env(|env, act| {
+        let a = jstr(env, arg)?;
+        env.call_method(act, name, jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&a)])?;
+        Ok(())
+    }).is_some()
+}
+
+/// Calls a `String name()` method of MainActivity; None for null.
+fn get_s(name: &'static jni::strings::JNIStr) -> Option<String> {
+    with_env(|env, act| {
+        let s = env.call_method(act, name, jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        if s.is_null() { return Ok(None); }
+        Ok(Some(env.cast_local::<jni::objects::JString>(s)?.to_string()))
+    }).flatten()
+}
+
+pub fn sdk() -> i32 {
+    with_env(|env, _| env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()).unwrap_or(0)
+}
+
+/// Starts (or resumes) the firmware download with Android's DownloadManager.
+pub fn start_download(url: &str) -> bool { call_s(jni_str!("startDownload"), url) }
+/// "status done total" (status: 1 pending, 2 running, 4 paused, 8 done, 16 failed), or None with no download.
+pub fn download_state() -> Option<(i32, u64, u64)> {
+    let s = get_s(jni_str!("downloadState"))?;
+    let v: Vec<i64> = s.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+    (v.len() == 3).then(|| (v[0] as i32, v[1].max(0) as u64, v[2].max(0) as u64))
+}
+pub fn cancel_download() { call_s(jni_str!("cancelDownload"), ""); }
+/// Opens the system file picker for an .ipsw; the answer arrives through `picked_ipsw`.
+pub fn pick_ipsw() { call_s(jni_str!("pickIpsw"), ""); }
+/// "name\tsize\turi" of the IPSW picked since the last call.
+pub fn picked_ipsw() -> Option<(String, u64, String)> {
+    let s = get_s(jni_str!("pickedIpsw"))?;
+    let mut it = s.splitn(3, '\t');
+    Some((it.next()?.to_string(), it.next()?.parse::<i64>().ok()?.max(0) as u64, it.next()?.to_string()))
+}
+pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }
+pub fn open_url(u: &str) { call_s(jni_str!("openUrl"), u); }
+pub fn open_dev_options() { call_s(jni_str!("openDevOptions"), ""); }
+
+/// Top and bottom system bar insets in pixels, or None while the view is not attached yet.
+pub fn system_bar_insets() -> Option<(i32, i32)> {
+    with_env(|env, act| {
+        let win = env.call_method(act, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+        let decor = env.call_method(&win, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+        let ins = env.call_method(&decor, jni_str!("getRootWindowInsets"), jni_sig!("()Landroid/view/WindowInsets;"), &[])?.l()?;
+        if ins.is_null() { return Ok(None); }
+        let sdk = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
+        if sdk >= 30 {
+            let bars = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("systemBars"), jni_sig!("()I"), &[])?.i()?;
+            let cut = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("displayCutout"), jni_sig!("()I"), &[])?.i()?;
+            let i = env.call_method(&ins, jni_str!("getInsets"), jni_sig!("(I)Landroid/graphics/Insets;"), &[JValue::Int(bars | cut)])?.l()?;
+            let top = env.get_field(&i, jni_str!("top"), jni_sig!("I"))?.i()?;
+            let bottom = env.get_field(&i, jni_str!("bottom"), jni_sig!("I"))?.i()?;
+            Ok(Some((top, bottom)))
+        } else {
+            let top = env.call_method(&ins, jni_str!("getSystemWindowInsetTop"), jni_sig!("()I"), &[])?.i()?;
+            let bottom = env.call_method(&ins, jni_str!("getSystemWindowInsetBottom"), jni_sig!("()I"), &[])?.i()?;
+            Ok(Some((top, bottom)))
+        }
+    }).flatten()
+}
