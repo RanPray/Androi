@@ -553,6 +553,13 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
         ("IOMobileFramebufferShim", 4) => { static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
         ("IOMobileFramebufferShim", 5 | 6) => {} // SwapEnd: shown nowhere yet
+        // The volume role (APFS_VOL_ROLE_*, u16) by index, in the order of storage().
+        ("AppleAPFSContainer", 9) if inband.len() >= 4 => {
+            const ROLES: [u16; 7] = [0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140];
+            let i = u32::from_le_bytes(inband[..4].try_into().unwrap()) as usize;
+            let Some(r) = ROLES.get(i) else { return Out::err(NOT_FOUND) };
+            obytes.extend(r.to_le_bytes());
+        }
         // kPMRequestIdleSleepRevert: awake.
         ("IOPMrootDomain", 17) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
         _ => log(&format!("androk: IOKit {cls} method {sel} (in {}/{}, out {scalar_out}/{inband_out}): zeroes", scalars.len(), inband.len())),
