@@ -62,7 +62,7 @@ calls iOS makes, in the place of Apple's XNU kernel.
 | --- | --- | --- |
 | 1 | Native app: Liquid Glass UI, setup, device check, firmware download and IPSW import, settings, Share logs | **done** |
 | 2 | Download with Stop and Resume; unpack the IPSW on the phone (AEA decryption, APFS, cryptexes); androk: Mach-O loader, seccomp traps, first system calls; boot screen; Share logs as a ZIP | **in progress**: preparation works (tested on a computer with the real IPSW); androk is tested on arm64 Linux in CI, not yet on a phone |
-| 3 | dyld and launchd: the first iOS processes | **started**: iOS command-line programs run to their end (`expr`, `cat`, `sed`, `mkdir`, `rm`); next: threads, processes, launchd |
+| 3 | dyld and launchd: the first iOS processes | **started**: iOS command-line programs run to their end (`expr`, `cat`, `sed`, `mkdir`, `rm`); threads work; launchd starts as pid 1 and waits; next: events, processes |
 | 4 | SpringBoard: the Home Screen | planned |
 | 5 | Display, touch, sound; Metal through Vulkan | planned |
 | 6 | More firmware: other iOS versions, iPadOS | later |
