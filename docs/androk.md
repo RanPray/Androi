@@ -80,9 +80,12 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   `stat`/`lstat`/`fstat`/`fstatat`, `statfs64`, `access`, `readlink`(`at`), `mkdir`(`at`), `rmdir`,
   `unlink`(`at`), `rename`(`at`), `symlink`(`at`), `chdir`, `fchdir`, `chmod`, `truncate`,
   `getdirentries64`, `fcntl` (with `F_GETPATH`). Paths relative to a directory descriptor work.
-- **Process:** `exit`, `getpid`, `proc_info`, `csops`, `gettimeofday`, signal masks, `__pthread_kill`,
+- **Process:** `exit`, `getpid` (launchd gets pid 1), `setsid`, `kill` of itself, `proc_info`, `csops`, `gettimeofday`, signal masks, `__pthread_kill`,
   `sysctl`, `sysctlbyname`, `getentropy`, `getrlimit`, `thread_selfid`, `ulock`,
-  `abort_with_payload`, `__mac_syscall` (AMFI and Sandbox allow everything).
+  `abort_with_payload`, `__mac_syscall` (AMFI and Sandbox allow everything), `iopolicysys`, `fsctl`,
+  `shm_open`, `sigsuspend`, policy calls (`memorystatus_control`, `persona`, ...) answered with 0.
+- **Threads:** `bsdthread_create`, `bsdthread_terminate`, the workqueue (`workq_kernreturn` starts
+  `_pthread_wqthread`), `ulock_wait`/`ulock_wake` on Linux futexes. Each guest thread is a host thread.
 - **Memory:** `mmap`, `munmap`, `mprotect`, `madvise`.
 - **Sockets:** `socket`, `connect`, `bind` (unix paths go under the iOS root).
 - **Mach:** ports, `task_self`, `host_self`, `vm_allocate`, `vm_map`, `vm_deallocate`, `vm_protect`,
@@ -91,7 +94,9 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   out-of-line memory), and the kernel's answers on the task, host and thread ports: `host_info`,
   `host_page_size`, `host_get_clock_service`, `host_get_special_port`, `task_info`,
   `task_get_special_port`, `task_set_special_port`, `mach_port_allocate` and more.
-- **Not yet:** threads, a receive that waits, IOKit, launchd, XPC.
+- **launchd** starts as pid 1, sets up its signals, ports and threads, and waits for events.
+- **Not yet:** event delivery (`kevent` accepts changes but nothing fires), a receive that waits,
+  other processes (`posix_spawn`), IOKit, XPC.
   Every missing call is written to the log with its name.
 
 ## Running androk
@@ -107,6 +112,6 @@ androk runs only on arm64 Linux (an Android phone, or an arm64 computer). In the
 
 ## Next
 
-- Mach messages and ports, so dyld and libSystem can talk to launchd.
-- Threads (`bsdthread_create`, `ulock`).
-- launchd and the first daemons (stage 3).
+- `kevent` that delivers events (file descriptors, timers, Mach ports, workloops), so launchd
+  reads its jobs.
+- `posix_spawn` and Mach messages between processes, so launchd starts the first daemons.

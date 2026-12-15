@@ -26,7 +26,10 @@
 ## Stage 3 needs
 
 - [x] Mach ports and `mach_msg` in one task, kernel answers for host and task ports.
-- Threads and `ulock`.
+- [x] Threads, the workqueue and `ulock`.
+- [x] launchd starts as pid 1 and waits for events.
+- `kevent` that delivers events.
+- `posix_spawn` and Mach messages between processes.
 - launchd, `bootstrap_look_up`, XPC.
 - Enough IOKit for the daemons to start.
 
