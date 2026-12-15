@@ -300,7 +300,6 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.optional.armv8_3_compnum", || i32v(hwcap(libc::HWCAP_FCMA))), ("hw.optional.amx_version", || i32v(0)),
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
-    ("vm.malloc_ranges", || st("0x400000000:0x500000000 0x780000000:0xfc0000000")),
     ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
     ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
     ("security.mac.asp.willshutdown", || i32v(0)), ("security.mac.amfi.developer_mode_status", || i32v(1)),
