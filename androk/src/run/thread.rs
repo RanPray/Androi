@@ -41,9 +41,9 @@ pub fn register(a: [u64; 8]) -> u64 {
             *(d.add(48) as *mut u32) = 0x100; // mutex policy: ulock-based, first-fit
         }
     }
-    // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT | QOS_DEFAULT, without
-    // WORKLOOP (0x80): libdispatch then takes its events from kevent threads.
-    0x4000_005F
+    // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT | WORKLOOP | QOS_DEFAULT:
+    // launchd uses workloops either way, and only with WORKLOOP does libdispatch register their function.
+    0x4000_00DF
 }
 
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
