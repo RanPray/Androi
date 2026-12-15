@@ -184,6 +184,16 @@ fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
 
+/// An mk_timer's expiry: the 48-byte message (header and 3 unused words) on its port.
+pub fn timer_fire(name: u32) {
+    let _g = lock();
+    let id = id_of(me(), name);
+    if id == 0 || k().ports[id as usize].kobj != Kobj::None { return; }
+    let mut msg = vec![0u8; 48];
+    msg[..24].copy_from_slice(bytemuck(&[0u32, 48, 0, id, 0, 0]));
+    enqueue(id, msg);
+}
+
 /// mach_port_insert_member / extract_member: messages to `member` go to `set` (or back to it).
 pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
     let _g = lock();
