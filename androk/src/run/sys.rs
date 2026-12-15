@@ -442,6 +442,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         360 => ok(super::thread::create(a)?),
         361 => ok(super::thread::terminate(a)?),
         367 => ok(0), // workq_open
+        // kqueue, guarded_kqueue_np: a host fd stands for the queue.
+        362 | 443 => host(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) } as i64),
+        363 | 369 | 374 | 375 => kevent(n, a),
         368 => ok(super::thread::workq(a)?),
         372 => ok(unsafe { libc::gettid() } as u64),
         381 => {
@@ -495,6 +498,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             Err(ENOSYS)
         }
     }
+}
+
+/// kevent, kevent64, kevent_qos, kevent_id: changes are logged and accepted, nothing ever fires.
+/// shortcut: no event delivery yet (fds, timers, Mach ports, workqueue upcalls); write the real queue when launchd waits on it.
+fn kevent(n: u64, a: [u64; 8]) -> R {
+    let (size, filter_at) = match n { 363 => (32, 8), 369 => (64, 8), _ => (72, 8) };
+    for i in 0..a[2].min(64) {
+        let e = a[1] + i * size;
+        let (ident, filter, flags) = unsafe { (*(e as *const u64), *((e + filter_at) as *const i16), *((e + filter_at + 2) as *const u16)) };
+        log(&format!("androk: {} kq {} ident {ident:#x} filter {filter} flags {flags:#x}: accepted, never fires", crate::names::bsd(n), a[0] as i32));
+    }
+    // Asked to wait with no timeout: wait a little, so a loop around it does not spin.
+    let flags = match n { 363 => 0, 369 => a[5], _ => a[7] };
+    if a[4] != 0 && flags & 1 == 0 { std::thread::sleep(std::time::Duration::from_millis(200)); }
+    ok(0)
 }
 
 /// proc_info(callnum, pid, flavor, arg, buffer, size) about this process, laid out as XNU's
