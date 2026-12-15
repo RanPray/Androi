@@ -533,7 +533,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             answer(v, a[2], a[3])
         }
         274 => answer(sysctl_name(&bytes(a[0], a[1])[..]).or_else(|| { log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(bytes(a[0], a[1])))); None }), a[2], a[3]),
-        294 => if a[0] == u64::MAX { ok(0) } else { Err(EINVAL) }, // shared_region_check_np: no shared cache
+        294 => { // shared_region_check_np: the cache's base; -1 means dyld is done with map_with_linking_np
+            if a[0] == u64::MAX { return ok(0); }
+            let b = super::cache::BASE.load(std::sync::atomic::Ordering::Relaxed);
+            if b == 0 { return Err(EINVAL); }
+            put(a[0], b)?;
+            ok(0)
+        }
         327 => ok(0), // issetugid
         338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
         339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }

@@ -7,6 +7,7 @@ mod sys;
 mod thread;
 mod kevent;
 mod proc;
+mod cache;
 
 mod vm;
 
@@ -273,6 +274,9 @@ pub fn run(o: Options) -> Result<(), String> {
     log(&format!("androk {}: {} (LSE {lse}, PAC {pac})", env!("CARGO_PKG_VERSION"), o.argv.join(" ")));
     vm::reserve()?;
     commpage::install(lse)?;
+    // The shared cache first: it takes fixed addresses, and allocations go above it.
+    let end = cache::map(&fs.root, pac)?;
+    if end != 0 { vm::above(end); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
     if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }
     let (lo, hi) = eimg.span(vm::LO);
