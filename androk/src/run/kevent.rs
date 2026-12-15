@@ -290,7 +290,8 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                         let list = s2.kqs.entry(kq).or_default();
                         match list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == ident) {
                             None => break,
-                            Some(i) if list[i].triggered => { list.remove(i); break; }
+                            // Woken: the knote stays until its thread deletes it (SYNC_WAKE | EV_DELETE).
+                            Some(i) if list[i].triggered => { list[i].triggered = false; break; }
                             Some(_) => g2 = WAKE.wait(g2).unwrap_or_else(|e| e.into_inner()),
                         }
                     }
