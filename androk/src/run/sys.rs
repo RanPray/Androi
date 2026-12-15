@@ -209,6 +209,11 @@ fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// Names name2oid can hand out; their oid is [0x7fff, index].
+const NAMES: &[&str] = &["kern.osproductversion", "kern.osversion", "kern.osrelease", "kern.ostype", "kern.hostname",
+    "hw.machine", "hw.model", "hw.ncpu", "hw.activecpu", "hw.logicalcpu", "hw.physicalcpu", "hw.logicalcpu_max",
+    "hw.physicalcpu_max", "hw.pagesize", "vm.pagesize", "hw.memsize", "hw.cputype", "hw.cpusubtype", "hw.cpufamily", "kern.bootargs"];
+
 fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
     let name: &[u8] = match mib {
         [1, 2] => b"kern.osrelease",
@@ -407,7 +412,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         199 => host(unsafe { libc::lseek(fd, a[1] as i64, a[2] as i32) }),
         202 => {
             let mib = unsafe { std::slice::from_raw_parts(a[0] as *const i32, (a[1] as usize).min(12)) };
-            answer(sysctl_mib(mib), a[2], a[3])
+            // name2oid [0, 3]: the name (new value) becomes oid [0x7fff, index into NAMES]
+            if mib == [0, 3] {
+                let name = &bytes(a[4], a[5])[..];
+                let name = name.strip_suffix(b"\0").unwrap_or(name);
+                let Some(i) = NAMES.iter().position(|n| n.as_bytes() == name) else {
+                    log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(name)));
+                    return Err(ENOENT);
+                };
+                let oid: Vec<u8> = [0x7fff, i as i32].iter().flat_map(|v| v.to_le_bytes()).collect();
+                return answer(Some(oid), a[2], a[3]);
+            }
+            if let [0x7fff, i] = *mib { return answer(NAMES.get(i as usize).and_then(|n| sysctl_name(n.as_bytes())), a[2], a[3]); }
+            let v = sysctl_mib(mib);
+            if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
+            answer(v, a[2], a[3])
         }
         274 => answer(sysctl_name(&bytes(a[0], a[1])[..]).or_else(|| { log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(bytes(a[0], a[1])))); None }), a[2], a[3]),
         294 => if a[0] == u64::MAX { ok(0) } else { Err(EINVAL) }, // shared_region_check_np: no shared cache
