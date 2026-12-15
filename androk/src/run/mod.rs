@@ -5,6 +5,7 @@
 mod commpage;
 mod sys;
 mod thread;
+mod kevent;
 mod vm;
 
 use crate::macho;
@@ -267,6 +268,7 @@ pub fn run(o: Options) -> Result<(), String> {
     sys::init(fs, o.argv[0].clone());
     unsafe {
         crate::ipc::LOG = log;
+        crate::ipc::ON_QUEUE = kevent::wake;
         crate::ipc::MAP = |size| {
             let size = vm::round(size);
             let at = vm::alloc(size, vm::PAGE)?;

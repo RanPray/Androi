@@ -41,7 +41,9 @@ pub fn register(a: [u64; 8]) -> u64 {
             *(d.add(48) as *mut u32) = 0x100; // mutex policy: ulock-based, first-fit
         }
     }
-    0x4000_00DF // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT | QOS_DEFAULT
+    // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT | QOS_DEFAULT, without
+    // WORKLOOP (0x80): libdispatch then takes its events from kevent threads.
+    0x4000_005F
 }
 
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
@@ -50,7 +52,7 @@ pub fn create(a: [u64; 8]) -> Result<u64, i32> {
     let port = crate::ipc::thread_port();
     let flags = (a[4] & !0x2000_0000) | 0x1000_0000; // not SUSPENDED; TSD_BASE_SET
     let r = Regs { x: [a[3], port as u64, a[0], a[1], a[2], flags], x18: a[3] + TSD_OFFSET.load(Relaxed), sp: a[2], pc: START.load(Relaxed) };
-    spawn(r, port)?;
+    spawn(r, port, Box::new(|| {}))?;
     Ok(a[3])
 }
 
@@ -63,7 +65,8 @@ pub fn workq(a: [u64; 8]) -> Result<u64, i32> {
         }
         // THREAD_RETURN, KEVENT_RETURN, WORKLOOP_RETURN: the worker is done.
         // shortcut: the host thread ends instead of parking for the next request; park when thread churn costs too much.
-        0x04 | 0x40 | 0x100 => exit_thread(),
+        0x40 | 0x100 => { super::kevent::returned(a[1], a[2]); exit_thread() }
+        0x04 => exit_thread(),
         0x10 | 0x80 | 0x400 => Ok(0), // NEWSPISUPP, SET_EVENT_MANAGER_PRIORITY, SETUP_DISPATCH
         0x200 => Ok(0),              // SHOULD_NARROW: no
         op => { log(&format!("androk: workq_kernreturn op {op:#x} missing")); Err(45) }
@@ -79,24 +82,52 @@ fn upcall_flags(pp: u64) -> u64 {
     f
 }
 
-/// A workqueue thread: its stack, guard page and pthread_t in guest memory, entering _pthread_wqthread.
-fn worker(flags: u64) -> Result<(), i32> {
-    let size = WQ_STACK + vm::PAGE + PTHREAD_T_OFFSET + PTHREAD_SIZE.load(Relaxed);
-    let base = vm::alloc(size, vm::PAGE).ok_or(12)?;
-    let p = unsafe { libc::mmap(base as _, vm::round(size) as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
-    if p == libc::MAP_FAILED { return Err(12); }
+fn stack_size() -> u64 { vm::round(WQ_STACK + vm::PAGE + PTHREAD_T_OFFSET + PTHREAD_SIZE.load(Relaxed)) }
+
+/// A workqueue thread's memory: guard page, stack, then its pthread_t. Returns the base.
+fn new_stack() -> Option<u64> {
+    let base = vm::alloc(stack_size(), vm::PAGE)?;
+    let p = unsafe { libc::mmap(base as _, stack_size() as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    if p == libc::MAP_FAILED { return None; }
     unsafe { libc::mprotect(base as _, vm::PAGE as usize, libc::PROT_NONE) }; // guard
-    let port = crate::ipc::thread_port();
-    let me = base + WQ_STACK + vm::PAGE + PTHREAD_T_OFFSET;
-    let r = Regs { x: [me, port as u64, base + vm::PAGE, 0, flags | TSD_BASE_SET, 0], x18: me + TSD_OFFSET.load(Relaxed), sp: me & !15, pc: WQ_START.load(Relaxed) };
-    spawn(r, port)
+    Some(base)
+}
+fn pthread_of(base: u64) -> u64 { base + WQ_STACK + vm::PAGE + PTHREAD_T_OFFSET }
+
+/// A workqueue thread, entering _pthread_wqthread.
+fn worker(flags: u64) -> Result<(), i32> {
+    let base = new_stack().ok_or(12)?;
+    start(base, flags, 0, 0, pthread_of(base) & !15, Box::new(|| {}))
 }
 
-fn spawn(r: Regs, port: u32) -> Result<(), i32> {
+/// A kevent thread's memory: (base, event list, start of the message area below it).
+pub fn kevent_stack() -> Option<(u64, u64, u64)> {
+    let base = new_stack()?;
+    let list = pthread_of(base) - 16 * 72;
+    Some((base, list, list - (32 << 10)))
+}
+pub fn free_stack(base: u64) { vm::release(base, stack_size()); }
+
+/// Starts a kevent thread with n events at list; its stack begins below the message area.
+pub fn start_kevent(base: u64, list: u64, n: u64, init: Box<dyn FnOnce() + Send>) {
+    // Default QoS (4), NEWSPI | PRIO_QOS | KEVENT; the stack starts below the message area.
+    let sp = (list - (32 << 10)) & !15;
+    if start(base, 0x0004_0000 | 0x0000_4000 | 4 | 0x0008_0000, list, n, sp, init).is_err() { log("androk: kevent thread failed"); }
+}
+
+fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
+    let port = crate::ipc::thread_port();
+    let me = pthread_of(base);
+    let r = Regs { x: [me, port as u64, base + vm::PAGE, list, flags | TSD_BASE_SET, n], x18: me + TSD_OFFSET.load(Relaxed), sp, pc: WQ_START.load(Relaxed) };
+    spawn(r, port, init)
+}
+
+fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
     // The guest's TSD holds its own thread port, as XNU writes it.
     unsafe { *((r.x18 + PORT_OFFSET.load(Relaxed)) as *mut u32) = port };
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
+        init();
         // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
         unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
         super::altstack();

@@ -1,7 +1,7 @@
 //! Mach IPC for one task: port names, the message queues of receive rights, and the kernel's MIG
 //! answers for the task, host and thread ports. Follows iDroid's kernel (ipc.cpp, mig.cpp, mach.cpp;
 //! GPL-3.0): the reply to a kernel port is built at once and received like any other message.
-//! shortcut: one task and one thread; a receive that would block returns MACH_RCV_TIMED_OUT. Upgrade
+//! shortcut: one task; a receive waits on a condition variable. Upgrade
 //! with threads (stage 3) and with processes (launchd).
 
 use std::collections::{HashMap, VecDeque};
@@ -65,7 +65,12 @@ fn kernel_port(k: Kobj) -> u32 {
 
 /// Guest threads share the table: every entry point takes this lock first.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-fn lock() -> std::sync::MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+type Guard = std::sync::MutexGuard<'static, ()>;
+fn lock() -> Guard { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+/// Woken whenever a message is queued: receivers waiting on the table.
+static QUEUED: std::sync::Condvar = std::sync::Condvar::new();
+/// Called (outside the lock) when a message is queued, so kevent can deliver it.
+pub static mut ON_QUEUE: fn() = || {};
 
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
@@ -88,7 +93,7 @@ fn recv_port() -> u32 {
 /// mach_msg_trap / mach_msg_overwrite_trap: (msg, option, send_size, rcv_size, rcv_name, timeout).
 pub fn mach_msg(a: [u64; 8]) -> u64 {
     let h = unsafe { *(a[0] as *const [u32; 6]) };
-    let m = Msg { options: a[1], buf: a[0], send_size: a[2] as u32, rcv_size: a[3] as u32, rcv_name: a[4] as u32, header: h };
+    let m = Msg { options: a[1], buf: a[0], send_size: a[2] as u32, rcv_size: a[3] as u32, rcv_name: a[4] as u32, header: h, timeout_ms: a[5] };
     run(&m)
 }
 
@@ -100,29 +105,44 @@ pub fn mach_msg2(a: [u64; 8]) -> u64 {
         let v = unsafe { *(a[0] as *const [u64; 3]) };
         let header = [a[2] as u32, (v[2] as u32), a[3] as u32, (a[3] >> 32) as u32, a[4] as u32, (a[4] >> 32) as u32];
         if v[1] != 0 {
-            let send = Msg { options: options & !2, buf: v[0], send_size: v[2] as u32, rcv_size: 0, rcv_name: 0, header };
+            let send = Msg { options: options & !2, buf: v[0], send_size: v[2] as u32, rcv_size: 0, rcv_name: 0, header, timeout_ms: 0 };
             if options & 1 != 0 { let r = run(&send); if r != 0 { return r; } }
             if options & 2 == 0 { return 0; }
-            let rcv = Msg { options: options & !1, buf: v[1], send_size: 0, rcv_size: (v[2] >> 32) as u32, rcv_name: (a[5] >> 32) as u32, header };
+            let rcv = Msg { options: options & !1, buf: v[1], send_size: 0, rcv_size: (v[2] >> 32) as u32, rcv_name: (a[5] >> 32) as u32, header, timeout_ms: 0 };
             return run(&rcv);
         }
-        let m = Msg { options, buf: v[0], send_size: v[2] as u32, rcv_size: (v[2] >> 32) as u32, rcv_name: (a[5] >> 32) as u32, header };
+        let m = Msg { options, buf: v[0], send_size: v[2] as u32, rcv_size: (v[2] >> 32) as u32, rcv_name: (a[5] >> 32) as u32, header, timeout_ms: 0 };
         return run(&m);
     }
     let header = [a[2] as u32, (a[2] >> 32) as u32, a[3] as u32, (a[3] >> 32) as u32, a[4] as u32, (a[4] >> 32) as u32];
-    let m = Msg { options, buf: a[0], send_size: (a[2] >> 32) as u32, rcv_size: a[6] as u32, rcv_name: (a[5] >> 32) as u32, header };
+    let m = Msg { options, buf: a[0], send_size: (a[2] >> 32) as u32, rcv_size: a[6] as u32, rcv_name: (a[5] >> 32) as u32, header, timeout_ms: 0 };
     run(&m)
 }
 
-struct Msg { options: u64, buf: u64, send_size: u32, rcv_size: u32, rcv_name: u32, header: [u32; 6] }
+/// timeout_ms counts only with MACH_RCV_TIMEOUT (0x100).
+/// shortcut: mach_msg2's timeout (its ninth argument, on the stack) is read as 0.
+struct Msg { options: u64, buf: u64, send_size: u32, rcv_size: u32, rcv_name: u32, header: [u32; 6], timeout_ms: u64 }
 
 fn run(m: &Msg) -> u64 {
-    let _g = lock();
+    let mut g = lock();
     if m.options & 1 != 0 {
         let r = send(m);
         if r != 0 { return r; }
     }
-    if m.options & 2 != 0 { receive(m) } else { 0 }
+    if m.options & 2 == 0 { return 0; }
+    // A receive waits until a message comes, or for the timeout with MACH_RCV_TIMEOUT.
+    let end = (m.options & 0x100 != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
+    loop {
+        if !matches!(t().ports.get(&m.rcv_name), Some(Port::Recv(q)) if q.is_empty()) { return receive(m); }
+        match end {
+            Some(e) => {
+                let now = std::time::Instant::now();
+                if now >= e { return RCV_TIMED_OUT; }
+                g = QUEUED.wait_timeout(g, e - now).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            None => g = QUEUED.wait(g).unwrap_or_else(|e| e.into_inner()),
+        }
+    }
 }
 
 /// The message as it is received: header, then the body from the buffer (descriptors and data).
@@ -157,7 +177,12 @@ fn send(m: &Msg) -> u64 {
 
 fn queue(name: u32, msg: Vec<u8>) {
     match t().ports.get_mut(&name) {
-        Some(Port::Recv(q)) => q.push_back(msg),
+        Some(Port::Recv(q)) => {
+            q.push_back(msg);
+            QUEUED.notify_all();
+            // Under the table lock: kevent only notes that something came.
+            unsafe { ON_QUEUE() };
+        }
         _ => log(&format!("androk: reply to {name:#x} dropped (not a receive right)")),
     }
 }
@@ -187,6 +212,21 @@ fn receive(m: &Msg) -> u64 {
     tr[11] = 100000;
     out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
     0
+}
+
+/// Whether a message waits on this receive right (for kevent).
+pub fn pending(name: u32) -> bool {
+    let _g = lock();
+    matches!(t().ports.get(&name), Some(Port::Recv(q)) if !q.is_empty())
+}
+
+/// Receives the first message into buf (kevent's MACH_RCV_MSG): the result code and the size used.
+pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32) {
+    let _g = lock();
+    let m = Msg { options, buf, send_size: 0, rcv_size: size, rcv_name: name, header: [0; 6], timeout_ms: 0 };
+    let r = receive(&m);
+    let used = if r == 0 { (unsafe { *((buf + 4) as *const u32) }) + [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize] } else { 0 };
+    (r, used)
 }
 
 /// Out-of-line memory in a message: the receiver gets a copy at a new address.
@@ -349,6 +389,6 @@ mod tests {
         let mut out = [0u32; 32];
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
         assert_eq!((out[3], out[5], out[6]), (port, 77, 0xabcd));
-        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), RCV_TIMED_OUT);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2 | 0x100, 0, 128, port as u64, 0, 0, 0]), RCV_TIMED_OUT);
     }
 }
