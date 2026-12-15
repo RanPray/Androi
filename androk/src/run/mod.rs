@@ -159,15 +159,9 @@ extern "C" fn on_sigsys(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     sys::call(&mut uc.uc_mcontext);
 }
 
-/// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
-extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
-    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
-    let m = &uc.uc_mcontext;
-    let addr = unsafe { (*info).si_addr() } as u64;
-    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
-    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
-    let mut fp = m.regs[29];
-    s += "\nframes:";
+/// The guest's return addresses along its frame-pointer chain.
+pub fn frames(mut fp: u64) -> String {
+    let mut s = String::from("\nframes:");
     for _ in 0..24 {
         if fp & 7 != 0 || !vm::inside(fp, 16) { break; }
         let (next, lr) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
@@ -176,6 +170,17 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         if next <= fp { break; }
         fp = next;
     }
+    s
+}
+
+/// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
+extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
+    let m = &uc.uc_mcontext;
+    let addr = unsafe { (*info).si_addr() } as u64;
+    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
+    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
+    s += &frames(m.regs[29]);
     log(&s);
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
@@ -248,6 +253,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let slide = if eimg.flags & macho::MH_PIE != 0 { vm::PAGE * (1 + (std::process::id() as u64 % 1024)) } else { 0 };
     let _ = (lo, hi);
     let exe = map(&ef, &eimg, slide, pac)?;
+    log(&format!("androk: {} at {:#x} (slide {slide:#x})", o.argv[0], exe.mh));
     let mut entry = exe.entry;
     if let Some(dl) = &eimg.dylinker {
         let (df, dimg) = open_image(&fs, dl)?;
