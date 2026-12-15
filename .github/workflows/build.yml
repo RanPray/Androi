@@ -131,7 +131,7 @@ jobs:
             echo "=== $cmd"
             timeout 20 androk/target/release/androk --root ramdisk --trace --log stage3.log $cmd > stage3.out 2>&1
             echo "exit code: $?"; tail -n 5 stage3.out
-            grep -v '_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 60
+            grep -v 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
             grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
             rm stage3.log
           done
