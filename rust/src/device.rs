@@ -1,4 +1,7 @@
-//! Device check: can this phone run iOS through androk? Reads /proc and statvfs only.
+//! Device check: can this phone run iOS through androk? uname, getauxval, /proc/meminfo, statvfs.
+//! The kernel and PAC rules follow iDroid's Setup.java (GPL-3.0): Android does not let apps read
+//! /proc/sys/kernel/osrelease, so the release comes from uname(), and PAC key control is probed
+//! with prctl(PR_PAC_SET_ENABLED_KEYS) instead of trusting the version number.
 //! Limits: arm64 required; RAM 4 GB works (saver mode), 6-8 GB recommended, below 4 GB is out;
 //! 50 GB free storage. CPUs without LSE atomics (ARMv8.0, e.g. Snapdragon 680) run in
 //! compatibility mode: the iPhone XR firmware is built for the A12 and uses LSE and PAC instructions.
@@ -15,6 +18,8 @@ pub struct Info {
     pub lse: bool,
     pub pac: bool,
     pub kernel: (u32, u32),
+    /// PR_PAC_SET_ENABLED_KEYS works (Linux 5.13+, or a backport such as Android 5.10 GKI).
+    pub pac_keys: bool,
     pub chip: String,
     pub ram_gib: f32,
     pub free_gib: f32,
@@ -30,18 +35,20 @@ pub fn read(gpu: &str, vulkan: bool) -> Info {
     let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let features = cpu.lines().find(|l| l.starts_with("Features")).unwrap_or("");
     let has = |f: &str| features.split_whitespace().any(|w| w == f);
-    let chip = cpu.lines().find(|l| l.starts_with("Hardware") || l.starts_with("model name"))
-        .and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
-        .or_else(|| prop("ro.soc.model"))
+    let (lse, pac) = hwcap().unwrap_or((has("atomics"), has("paca")));
+    let soc = prop("ro.soc.model").or_else(|| cpu.lines().find(|l| l.starts_with("Hardware") || l.starts_with("model name"))
+        .and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()))
         .unwrap_or_default();
+    let chip = chip_name(&soc).map(str::to_string).unwrap_or(soc);
     let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb: f32 = mem.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let rel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let rel = uname_release();
     Info {
         arm64: std::env::consts::ARCH == "aarch64",
-        lse: has("atomics"),
-        pac: has("paca") || has("pacg"),
+        lse,
+        pac,
         kernel: parse_kernel(&rel),
+        pac_keys: pac_keys_ok(),
         chip,
         ram_gib: kb / 1048576.0,
         free_gib: free_gib(&crate::data_dir()),
@@ -52,10 +59,55 @@ pub fn read(gpu: &str, vulkan: bool) -> Info {
 
 fn fake(kind: &str) -> Info {
     match kind {
-        "old" => Info { arm64: true, lse: false, pac: false, kernel: (4, 9), chip: "Snapdragon 450".into(), ram_gib: 2.7, free_gib: 21.0, gpu: "Adreno 506".into(), vulkan: false },
-        "sd8g2" => Info { arm64: true, lse: true, pac: true, kernel: (5, 15), chip: "Snapdragon 8 Gen 2".into(), ram_gib: 11.2, free_gib: 182.0, gpu: "Adreno 740".into(), vulkan: true },
-        _ => Info { arm64: true, lse: false, pac: false, kernel: (5, 4), chip: "Snapdragon 680".into(), ram_gib: 5.6, free_gib: 74.0, gpu: "Adreno 610".into(), vulkan: true },
+        "old" => Info { arm64: true, lse: false, pac: false, kernel: (4, 9), pac_keys: false, chip: "Snapdragon 450".into(), ram_gib: 2.7, free_gib: 21.0, gpu: "Adreno 506".into(), vulkan: false },
+        "sd8g2" => Info { arm64: true, lse: true, pac: true, kernel: (5, 15), pac_keys: true, chip: "Snapdragon 8 Gen 2".into(), ram_gib: 11.2, free_gib: 182.0, gpu: "Adreno 740".into(), vulkan: true },
+        _ => Info { arm64: true, lse: false, pac: false, kernel: (5, 4), pac_keys: false, chip: "Snapdragon 680".into(), ram_gib: 5.6, free_gib: 74.0, gpu: "Adreno 610".into(), vulkan: true },
     }
+}
+
+fn uname_release() -> String {
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut u) } != 0 { return String::new(); }
+    unsafe { std::ffi::CStr::from_ptr(u.release.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// (LSE atomics, PAC) from the kernel's hardware capability bits; None off arm64.
+fn hwcap() -> Option<(bool, bool)> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let h = unsafe { libc::getauxval(libc::AT_HWCAP) };
+        return Some((h & libc::HWCAP_ATOMICS != 0, h & libc::HWCAP_PACA != 0));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Whether PAC keys can be switched off: selects no key, so nothing changes for this process.
+fn pac_keys_ok() -> bool {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    { return unsafe { libc::prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0, 0, 0, 0) } == 0; }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Marketing name of common chips from `ro.soc.model`.
+pub fn chip_name(model: &str) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("SM8750", "Snapdragon 8 Elite"), ("SM8735", "Snapdragon 8s Gen 4"), ("SM8650", "Snapdragon 8 Gen 3"),
+        ("SM8635", "Snapdragon 8s Gen 3"), ("SM8550", "Snapdragon 8 Gen 2"), ("SM8475", "Snapdragon 8+ Gen 1"),
+        ("SM8450", "Snapdragon 8 Gen 1"), ("SM8350", "Snapdragon 888"), ("SM8250", "Snapdragon 865"),
+        ("SM8150", "Snapdragon 855"), ("SDM845", "Snapdragon 845"), ("SM7675", "Snapdragon 7+ Gen 3"),
+        ("SM7475", "Snapdragon 7+ Gen 2"), ("SM7550", "Snapdragon 7 Gen 3"), ("SM7450", "Snapdragon 7 Gen 1"),
+        ("SM7435", "Snapdragon 7s Gen 2"), ("SM7325", "Snapdragon 778G"), ("SM7225", "Snapdragon 750G"),
+        ("SM7150", "Snapdragon 730"), ("SM6450", "Snapdragon 6 Gen 1"), ("SM6375", "Snapdragon 695"),
+        ("SM6225", "Snapdragon 680"), ("SM6125", "Snapdragon 665"), ("SM6115", "Snapdragon 662"),
+        ("SM4350", "Snapdragon 480"), ("SM4250", "Snapdragon 460"),
+        ("MT6789", "Helio G99"), ("MT6785", "Helio G90T"), ("MT6769", "Helio G85"), ("MT6768", "Helio G85"),
+        ("MT6765", "Helio G35"), ("MT6833", "Dimensity 700"), ("MT6877", "Dimensity 1080"),
+        ("MT6895", "Dimensity 8100"), ("MT6983", "Dimensity 9000"), ("MT6985", "Dimensity 9200"),
+    ];
+    let m = model.trim().to_ascii_uppercase();
+    NAMES.iter().find(|(k, _)| m.starts_with(k)).map(|(_, v)| *v)
 }
 
 /// "5.10.198-android12-9-..." -> (5, 10)
@@ -112,12 +164,13 @@ impl Info {
             Row { icon: "hard-drive", title: "Storage", value: free, note: "Needs 50 GB free. Free some space first.", level: Level::Fail }
         });
         let (ma, mi) = self.kernel;
-        let k = format!("Linux {ma}.{mi}");
-        let at_least = |a: u32, b: u32| (ma, mi) >= (a, b);
-        v.push(if !at_least(4, 19) {
+        let k = if (ma, mi) == (0, 0) { "Linux".to_string() } else { format!("Linux {ma}.{mi}") };
+        // An unreadable version is not held against the phone (as in iDroid).
+        let at_least = |a: u32, b: u32| (ma, mi) == (0, 0) || (ma, mi) >= (a, b);
+        v.push(if !self.pac && !at_least(4, 19) {
             Row { icon: "terminal", title: "Kernel", value: k, note: "Needs Linux 4.19 or newer.", level: Level::Fail }
-        } else if self.pac && !at_least(5, 13) {
-            Row { icon: "terminal", title: "Kernel", value: k, note: "CPU with PAC: needs 5.13+, or 5.10 GKI.", level: if at_least(5, 10) { Level::Warn } else { Level::Fail } }
+        } else if self.pac && !self.pac_keys {
+            Row { icon: "terminal", title: "Kernel", value: k, note: "PAC keys cannot be turned off (needs 5.13+).", level: Level::Fail }
         } else {
             Row { icon: "terminal", title: "Kernel", value: k, note: "Compatible.", level: Level::Ok }
         });
@@ -149,5 +202,11 @@ mod tests {
         assert_eq!(fake("old").verdict(), Level::Fail);
         assert_eq!(fake("sd680").verdict(), Level::Warn);
         assert_eq!(fake("sd8g2").verdict(), Level::Ok);
+        assert_eq!(chip_name("SM8735"), Some("Snapdragon 8s Gen 4"));
+        let mut i = fake("sd8g2");
+        i.kernel = (0, 0);
+        assert_eq!(i.verdict(), Level::Ok);
+        i.pac_keys = false;
+        assert_eq!(i.verdict(), Level::Fail);
     }
 }
