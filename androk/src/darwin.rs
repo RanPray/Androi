@@ -79,3 +79,11 @@ mod tests {
         assert_eq!(b[96], 42);
     }
 }
+
+/// A Darwin signal number as Linux numbers it (0 stays 0, for existence checks).
+pub fn signal(s: u64) -> i32 {
+    use libc::*;
+    const MAP: [i32; 32] = [0, SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGSYS /* EMT */, SIGFPE, SIGKILL, SIGBUS, SIGSEGV, SIGSYS, SIGPIPE, SIGALRM, SIGTERM,
+        SIGURG, SIGSTOP, SIGTSTP, SIGCONT, SIGCHLD, SIGTTIN, SIGTTOU, SIGIO, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGWINCH, SIGPWR /* INFO */, SIGUSR1, SIGUSR2];
+    MAP.get(s as usize).copied().unwrap_or(s as i32)
+}
