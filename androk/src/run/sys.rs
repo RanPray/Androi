@@ -86,6 +86,23 @@ fn getdirentries(fd: i32, buf: u64, size: u64, basep: u64) -> R {
     ok(o as u64)
 }
 
+/// XNU's struct statfs (64-bit inodes, 2168 bytes): sizes from Linux, the names of an iPhone's APFS root.
+fn statfs_out(st: &libc::statfs, out: u64) -> R {
+    let mut b = vec![0u8; 2168];
+    let w4 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let w8 = |b: &mut [u8], at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    w4(&mut b, 0, st.f_bsize as u32);
+    w4(&mut b, 4, 1 << 20);
+    for (at, v) in [(8, st.f_blocks), (16, st.f_bfree), (24, st.f_bavail), (32, st.f_files), (40, st.f_ffree)] { w8(&mut b, at, v as u64); }
+    w4(&mut b, 60, 0x1a); // f_type: apfs
+    w4(&mut b, 64, 0x0000_5000); // MNT_ROOTFS | MNT_LOCAL... as a writable local volume
+    b[72..76].copy_from_slice(b"apfs");
+    b[88] = b'/';
+    b[1112..1126].copy_from_slice(b"/dev/disk0s1s1");
+    bytes(out, b.len() as u64).copy_from_slice(&b);
+    ok(0)
+}
+
 /// A socket address from XNU (len, family as bytes) to Linux (family as u16); unix paths go under the root.
 fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
     let d = bytes(a, len.max(2)).to_vec();
@@ -302,6 +319,10 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         200 => { let p = path(a[0], true)?; host(unsafe { libc::truncate(p.as_ptr(), a[1] as i64) } as i64) }
         201 => host(unsafe { libc::ftruncate(fd, a[1] as i64) } as i64),
         344 => getdirentries(fd, a[1], a[2], a[3]),
+        // getattrlist, getattrlistbulk, fgetattrlist: not offered, so libc falls back to stat and readdir.
+        220 | 228 | 461 | 476 => Err(ENOTSUP),
+        345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
+        346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         116 => {
