@@ -63,7 +63,16 @@ fn kernel_port(k: Kobj) -> u32 {
     t.next
 }
 
-pub fn new_port() -> u32 {
+/// Guest threads share the table: every entry point takes this lock first.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn lock() -> std::sync::MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// A new thread's port.
+pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
+
+pub fn new_port() -> u32 { let _g = lock(); recv_port() }
+
+fn recv_port() -> u32 {
     let t = t();
     t.next += 0x100;
     t.ports.insert(t.next, Port::Recv(VecDeque::new()));
@@ -102,6 +111,7 @@ pub fn mach_msg2(a: [u64; 8]) -> u64 {
 struct Msg { options: u64, buf: u64, send_size: u32, rcv_size: u32, rcv_name: u32, header: [u32; 6] }
 
 fn run(m: &Msg) -> u64 {
+    let _g = lock();
     if m.options & 1 != 0 {
         let r = send(m);
         if r != 0 { return r; }
@@ -265,7 +275,7 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
             t().special.insert(which, name);
             Reply::simple(0, &[])
         }
-        (Kobj::Task, 3204) => Reply::simple(0, &new_port().to_le_bytes()), // mach_port_allocate
+        (Kobj::Task, 3204) => Reply::simple(0, &recv_port().to_le_bytes()), // mach_port_allocate
         (Kobj::Task, 3206 | 3208 | 3214 | 3218) => Reply::simple(0, &[]), // deallocate, mod_refs, insert_right, set_attributes
         (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
         (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) }
@@ -293,7 +303,7 @@ mod tests {
 
     #[test]
     fn host_info_round_trip() {
-        let reply = new_port();
+        let reply = recv_port();
         // host_info(HOST_BASIC_INFO, 12) as libc sends it: header, NDR, flavor, count.
         let mut msg = [0u32; 10];
         msg[..6].copy_from_slice(&[0x1513, 40, HOST, reply, 0, 200]);
@@ -312,7 +322,7 @@ mod tests {
         assert_eq!(buf[13], 0x0100_000c); // cpu_type
 
         // A message to a port of this task (one test: the table is shared, tests run in parallel).
-        let port = new_port();
+        let port = recv_port();
         let mut buf = [0u32; 32];
         buf[..7].copy_from_slice(&[19, 28, port, 0, 0, 77, 0xabcd]); // COPY_SEND, 4 bytes of data
         let p = buf.as_mut_ptr() as u64;

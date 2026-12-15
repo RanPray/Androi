@@ -161,7 +161,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
         26 | 50 => new_port(), // mach_reply_port, thread_get_special_reply_port
-        27 => ipc::THREAD as u64,
+        27 => super::thread::port() as u64,
         28 => ipc::TASK as u64,
         29 => ipc::HOST as u64,
         // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
@@ -438,7 +438,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
             stat_out(r, &st, a[2])
         }
-        366 => ok(0x4000_00DF), // bsdthread_register: features as iDroid reports them
+        366 => ok(super::thread::register(a)),
+        360 => ok(super::thread::create(a)?),
+        361 => ok(super::thread::terminate(a)?),
+        367 => ok(0), // workq_open
+        368 => ok(super::thread::workq(a)?),
         372 => ok(unsafe { libc::gettid() } as u64),
         381 => {
             // __mac_syscall("AMFI", 90): dyld's policy; allow everything, as iDroid does.
@@ -460,8 +464,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         483 => Err(1), // csrctl: EPERM
         500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
-        515 | 544 => ok(0), // ulock_wait: one thread, nothing can hold the lock
-        516 => Err(ENOENT), // ulock_wake: no waiters
+        // ulock_wait(op, addr, value, timeout_us) / ulock_wait2(op, addr, value, timeout_ns): a futex on the low 32 bits
+        515 | 544 => {
+            let ns = if n == 515 { a[3].saturating_mul(1000) } else { a[3] };
+            let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
+            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, a[2] as u32, if ns != 0 { &ts as *const _ } else { std::ptr::null() }) };
+            if r < 0 {
+                return match std::io::Error::last_os_error().raw_os_error() { Some(libc::EAGAIN) => ok(0), Some(libc::ETIMEDOUT) => Err(60), _ => Err(4) };
+            }
+            ok(0)
+        }
+        516 => { // ulock_wake(op, addr): ULF_WAKE_ALL 0x100; ENOENT when nobody waited
+            let all = a[0] & 0x100 != 0;
+            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, if all { i32::MAX } else { 1 }) };
+            if r > 0 { ok(0) } else { Err(ENOENT) }
+        }
         520 | 521 => {
             // terminate/abort_with_payload: the reason string says why.
             let (msg, at) = if n == 521 { (a[4], 4) } else { (a[5], 5) };
