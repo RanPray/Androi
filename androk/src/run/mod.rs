@@ -199,9 +199,31 @@ pub fn altstack() {
     }
 }
 
+/// Signal 38 (the CI's timeout sends it) makes every thread log where its guest is: 39 to the others.
+extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
+    let m = &uc.uc_mcontext;
+    log(&format!("androk: thread {} at pc {:#x} lr {:#x} x16 {:#x}{}", unsafe { libc::gettid() }, m.pc, m.regs[30], m.regs[16], frames(m.regs[29])));
+    if sig == 38 {
+        let me = unsafe { libc::gettid() };
+        for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
+            if tid != me && tid != 0 { unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 39) }; }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        unsafe { libc::_exit(124) };
+    }
+}
+
 fn handlers() {
     altstack();
     unsafe {
+        for sig in [38, 39] {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_dump as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
         for (sig, f) in [(libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = f;
