@@ -23,6 +23,17 @@ resvg = { version = "0.45", default-features = false }
 log = "0.4"
 libc = "0.2"
 png = "0.17"
+# Stage 2 firmware preparation: AEA (HPKE P-256, HKDF, AES), APFS, decompression.
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+aes = "0.8"
+ctr = "0.9"
+aes-gcm = "0.10"
+p256 = { version = "0.13", features = ["ecdh", "pkcs8", "pem"] }
+base64 = "0.22"
+lzfse_rust = "0.2"
+flate2 = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"

@@ -8,17 +8,20 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 - Version stays **0.1.0** (versionCode 1) through every stage, until the first release. Only the owner decides a new version.
 - Do not create GitHub Releases or push `v*` tags.
 - Motion follows Glasmio (Apache-2.0, iOS 27 recreation): springs from damping ratio + response, alert curve, push/pop, tab lens. Keep its constants; credit in README.
-- iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota: reference only, do not copy.
+- iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota (MIT): the owner allows copying too, with the same credit. Keep reading Bergamota's docs (`NOTES.md`, `docs/IOS18_PORT.md`) for this firmware.
 - Liquid Glass (port of QWEA0/Liquid-Glass-Android, MIT) is the UI style. No AI-slop design.
 - Device limits: arm64; RAM 4 GB minimum (saver mode), 6-8 GB recommended, below 4 GB unsupported; 50 GB free storage; older ARMv8.0 CPUs (Snapdragon 680 is only one example) supported in compatibility mode. Do not write "iOS 18" as if it were the only target.
 - Every license goes in README.md.
 
 ## Layout
 
-- `rust/`: the whole app, a `cdylib` (`libandroi.so`) loaded by `com.androi.MainActivity` (small `NativeActivity` subclass: file picker, DownloadManager, share sheet, settings screens). winit 0.30 + wgpu 31, ab_glyph text, resvg icons (Lucide).
+- `rust/`: the whole app, a `cdylib` (`libandroi.so`) loaded by `com.androi.MainActivity` (small `NativeActivity` subclass: file picker, download service calls, share sheet, settings screens, `openFd`, `fetchText`, `nativeDir`). `DownloadService.java`: resumable download (Range, foreground service). `LogShare.java`/`LogProvider.java`: Share logs ZIP (from iDroid).. winit 0.30 + wgpu 31, ab_glyph text, resvg icons (Lucide).
 - `gfx.rs` + `shaders/`: scene pass, quarter blur, glass pass (`glass.wgsl`), second glass layer (`glass2`/`top`) for tab bar and toasts, present.
 - `ui.rs`: `Draw` builder (Scene/Under/Over/TopUnder/Top), springs, scroll, setup (4 steps), Home/Device/Settings tabs.
 - `device.rs`: device check. `firmware.rs`: firmware constants and state. `logs.rs`: logcat + `androi.log` (Share logs). `android.rs`: JNI.
-- Desktop: `cargo run --release`; headless `--shot out.png [--setup 0..3|--tab 0..2] [--fw none|dl|done|import|bad] [--scroll dp] [--press x,y] [--scale N]`, `ANDROI_FAKE_DEVICE=sd680|sd8g2|old`. Needs a Vulkan driver (lavapipe: `apt-get install mesa-vulkan-drivers`).
+- `prep/`: IPSW zip, AEA, APFS reader (+ `lzbitmap.rs` from Bergamota), `prepare()` into `data_dir/ios/{ramdisk,root}`. `ios.rs`: preparation and start threads, `Phase`, log lines for the boot screen.
+- Desktop: `cargo run --release`; `--prep ipsw dir`, `--apfs image dir`; headless `--shot out.png [--setup 0..3|--tab 0..2] [--fw none|dl|stopped|done|import|bad] [--ios prepared|prep|boot] [--boot-t s] [--scroll dp] [--press x,y] [--scale N]`, `ANDROI_FAKE_DEVICE=sd680|sd8g2|old`. Needs a Vulkan driver (lavapipe: `apt-get install mesa-vulkan-drivers`).
 - Android check: `cargo check --release --lib --target aarch64-linux-android`. APK only from GitHub Actions (artifact `Androi-apk`, arm64-v8a only).
-- Not yet: androk (stage 2), IPSW unpacking and SHA-256 check, boot.
+- `androk/`: separate Rust binary (GPL-3.0, iDroid ikernel design), shipped as `jniLibs/arm64-v8a/libandrok.so`. Runs only on arm64 Linux; CI job `androk` on `ubuntu-24.04-arm` tests it with the real ramdisk (logs only, never upload Apple files). Check: `cd androk && cargo test --release && cargo check --release --target aarch64-linux-android`.
+- User docs: `README.md` + `docs/*.md` (install, phones, firmware, androk, faq, troubleshooting, building, roadmap). Keep them honest about what works.
+- Not yet: Mach IPC, threads, launchd, display.

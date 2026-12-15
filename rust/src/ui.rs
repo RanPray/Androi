@@ -3,6 +3,7 @@
 use crate::atlas::{Atlas, FontW};
 use crate::device::{self, Level};
 use crate::firmware::{self, State};
+use crate::ios::Phase;
 use crate::gfx::{Frame, Glass, Quad};
 
 pub const BG: u32 = 0x090B1A;
@@ -12,6 +13,7 @@ pub const GREEN: u32 = 0x3DDC84;
 pub const AMBER: u32 = 0xFFB340;
 pub const RED: u32 = 0xFF5A5F;
 pub const VIOLET: u32 = 0x7C5CFF;
+const VIOLET_LIGHT: u32 = 0xA48BFF;
 
 pub fn rgba(hex: u32, a: f32) -> [f32; 4] {
     [((hex >> 16) & 255) as f32 / 255.0, ((hex >> 8) & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0, a]
@@ -228,7 +230,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -241,7 +243,8 @@ enum Nav { Fade, Push, Pop }
 struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Screen { Setup(u8), Main }
+/// Boot: the black screen of a start, with the logo animation, until iOS is there.
+pub enum Screen { Setup(u8), Main, Boot }
 
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
@@ -295,6 +298,8 @@ pub struct Ui {
     compact_drag: f32,
     time: f32,
     poll: f32,
+    /// Seconds since the boot screen opened (its animation is a function of this alone).
+    pub boot_t: f32,
 }
 
 const PAGE_SETUP: usize = 3;
@@ -336,6 +341,7 @@ impl Ui {
             toast: None,
             time: 0.0,
             poll: 0.0,
+            boot_t: 0.0,
         };
         ui.load_settings();
         for i in 0..3 { ui.knobs[i] = Spring::stiff(ui.toggles[i] as u8 as f32, 1.0, 1000.0); }
@@ -389,6 +395,7 @@ impl Ui {
         match self.screen {
             Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
+            Screen::Boot => { self.act(Action::CloseBoot); true }
             _ => false,
         }
     }
@@ -401,6 +408,7 @@ impl Ui {
             // The confirmed replace: drop the downloaded copy only once a new file was picked.
             if matches!(self.fw, State::Downloaded | State::Downloading { .. }) { crate::android::cancel_download(); }
             log::info!("imported {name} ({size} bytes) from {uri}: {}", if ok { "matches" } else { "does not match" });
+            let _ = std::fs::write(crate::data_dir().join("firmware.uri"), &uri);
             self.fw = State::Imported { name, size, ok };
             self.fw.save();
             self.toast(if ok { "IPSW imported" } else { "This is not the iOS 18.7.2 IPSW for iPhone XR" });
@@ -438,7 +446,9 @@ impl Ui {
             moving = true;
         }
         if let Some(t) = &mut self.touch { t.t += dt; }
-        if let State::Downloading { .. } = self.fw {
+        if crate::ios::busy() || self.screen == Screen::Boot { self.boot_t += dt; moving = true; }
+        // A stopped download changes only when the user taps, so it needs no polling or redraws.
+        if let State::Downloading { paused: false, .. } = self.fw {
             self.poll -= dt;
             if self.poll <= 0.0 { self.poll = 0.5; self.poll_download(); }
             // shortcut: redraws every frame while downloading; wake from a timer when battery matters.
@@ -452,7 +462,7 @@ impl Ui {
         match crate::android::download_state() {
             Some((8, _, _)) => { self.fw = State::Downloaded; self.fw.save(); log::info!("firmware download finished"); }
             Some((16, _, _)) => { self.fw = State::Failed; self.fw.save(); log::warn!("firmware download failed"); }
-            Some((st, done, _)) => self.fw = State::Downloading { done, paused: st == 4 },
+            Some((st, done, _)) => self.fw = State::Downloading { done, paused: st == 4, waiting: st == 1 },
             None => { self.fw = State::None; self.fw.save(); }
         }
     }
@@ -556,7 +566,7 @@ impl Ui {
                 crate::android::cancel_download();
                 self.fw = State::None;
                 self.fw.save();
-                self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download stopped" });
+                self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
             Confirm::NewSerial => {
                 let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
@@ -588,10 +598,21 @@ impl Ui {
             }
             Action::Download => {
                 #[cfg(target_os = "android")]
-                if crate::android::start_download(firmware::URL) { self.fw = State::Downloading { done: 0, paused: false }; self.fw.save(); }
+                if crate::android::start_download(firmware::URL) {
+                    let done = if let State::Downloading { done, .. } = self.fw { done } else { 0 };
+                    self.fw = State::Downloading { done, paused: false, waiting: true };
+                    self.fw.save();
+                }
                 #[cfg(not(target_os = "android"))]
-                { self.fw = State::Downloading { done: firmware::SIZE * 42 / 100, paused: false }; }
+                { self.fw = State::Downloading { done: firmware::SIZE * 42 / 100, paused: false, waiting: false }; }
                 log::info!("firmware download from {}", firmware::URL);
+            }
+            // Stop needs no question: nothing is lost, Play goes on from the same byte.
+            Action::PauseDownload => {
+                #[cfg(target_os = "android")]
+                crate::android::pause_download();
+                if let State::Downloading { paused, .. } = &mut self.fw { *paused = true; }
+                log::info!("firmware download stopped");
             }
             Action::CancelDownload => self.ask(Confirm::CancelDownload),
             Action::Import => match self.fw {
@@ -610,12 +631,12 @@ impl Ui {
             Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings(); }
             Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
-                let t = crate::logs::collect();
+                let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();
+                let summary = format!("Androi {}\nFirmware: {:?}\n{}", env!("CARGO_PKG_VERSION"), self.fw, rows.join("\n"));
                 #[cfg(target_os = "android")]
-                crate::android::share_text(&t);
+                crate::android::share_logs(&summary);
                 #[cfg(not(target_os = "android"))]
-                println!("{}", crate::logs::path().display());
-                let _ = t;
+                println!("{summary}\n{}", crate::logs::path().display());
             }
             Action::RedoSetup => { self.scroll[PAGE_SETUP].y = 0.0; self.nav(Screen::Setup(0), self.tab, Nav::Fade); }
             Action::Source => {
@@ -630,7 +651,32 @@ impl Ui {
                 if let Some(c) = c { self.run(c); }
             }
             Action::ExpandBar => self.compact.target = 0.0,
-            Action::Start => self.toast("The androk kernel comes in stage 2"),
+            Action::Start => {
+                if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                #[cfg(target_os = "android")]
+                match crate::android::native_dir() {
+                    Some(d) => crate::ios::boot(std::path::PathBuf::from(d).join("libandrok.so")),
+                    None => { self.toast("androk is missing from this build"); return; }
+                }
+                self.boot_t = 0.0;
+                self.nav(Screen::Boot, self.tab, Nav::Fade);
+            }
+            Action::CloseBoot => self.nav(Screen::Main, self.tab, Nav::Fade),
+            Action::Prepare => {
+                #[cfg(target_os = "android")]
+                {
+                    let f = match &self.fw {
+                        State::Downloaded => crate::android::firmware_path().and_then(|p| std::fs::File::open(p).ok()),
+                        _ => std::fs::read_to_string(crate::data_dir().join("firmware.uri")).ok().and_then(|u| crate::android::open_uri(u.trim())),
+                    };
+                    match f {
+                        Some(f) => crate::ios::prepare(f, crate::android::fetch),
+                        None => self.toast("Cannot open the firmware file"),
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                crate::ios::set(crate::ios::Phase::Preparing { step: crate::prep::Step::System, done: 41, total: 100 });
+            }
             Action::None => {}
         }
     }
@@ -677,6 +723,7 @@ impl Ui {
         match self.screen {
             Screen::Setup(n) => self.setup(d, n),
             Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
+            Screen::Boot => self.boot(d),
         }
     }
 
@@ -891,25 +938,57 @@ impl Ui {
         d.rect(Layer::Over, x + 18.0, sy - 6.0, w - 36.0, 1.0, 0.0, rgba(0xFFFFFF, 0.08));
         let half = (w - 48.0) / 2.0;
         match &st {
-            State::Downloading { done, paused } => {
+            State::Downloading { done, paused, waiting } => {
                 let k = self.prog.clamp(0.0, 1.0);
                 let shown = (k as f64 * firmware::SIZE as f64) as u64;
-                let label = if *paused { "Waiting for the network".to_string() } else { format!("Downloading · {} of {}", firmware::gb(shown.min(*done)), firmware::gb(firmware::SIZE)) };
+                let of = format!("{} of {}", firmware::gb(shown.min(*done)), firmware::gb(firmware::SIZE));
+                let label = if *paused { format!("Stopped · {of}") } else if *waiting { "Waiting for the network".to_string() } else { format!("Downloading · {of}") };
                 d.text(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &label);
                 let pct = format!("{:.0}%", k * 100.0);
                 let pw = d.measure(14.0, FontW::Bold, &pct);
                 d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(GREEN, 1.0), &pct);
                 d.rect(Layer::Over, x + 18.0, sy + 32.0, w - 36.0, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
                 d.rect(Layer::Over, x + 18.0, sy + 32.0, ((w - 36.0) * k).max(6.0), 6.0, 3.0, rgba(GREEN, 1.0));
-                self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Cancel download", "x", Action::CancelDownload);
+                let (go, icon, a) = if *paused { ("Resume", "play", Action::Download) } else { ("Stop", "pause", Action::PauseDownload) };
+                self.small_button(d, x + 18.0, sy + 50.0, half, go, icon, a);
+                self.small_button(d, x + 30.0 + half, sy + 50.0, half, "Cancel", "x", Action::CancelDownload);
             }
             State::Downloaded | State::Imported { ok: true, .. } => {
-                let t = match &st { State::Imported { name, .. } => format!("Imported: {name}"), _ => "Downloaded from Apple".to_string() };
-                d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
-                let t = d.wrap(14.0, FontW::Bold, &t, w - 70.0).into_iter().next().unwrap_or_default();
-                d.text(Layer::Over, x + 46.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &t);
-                d.text(Layer::Over, x + 46.0, sy + 28.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "Unpacking comes with the androk kernel (stage 2).");
-                self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Remove firmware", "trash-2", Action::DeleteFirmware);
+                let phase = crate::ios::status().phase.clone();
+                match phase {
+                    Phase::Preparing { step, done, total } => {
+                        let k = done as f32 / total.max(1) as f32;
+                        d.text(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), step_label(step));
+                        let pct = format!("{:.0}%", k * 100.0);
+                        let pw = d.measure(14.0, FontW::Bold, &pct);
+                        d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(VIOLET_LIGHT, 1.0), &pct);
+                        d.rect(Layer::Over, x + 18.0, sy + 32.0, w - 36.0, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
+                        d.rect(Layer::Over, x + 18.0, sy + 32.0, ((w - 36.0) * k).max(6.0), 6.0, 3.0, rgba(VIOLET_LIGHT, 1.0));
+                        d.text(Layer::Over, x + 18.0, sy + 54.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "About 5 minutes. Keep Androi open.");
+                    }
+                    _ if crate::ios::prepared() => {
+                        d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
+                        d.text(Layer::Over, x + 46.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), "iOS is prepared");
+                        d.text(Layer::Over, x + 46.0, sy + 28.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "Unpacked and ready for androk.");
+                        self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Remove firmware", "trash-2", Action::DeleteFirmware);
+                    }
+                    _ => {
+                        let (icon, c, t) = match &phase {
+                            Phase::Failed(_) => ("circle-x", RED, "Preparing failed. Try again.".to_string()),
+                            _ => ("circle-check", GREEN, match &st { State::Imported { name, .. } => format!("Imported: {name}"), _ => "Downloaded from Apple".to_string() }),
+                        };
+                        d.icon(Layer::Over, icon, x + 18.0, sy + 4.0, 20.0, rgba(c, 1.0));
+                        let t = d.wrap(14.0, FontW::Bold, &t, w - 70.0).into_iter().next().unwrap_or_default();
+                        d.text(Layer::Over, x + 46.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &t);
+                        let pa = Action::Prepare;
+                        let p = self.pressed(pa);
+                        d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(GREEN, 0.95) });
+                        d.icon(Layer::Over, "package", x + 18.0 + half / 2.0 - 50.0, sy + 47.0, 18.0, rgba(0x06140C, 1.0));
+                        d.text(Layer::Over, x + 18.0 + half / 2.0 - 26.0, sy + 47.0, 15.0, FontW::Bold, rgba(0x06140C, 1.0), "Prepare iOS");
+                        self.hit(x + 18.0, sy + 34.0, half, 46.0, pa);
+                        self.small_button(d, x + 30.0 + half, sy + 36.0, half, "Remove", "trash-2", Action::DeleteFirmware);
+                    }
+                }
             }
             _ => {
                 let note = match &st {
@@ -956,6 +1035,69 @@ impl Ui {
         end + 14.0 + nh
     }
 
+    /// The boot screen, as iDroid does it: black, the logo plays its short story and holds, iOS's own
+    /// boot logo never shows. Under it what is happening; at the end androk's output.
+    fn boot(&mut self, d: &mut Draw) {
+        let t = self.boot_t;
+        let (w, h) = (self.w, self.h);
+        d.rect(Layer::Scene, 0.0, 0.0, w, h, 0.0, rgba(0x000000, 1.0));
+        let ease = |a: f32, b: f32| { let k = ((t - a) / (b - a)).clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) };
+        // The story: the Android card comes in from the left, the iOS card from the right,
+        // they settle into the icon and its screen lights up; then it breathes while it waits.
+        let size = (w.min(h) * 0.34).min(150.0);
+        let (lx, ly) = ((w - size) / 2.0, h * 0.40 - size / 2.0);
+        let breath = 1.0 + 0.012 * (((t - 2.0).max(0.0)) * 2.2).sin();
+        let s2 = size * breath;
+        let (bx, by) = (lx - (s2 - size) / 2.0, ly - (s2 - size) / 2.0);
+        let back = ease(0.25, 0.95);
+        let front = ease(0.7, 1.4);
+        let dots = ease(1.35, 1.75);
+        d.shadow(Layer::Scene, bx + s2 * 0.2, by + s2 * 0.14, s2 * 0.6, s2 * 0.55, s2 * 0.3, s2 * 0.28, rgba(VIOLET, 0.35 * front));
+        d.icon(Layer::Scene, "logo-back", bx - (1.0 - back) * s2 * 0.5, by, s2, rgba(0x3DE592, back));
+        d.icon(Layer::Scene, "logo-front", bx + (1.0 - front) * s2 * 0.5, by, s2, rgba(0xEEF1FF, 0.96 * front));
+        d.icon(Layer::Scene, "logo-dots", bx + (1.0 - front) * s2 * 0.5, by, s2, rgba(0x3A1E6E, dots));
+        d.icon(Layer::Scene, "logo-dots2", bx + (1.0 - front) * s2 * 0.5, by, s2, rgba(0x3A1E6E, 0.5 * dots));
+        let told = ease(1.7, 2.3);
+        if told <= 0.0 { return; }
+        let st = crate::ios::status();
+        let (phase, lines) = (st.phase.clone(), st.lines.clone());
+        drop(st);
+        let title = match &phase {
+            Phase::Booting | Phase::Idle => format!("Starting iOS · {} s", t as u32),
+            Phase::Ended(0) => "androk finished".to_string(),
+            Phase::Ended(c) => format!("androk stopped · exit code {c}"),
+            Phase::Preparing { .. } => "Preparing iOS".to_string(),
+            Phase::Failed(_) => "Preparing failed".to_string(),
+        };
+        let ty = ly + size + h * 0.07;
+        d.text_center(Layer::Scene, w / 2.0, ty, 17.0, FontW::Bold, rgba(INK, 0.85 * told), &title);
+        let ended = matches!(phase, Phase::Ended(_));
+        if !ended {
+            // The last line of the log: what a slow or failed start is looked at for.
+            if let Some(l) = lines.last() {
+                for (i, ln) in d.wrap(12.5, FontW::Medium, l, w * 0.86).iter().take(2).enumerate() {
+                    d.text_center(Layer::Scene, w / 2.0, ty + 30.0 + i as f32 * 17.0, 12.5, FontW::Medium, rgba(MUTED, 0.9 * told), ln);
+                }
+            }
+            return;
+        }
+        // The end: androk's output in a card, and the way back.
+        let x = 16.0;
+        let cw = w - 32.0;
+        let cy = ty + 40.0;
+        let shown: Vec<&String> = lines.iter().rev().take(10).collect();
+        let ch = 24.0 + shown.len() as f32 * 18.0;
+        self.card(d, x, cy, cw, ch);
+        for (i, l) in shown.iter().rev().enumerate() {
+            let ln = d.wrap(12.0, FontW::Medium, l, cw - 32.0).into_iter().next().unwrap_or_default();
+            d.text(Layer::Over, x + 16.0, cy + 12.0 + i as f32 * 18.0, 12.0, FontW::Medium, rgba(if l.starts_with('$') { GREEN } else { INK }, 0.9), &ln);
+        }
+        let by2 = (cy + ch + 18.0).min(h - self.bottom - 60.0);
+        let half = (cw - 12.0) / 2.0;
+        self.small_button(d, x, by2, half, "Back", "chevron-left", Action::CloseBoot);
+        self.small_button(d, x + half + 12.0, by2, half, "Share logs", "share-2", Action::ShareLogs);
+    }
+
     // ----- Main tabs -----
 
     fn home(&mut self, d: &mut Draw) {
@@ -984,14 +1126,17 @@ impl Ui {
         let (fc, ft) = if self.fw.ready() { (GREEN, "Firmware ready") } else if matches!(self.fw, State::Downloading { .. }) { (AMBER, "Downloading firmware") } else { (AMBER, "No firmware yet") };
         d.rect(Layer::Over, px + 92.0, y + 86.0, 8.0, 8.0, 4.0, rgba(fc, 1.0));
         d.text(Layer::Over, px + 106.0, y + 81.0, 14.0, FontW::Bold, rgba(fc, 1.0), ft);
-        d.rect(Layer::Over, px + 92.0, y + 110.0, 8.0, 8.0, 4.0, rgba(MUTED, 1.0));
-        d.text(Layer::Over, px + 106.0, y + 105.0, 14.0, FontW::Bold, rgba(MUTED, 1.0), "androk: stage 2");
+        let ready = crate::ios::prepared();
+        let (kc, kt) = if ready { (GREEN, "iOS prepared") } else { (MUTED, "Not prepared yet") };
+        d.rect(Layer::Over, px + 92.0, y + 110.0, 8.0, 8.0, 4.0, rgba(kc, 1.0));
+        d.text(Layer::Over, px + 106.0, y + 105.0, 14.0, FontW::Bold, rgba(kc, 1.0), kt);
         let by = y + 176.0;
         let a = Action::Start;
         let p = self.pressed(a);
         d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.06) });
-        d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, 0.45));
-        d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, 0.45), "Start iOS");
+        let ka = if ready { 1.0 } else { 0.45 };
+        d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, ka));
+        d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, ka), "Start iOS");
         self.hit(x + 20.0, by, w - 40.0, 52.0, a);
         y += h + 26.0;
         d.text(Layer::Scene, 28.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), "FIRMWARE");
@@ -1135,7 +1280,7 @@ impl Ui {
         let k = self.dlg.value().clamp(0.0, 1.0);
         let (title, msg, yes) = match self.shown {
             Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
-            Confirm::CancelDownload => ("Stop the download?", "What is downloaded so far is deleted. The next download starts from 0%.", "Stop"),
+            Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
         };
@@ -1231,6 +1376,16 @@ impl Ui {
 enum Row { Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
 
 fn dt_ok(t: f32) -> bool { t > 0.0 }
+
+fn step_label(s: crate::prep::Step) -> &'static str {
+    match s {
+        crate::prep::Step::Ramdisk => "Unpacking the restore ramdisk",
+        crate::prep::Step::Decrypt => "Decrypting the system",
+        crate::prep::Step::System => "Unpacking the system",
+        crate::prep::Step::Cryptex => "Unpacking the system cryptex",
+        crate::prep::Step::Done => "Done",
+    }
+}
 
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) }
 

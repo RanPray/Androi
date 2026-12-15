@@ -1,60 +1,48 @@
 package com.androi;
 
-import android.app.DownloadManager;
+import android.Manifest;
 import android.app.NativeActivity;
-import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
-import android.os.Environment;
+import android.os.Build;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 
 /**
- * The only Java in Androi: the app itself is the Rust library libandroi.so. NativeActivity cannot
+ * Java glue: the app itself is the Rust library libandroi.so. NativeActivity cannot
  * receive a picked file or start system screens, so these small methods do it for Rust over JNI.
  */
 public class MainActivity extends NativeActivity {
     private static final int PICK_IPSW = 7;
-    private static final String PREFS = "androi";
+    private static final long FIRMWARE_SIZE = 8683872901L;
     private volatile String picked;
 
-    private DownloadManager dm() { return (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE); }
-
-    /** Starts the firmware download into the app's own external folder; Android resumes it after network loss. */
+    /** Starts the firmware download, or goes on from where Stop left it. */
     public void startDownload(String url) {
-        long old = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("download", -1);
-        if (old >= 0 && !downloadState().startsWith("16 ")) return;
-        if (old >= 0) dm().remove(old);
-        DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url))
-                .setTitle("iOS 18.7.2 firmware")
-                .setDescription("iPhone XR (22H124)")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "iPhone11,8_18.7.2_22H124_Restore.ipsw");
-        long id = dm().enqueue(r);
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong("download", id).apply();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 8);
+        }
+        DownloadService.start(this, url, FIRMWARE_SIZE);
     }
 
-    /** "status done total" of the firmware download, or null when there is none. */
-    public String downloadState() {
-        long id = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("download", -1);
-        if (id < 0) return null;
-        try (Cursor c = dm().query(new DownloadManager.Query().setFilterById(id))) {
-            if (c == null || !c.moveToFirst()) return null;
-            int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-            long done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-            long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
-            return st + " " + done + " " + total;
-        } catch (Exception e) {
-            return null;
-        }
-    }
+    /** "status done total" of the firmware download (1 waiting, 2 running, 4 stopped, 8 done, 16 failed), or null. */
+    public String downloadState() { return DownloadService.state(this, FIRMWARE_SIZE); }
+
+    /** Stop: keeps what is downloaded, so the next start goes on from there. */
+    public void pauseDownload(String unused) { DownloadService.pause(); }
 
     /** Cancels the download and deletes what was downloaded. */
-    public void cancelDownload(String unused) {
-        long id = getSharedPreferences(PREFS, MODE_PRIVATE).getLong("download", -1);
-        if (id >= 0) dm().remove(id);
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("download").apply();
+    public void cancelDownload(String unused) { DownloadService.cancel(this); }
+
+    /** Path of the downloaded firmware. */
+    public String firmwarePath() { return DownloadService.target(this).getAbsolutePath(); }
+
+    /** A file descriptor for a picked document, owned by the caller, or -1. */
+    public int openFd(String uri) {
+        try { return getContentResolver().openFileDescriptor(Uri.parse(uri), "r").detachFd(); }
+        catch (Exception e) { return -1; }
     }
 
     /** Opens the system file picker for an .ipsw. */
@@ -81,6 +69,31 @@ public class MainActivity extends NativeActivity {
             try { startActivity(Intent.createChooser(i, "Androi")); } catch (Exception ignored) { }
         });
     }
+
+    /** Body of a small HTTPS GET (the firmware's decryption key), or null. Called from a Rust thread. */
+    public String fetchText(String url) {
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(30000);
+            try (java.io.InputStream in = c.getInputStream()) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0 && out.size() < (1 << 20); ) out.write(buf, 0, n);
+                return out.toString("UTF-8");
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Where Android unpacked the app's native files: androk is there as libandrok.so. */
+    public String nativeDir() { return getApplicationInfo().nativeLibraryDir; }
+
+    /** Settings › Share logs: a ZIP of the logs and the device check, like iDroid's. */
+    public void shareLogs(String device) { LogShare.shareAsync(this, device); }
 
     public void openUrl(String url) {
         runOnUiThread(() -> {

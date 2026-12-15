@@ -1,0 +1,72 @@
+# FAQ
+
+### What is Androi?
+
+An Android app that aims to run Apple's iOS on Android phones. It runs the iOS system on the phone's
+own CPU and replaces only the kernel, with its own kernel, androk.
+
+### Does iOS boot today?
+
+No. Androi downloads and prepares the firmware and starts androk on single iOS programs. The Home
+Screen is stage 4 of the [roadmap](roadmap.md).
+
+### Is it an emulator?
+
+No. There is no CPU emulation and no virtual machine. iOS code is arm64 code and runs directly on
+the phone's arm64 CPU. Only the kernel calls are translated. On older ARMv8.0 CPUs a few
+instructions are rewritten (compatibility mode).
+
+### Does it need root?
+
+No. Everything runs inside the app as normal Linux processes.
+
+### Which phones work?
+
+arm64 phones with at least 4 GB of RAM and 50 GB free. 6–8 GB is recommended. See
+[Phones](phones.md).
+
+### Which iOS version?
+
+iOS 18.7.2 (`22H124`) for the iPhone XR first. Other iOS versions and iPadOS come later.
+
+### Is the firmware included?
+
+No. Androi contains no Apple software. The app downloads the firmware from Apple's own servers, or
+you import a copy you have. iOS is Apple's software, used under Apple's license.
+
+### How big is it?
+
+The firmware is 8.68 GB. The prepared system is about 20 GB. Keep 50 GB free.
+
+### Can I use the App Store and iCloud?
+
+Not planned for now. They need Apple's servers to trust the device, and Androi does not pretend to
+be a real, signed iPhone.
+
+### Will it be fast?
+
+iOS code runs at the CPU's own speed. Graphics will go from Metal to Vulkan, which costs some speed.
+Without Vulkan the screen is drawn by the CPU. Phones with LSE atomics run faster than ARMv8.0 phones.
+
+### Battery?
+
+Not measured yet. iOS runs many background daemons; 4 GB phones get a saver mode with fewer of them.
+
+### Is it safe for my phone?
+
+Androi is a normal app. It does not flash, root or change the system. iOS processes run with the
+app's own permissions. To remove everything, uninstall Androi.
+
+### Is it free?
+
+Yes. Androi is free and open source under GPL-3.0.
+
+### Is it related to iDroid or Bergamota?
+
+No. Androi is its own project. It learns from both and reuses some of their code under their
+licenses; see [Licenses](../README.md#licenses). It does not use iDroid's name or picture.
+
+### Why the iPhone XR?
+
+Its A12 chip is arm64e like every newer iPhone, iOS 18 is lighter than newer versions, and Bergamota
+documented this firmware well. See [Firmware](firmware.md).

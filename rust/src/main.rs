@@ -10,6 +10,29 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 fn main() {
     androi::logs::init();
     let args: Vec<String> = std::env::args().collect();
+    // `--prep ipsw dir` runs the firmware preparation; `--apfs image dir` extracts one image.
+    if let Some(ipsw) = arg(&args, "--prep") {
+        let dir = args.last().unwrap();
+        let fetch = |url: &str| {
+            let o = std::process::Command::new("curl").args(["-fsSL", url]).output()?;
+            if !o.status.success() { return Err(std::io::Error::other(format!("curl failed for {url}"))); }
+            Ok(o.stdout)
+        };
+        let mut last = (androi::prep::Step::Done, 0u64);
+        let f = std::fs::File::open(&ipsw).expect("IPSW");
+        let r = androi::prep::prepare(&f, dir.as_ref(), &fetch, &mut |s, a, b| {
+            let pct = if b > 0 { a * 100 / b } else { 0 };
+            if (s, pct) != last { last = (s, pct); eprintln!("{s:?} {pct}%"); }
+        });
+        eprintln!("{r:?}");
+        std::process::exit(r.is_err() as i32);
+    }
+    if let Some(img) = arg(&args, "--apfs") {
+        let t = std::time::Instant::now();
+        let r = androi::prep::open_image(img.as_ref()).and_then(|mut r| r.extract(args.last().unwrap().as_ref(), &|_| false, &mut |n, b| eprint!("\r{n} files {} MB", b >> 20)));
+        eprintln!("\n{r:?} in {:?}", t.elapsed());
+        std::process::exit(r.is_err() as i32);
+    }
     if let Some(out) = arg(&args, "--shot") {
         shot(&args, &out);
         return;
@@ -36,12 +59,32 @@ fn shot(args: &[String], out: &str) {
     u.set_tab(arg(args, "--tab").and_then(|s| s.parse().ok()).unwrap_or(0));
     u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None => ui::Screen::Main };
     u.fw = match arg(args, "--fw").as_deref() {
-        Some("dl") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: false },
+        Some("dl") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: false, waiting: false },
+        Some("stopped") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: true, waiting: false },
         Some("done") => firmware::State::Downloaded,
         Some("import") => firmware::State::Imported { name: firmware::FILE_NAME.into(), size: firmware::SIZE, ok: true },
         Some("bad") => firmware::State::Imported { name: "iPhone11,8_18.7.8_22H352_Restore.ipsw".into(), size: 8_700_000_000, ok: false },
         _ => firmware::State::None,
     };
+    // --ios prepared | prep | boot, with --boot-t seconds into the boot screen.
+    let marker = androi::ios::dir().join("prepared");
+    let _ = std::fs::remove_file(&marker);
+    let ios = arg(args, "--ios");
+    if matches!(ios.as_deref(), Some("prepared" | "boot")) {
+        let _ = std::fs::create_dir_all(androi::ios::dir());
+        let _ = std::fs::write(&marker, "22H124\n");
+    }
+    match ios.as_deref() {
+        Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, done: 41, total: 100 }),
+        Some(m @ "boot") => {
+            u.screen = ui::Screen::Boot;
+            for l in ["$ androk --selftest", "androk 0.1.0: /bin/hello (LSE true, PAC true)"] { androi::ios::line(l); }
+            androi::ios::set(androi::ios::Phase::Booting);
+            let _ = m;
+        }
+        _ => {}
+    }
+    let boot_t: Option<f32> = arg(args, "--boot-t").and_then(|v| v.parse().ok());
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let frame = |u: &mut ui::Ui, atlas: &mut atlas::Atlas, r: &mut gfx::Renderer| {
         u.update(1.0 / 60.0);
@@ -70,6 +113,7 @@ fn shot(args: &[String], out: &str) {
         u.touch(1, 0, n[0], n[1]);
         for _ in 0..40 { frame(&mut u, &mut atlas, &mut r); }
     }
+    if let Some(t) = boot_t { u.boot_t = t; }
     frame(&mut u, &mut atlas, &mut r);
     let (w, h, px) = r.read_final();
     let file = std::fs::File::create(out).expect("create png");

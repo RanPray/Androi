@@ -1,0 +1,76 @@
+# Install Androi
+
+Androi runs iOS inside an Android app. This page takes you from the APK to the first start.
+
+> iOS does not boot to a screen yet. Today Androi gets the firmware, prepares it, and starts
+> androk, the kernel, on one iOS program. See the [roadmap](roadmap.md).
+
+## 1. Get the APK
+
+1. Open the [Actions tab](../../../actions) of the repository and pick the newest green run.
+2. Scroll to **Artifacts** and download `Androi-apk`. It is a ZIP with `Androi.apk` inside.
+3. Open `Androi.apk` on the phone. Allow installs from your browser or file manager when Android asks.
+
+Only arm64 phones are supported (`arm64-v8a`). There are no releases yet.
+
+## 2. Setup
+
+The setup has four pages.
+
+1. **Welcome.**
+2. **Check your phone.** CPU, LSE atomics, pointer authentication (PAC), RAM, free storage, kernel
+   and GPU. Green means it fits, yellow means it works with limits, red means it cannot run iOS.
+   Details in [Phones](phones.md).
+3. **Background processes.** iOS runs as many processes. Android may stop them.
+   - Android 14 and newer: *Developer options › Disable child process restrictions*. The button
+     opens Developer options.
+   - Android 12 and 13: run the ADB command that the page shows, once, from a computer.
+4. **Firmware.** Download it or import it (next section).
+
+**Settings › Run setup again** opens the setup later.
+
+## 3. Get the firmware
+
+Androi uses iOS 18.7.2 (`22H124`) for the iPhone XR, 8.68 GB. Androi contains no Apple software.
+
+### Download
+
+Tap **Download**. The file comes straight from Apple (`updates.cdn-apple.com`).
+
+- It keeps going in the background, with a notification.
+- **Stop** pauses it and keeps every byte. No question is asked.
+- **Resume** goes on from the same byte. It does not start again at 0%.
+- **Cancel** deletes the partial file, after a question.
+- A broken connection is retried every 15 seconds.
+
+Use Wi-Fi. Keep at least 50 GB free.
+
+### Import
+
+Tap **Import IPSW** and pick `iPhone11,8_18.7.2_22H124_Restore.ipsw`. Androi checks the name and
+the exact size, 8,683,872,901 bytes. If a firmware is already there, Androi asks before it replaces
+it, and only after you picked a file.
+
+## 4. Prepare iOS
+
+Tap **Prepare iOS** on the firmware card. Androi:
+
+1. unpacks the restore ramdisk (a small iOS system),
+2. decrypts the system image (AEA),
+3. unpacks the root filesystem (APFS, about 210,000 files),
+4. unpacks the SystemOS and AppOS cryptexes.
+
+It takes about 5 minutes on a recent phone and needs about 20 GB. It uses under 100 MB of RAM.
+Keep Androi open until it is done. The decryption key is fetched from Apple once.
+
+More in [Firmware](firmware.md).
+
+## 5. Start iOS
+
+Tap **Start iOS** on Home. The screen turns black and shows the Androi logo while androk starts.
+iOS's own Apple logo is never shown. Under the logo, a line shows the time and androk's last log
+line. When androk ends, Androi shows its last lines with **Back** and **Share logs**.
+
+## Something went wrong
+
+**Settings › Share logs** makes one ZIP with every log. See [Troubleshooting](troubleshooting.md).

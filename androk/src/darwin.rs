@@ -1,0 +1,81 @@
+//! What differs between XNU's and Linux's system call ABI: error numbers, open flags, struct stat.
+
+/// Linux errno to XNU errno (the same below 35, except EAGAIN).
+pub fn errno(e: i32) -> i32 {
+    match e {
+        11 => 35,  // EAGAIN
+        35 => 11,  // EDEADLK
+        36 => 63,  // ENAMETOOLONG
+        37 => 77,  // ENOLCK
+        38 => 78,  // ENOSYS
+        39 => 66,  // ENOTEMPTY
+        40 => 62,  // ELOOP
+        61 => 96,  // ENODATA -> ENODATA
+        62 => 60,  // ETIME -> ETIMEDOUT
+        75 => 84,  // EOVERFLOW
+        84 => 92,  // EILSEQ
+        88 => 38,  // ENOTSOCK
+        95 => 45,  // EOPNOTSUPP
+        97 => 47,  // EAFNOSUPPORT
+        98 => 48,  // EADDRINUSE
+        104 => 54, // ECONNRESET
+        110 => 60, // ETIMEDOUT
+        111 => 61, // ECONNREFUSED
+        e => e,
+    }
+}
+
+pub const ENOENT: i32 = 2;
+pub const EBADF: i32 = 9;
+pub const EFAULT: i32 = 14;
+pub const EINVAL: i32 = 22;
+pub const ENOTTY: i32 = 25;
+pub const ENOTSUP: i32 = 45;
+pub const ENOSYS: i32 = 78;
+
+/// XNU open(2) flags to Linux's.
+pub fn open_flags(f: u64) -> i32 {
+    let mut o = (f & 3) as i32;
+    for (x, l) in [(0x4, libc::O_NONBLOCK), (0x8, libc::O_APPEND), (0x200, libc::O_CREAT), (0x400, libc::O_TRUNC), (0x800, libc::O_EXCL),
+        (0x100, libc::O_NOFOLLOW), (0x2_0000, libc::O_NOCTTY), (0x10_0000, libc::O_DIRECTORY), (0x100_0000, libc::O_CLOEXEC)] {
+        if f & x != 0 { o |= l; }
+    }
+    o
+}
+
+/// struct stat64 of XNU (144 bytes) from Linux's.
+pub fn stat64(s: &libc::stat) -> [u8; 144] {
+    let mut b = [0u8; 144];
+    let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+    put(0, &(s.st_dev as i32).to_le_bytes());
+    put(4, &(s.st_mode as u16).to_le_bytes());
+    put(6, &(s.st_nlink as u16).to_le_bytes());
+    put(8, &(s.st_ino as u64).to_le_bytes());
+    put(16, &(s.st_uid as u32).to_le_bytes());
+    put(20, &(s.st_gid as u32).to_le_bytes());
+    put(24, &(s.st_rdev as i32).to_le_bytes());
+    for (o, sec, ns) in [(32, s.st_atime, s.st_atime_nsec), (48, s.st_mtime, s.st_mtime_nsec), (64, s.st_ctime, s.st_ctime_nsec), (80, s.st_mtime, s.st_mtime_nsec)] {
+        put(o, &(sec as i64).to_le_bytes());
+        put(o + 8, &(ns as i64).to_le_bytes());
+    }
+    put(96, &(s.st_size as i64).to_le_bytes());
+    put(104, &(s.st_blocks as i64).to_le_bytes());
+    put(112, &(s.st_blksize as i32).to_le_bytes());
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn conversions() {
+        assert_eq!(super::errno(11), 35);
+        assert_eq!(super::errno(2), 2);
+        assert_eq!(super::open_flags(0x601), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC);
+        let mut s: libc::stat = unsafe { std::mem::zeroed() };
+        s.st_mode = 0o100644;
+        s.st_size = 42;
+        let b = super::stat64(&s);
+        assert_eq!(u16::from_le_bytes([b[4], b[5]]), 0o100644);
+        assert_eq!(b[96], 42);
+    }
+}

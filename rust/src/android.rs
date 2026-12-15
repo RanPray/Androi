@@ -51,15 +51,28 @@ pub fn sdk() -> i32 {
     with_env(|env, _| env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()).unwrap_or(0)
 }
 
-/// Starts (or resumes) the firmware download with Android's DownloadManager.
+/// Starts the firmware download, or goes on from where Stop left it (DownloadService, HTTP ranges).
 pub fn start_download(url: &str) -> bool { call_s(jni_str!("startDownload"), url) }
-/// "status done total" (status: 1 pending, 2 running, 4 paused, 8 done, 16 failed), or None with no download.
+/// "status done total" (status: 1 waiting for the network, 2 running, 4 stopped, 8 done, 16 failed), or None with no download.
 pub fn download_state() -> Option<(i32, u64, u64)> {
     let s = get_s(jni_str!("downloadState"))?;
     let v: Vec<i64> = s.split_whitespace().filter_map(|p| p.parse().ok()).collect();
     (v.len() == 3).then(|| (v[0] as i32, v[1].max(0) as u64, v[2].max(0) as u64))
 }
 pub fn cancel_download() { call_s(jni_str!("cancelDownload"), ""); }
+/// Stop: keeps the downloaded part.
+pub fn pause_download() { call_s(jni_str!("pauseDownload"), ""); }
+/// Where the downloaded firmware is.
+pub fn firmware_path() -> Option<String> { get_s(jni_str!("firmwarePath")) }
+/// Opens a picked document (content URI) as a file; the caller owns the descriptor.
+pub fn open_uri(uri: &str) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let fd = with_env(|env, act| {
+        let a = jstr(env, uri)?;
+        env.call_method(act, jni_str!("openFd"), jni_sig!("(Ljava/lang/String;)I"), &[JValue::Object(&a)])?.i()
+    })?;
+    (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+}
 /// Opens the system file picker for an .ipsw; the answer arrives through `picked_ipsw`.
 pub fn pick_ipsw() { call_s(jni_str!("pickIpsw"), ""); }
 /// "name\tsize\turi" of the IPSW picked since the last call.
@@ -69,6 +82,19 @@ pub fn picked_ipsw() -> Option<(String, u64, String)> {
     Some((it.next()?.to_string(), it.next()?.parse::<i64>().ok()?.max(0) as u64, it.next()?.to_string()))
 }
 pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }
+/// A small HTTPS GET through Java (Rust has no HTTP client here): the firmware's key.
+pub fn fetch(url: &str) -> std::io::Result<Vec<u8>> {
+    with_env(|env, act| {
+        let a = jstr(env, url)?;
+        let s = env.call_method(act, jni_str!("fetchText"), jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"), &[JValue::Object(&a)])?.l()?;
+        if s.is_null() { return Ok(None); }
+        Ok(Some(env.cast_local::<jni::objects::JString>(s)?.to_string()))
+    }).flatten().map(String::into_bytes).ok_or_else(|| std::io::Error::other(format!("download failed: {url}")))
+}
+/// The folder of the app's native files (androk is `libandrok.so` there).
+pub fn native_dir() -> Option<String> { get_s(jni_str!("nativeDir")) }
+/// Share logs: Java zips the logs in `files/` with this device summary (LogShare).
+pub fn share_logs(device: &str) { call_s(jni_str!("shareLogs"), device); }
 pub fn open_url(u: &str) { call_s(jni_str!("openUrl"), u); }
 pub fn open_dev_options() { call_s(jni_str!("openDevOptions"), ""); }
 

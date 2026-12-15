@@ -1,0 +1,311 @@
+//! The guest's system calls: x16 holds the number (BSD above 0, Mach traps below, 0x80000000 the
+//! platform call), x0.. the arguments; the answer goes to x0/x1 with the carry flag set on error.
+//! Behaviour follows iDroid's ikernel (bsd.cpp, mach.cpp; GPL-3.0); what is missing is logged.
+
+use super::{commpage, host_err, log, vm, TRACE};
+use crate::darwin::{self, EBADF, EFAULT, EINVAL, ENOENT, ENOSYS, ENOTSUP, ENOTTY};
+use crate::path::Fs;
+use std::ffi::CStr;
+use std::os::unix::ffi::OsStrExt;
+
+const CARRY: u64 = 1 << 29;
+pub const TASK_PORT: u64 = 0x103;
+pub const THREAD_PORT: u64 = 0x203;
+const HOST_PORT: u64 = 0x303;
+static mut NEXT_PORT: u64 = 0x1003;
+static mut FS: Option<Fs> = None;
+
+pub fn init(fs: Fs) { unsafe { FS = Some(fs) }; }
+#[allow(static_mut_refs)]
+fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
+
+type R = Result<(u64, u64), i32>;
+fn ok(v: u64) -> R { Ok((v, 0)) }
+fn host(r: i64) -> R { if r < 0 { Err(host_err()) } else { ok(r as u64) } }
+
+fn cstr<'a>(a: u64) -> Result<&'a [u8], i32> {
+    if a == 0 { return Err(EFAULT); }
+    Ok(unsafe { CStr::from_ptr(a as *const libc::c_char) }.to_bytes())
+}
+fn bytes<'a>(a: u64, n: u64) -> &'a mut [u8] { unsafe { std::slice::from_raw_parts_mut(a as *mut u8, n as usize) } }
+fn put<T: Copy>(a: u64, v: T) -> Result<(), i32> {
+    if a == 0 { return Err(EFAULT); }
+    unsafe { (a as *mut T).write_unaligned(v) };
+    Ok(())
+}
+fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
+    let p = fs().host(cstr(a)?, follow)?;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
+}
+fn new_port() -> u64 { unsafe { NEXT_PORT += 0x100; NEXT_PORT } }
+
+pub fn call(m: &mut libc::mcontext_t) {
+    let x = &mut m.regs;
+    let num = x[16];
+    if num as u32 as i32 == -3 || num as u32 as i32 == -4 {
+        x[0] = commpage::absolute_time(); // mach_absolute_time, mach_continuous_time
+        return;
+    }
+    if num == 0x8000_0000 {
+        // Platform call: 2 sets the thread pointer (TPIDRRO_EL0, kept in x18 here), 3 reads it.
+        match x[3] { 2 => x[18] = x[0], 3 => x[0] = x[18], n => log(&format!("androk: platform call {n} missing")) }
+        return;
+    }
+    if (num as i64) < 0 {
+        let n = (num as i64).unsigned_abs();
+        let kr = mach(n, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
+        if unsafe { TRACE } { log(&format!("mach {}({:#x}, {:#x}, {:#x}) = {kr:#x}", crate::names::mach(n), x[0], x[1], x[2])); }
+        x[0] = kr;
+        return;
+    }
+    let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
+    let r = bsd(n, a);
+    if unsafe { TRACE } {
+        let res = match r { Ok((v, _)) => format!("{v:#x}"), Err(e) => format!("errno {e}") };
+        log(&format!("{}({:#x}, {:#x}, {:#x}, {:#x}) = {res}", crate::names::bsd(n), a[0], a[1], a[2], a[3]));
+    }
+    match r {
+        Ok((v0, v1)) => { x[0] = v0; x[1] = v1; m.pstate &= !CARRY; }
+        Err(e) => { x[0] = e as u64; m.pstate |= CARRY; }
+    }
+}
+
+fn mach(n: u64, a: [u64; 8]) -> u64 {
+    const OK: u64 = 0;
+    match n {
+        26 | 50 => new_port(), // mach_reply_port, thread_get_special_reply_port
+        27 => THREAD_PORT,
+        28 => TASK_PORT,
+        29 => HOST_PORT,
+        // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
+        10 | 15 => {
+            let size = vm::round(a[2]);
+            let anywhere = a[3] & 1 != 0 || n == 15;
+            let at = if anywhere { match vm::alloc(size, if n == 15 { a[3].wrapping_add(1).max(vm::PAGE) } else { vm::PAGE }) { Some(v) => v, None => return 3 } } else { unsafe { *(a[1] as *const u64) } };
+            let r = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+            if r == libc::MAP_FAILED { return 3; } // KERN_NO_SPACE
+            unsafe { *(a[1] as *mut u64) = at };
+            OK
+        }
+        12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
+        14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
+        16 | 24 => { let p = new_port(); unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct
+        18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
+        33..=39 => OK,                       // semaphores: one thread, nothing to wait for
+        89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
+        31 | 32 | 47 => {
+            // mach_msg: no Mach IPC yet; the message's id says what was asked.
+            let id = unsafe { *((a[0] + 20) as *const i32) };
+            log(&format!("androk: mach_msg id {id} to port {:#x}: no Mach IPC yet", unsafe { *((a[0] + 8) as *const u32) }));
+            0x1000_0003 // MACH_SEND_INVALID_DEST
+        }
+        _ => { log(&format!("androk: mach trap {} ({n}) missing", crate::names::mach(n))); 0x5 } // KERN_FAILURE
+    }
+}
+
+fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> {
+    let s = |v: &str| { let mut b = v.as_bytes().to_vec(); b.push(0); Some(b) };
+    let i = |v: i32| Some(v.to_le_bytes().to_vec());
+    let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) } as i32;
+    match name {
+        b"kern.osproductversion" => s("18.7.2"),
+        b"kern.osversion" => s("22H124"),
+        b"kern.osrelease" => s("24.6.0"),
+        b"kern.ostype" => s("Darwin"),
+        b"kern.hostname" => s("iPhone"),
+        b"hw.machine" => s("iPhone11,8"),
+        b"hw.model" => s("N841AP"),
+        b"hw.ncpu" | b"hw.activecpu" | b"hw.logicalcpu" | b"hw.physicalcpu" | b"hw.logicalcpu_max" | b"hw.physicalcpu_max" => i(ncpu),
+        b"hw.pagesize" | b"vm.pagesize" => i(16384),
+        b"hw.memsize" => Some((unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 }).to_le_bytes().to_vec()),
+        b"hw.cputype" => i(0x0100_000c),
+        b"hw.cpusubtype" => i(2),
+        b"hw.cpufamily" => i(0x07d34b9f),
+        b"kern.bootargs" => s(""),
+        _ => None,
+    }
+}
+
+fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
+    let name: &[u8] = match mib {
+        [1, 2] => b"kern.osrelease",
+        [1, 1] => b"kern.ostype",
+        [1, 10] => b"kern.hostname",
+        [1, 65] => b"kern.osversion",
+        [6, 1] => b"hw.machine",
+        [6, 2] => b"hw.model",
+        [6, 3] => b"hw.ncpu",
+        [6, 7] => b"hw.pagesize",
+        [6, 24] => b"hw.memsize",
+        [6, 25] => b"hw.activecpu",
+        _ => return None,
+    };
+    sysctl_name(name)
+}
+
+fn answer(v: Option<Vec<u8>>, old: u64, oldlen: u64) -> R {
+    let v = v.ok_or(ENOENT)?;
+    if oldlen != 0 {
+        let cap = unsafe { *(oldlen as *const u64) };
+        if old != 0 {
+            if cap < v.len() as u64 { return Err(12); } // ENOMEM
+            bytes(old, v.len() as u64).copy_from_slice(&v);
+        }
+        put(oldlen, v.len() as u64)?;
+    }
+    ok(0)
+}
+
+fn mmap(a: [u64; 8]) -> R {
+    let (addr, len, prot, flags, fd, off) = (a[0], a[1], a[2] as i32 & 7, a[3], a[4] as i32, a[5] as i64);
+    if len == 0 { return Err(EINVAL); }
+    let len = vm::round(len);
+    let fixed = flags & 0x10 != 0;
+    let at = if fixed { addr } else { vm::alloc(len, vm::PAGE).ok_or(12)? };
+    if !vm::inside(at, len) { return Err(EINVAL); }
+    let anon = flags & 0x1000 != 0;
+    let mut lf = libc::MAP_FIXED | if flags & 1 != 0 { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
+    if anon { lf |= libc::MAP_ANONYMOUS; }
+    let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
+    if r == libc::MAP_FAILED { return Err(host_err()); }
+    if !anon && prot & 4 != 0 {
+        // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
+        // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
+        unsafe { libc::mprotect(at as _, len as usize, prot | libc::PROT_WRITE) };
+        let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (len / 4) as usize) };
+        let pac = unsafe { libc::getauxval(libc::AT_HWCAP) } & (1 << 30) != 0;
+        let mut n = 0;
+        for w in words.iter_mut() {
+            if let Some(v) = crate::rewrite::tls_word(*w).or_else(|| if pac { None } else { crate::rewrite::pac_word(*w) }) { *w = v; n += 1; }
+        }
+        unsafe { libc::mprotect(at as _, len as usize, prot) };
+        extern "C" { fn __clear_cache(start: *mut libc::c_char, end: *mut libc::c_char); }
+        unsafe { __clear_cache(at as _, (at + len) as _) };
+        if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
+    }
+    ok(at)
+}
+
+fn stat_out(r: i32, st: &libc::stat, out: u64) -> R {
+    if r != 0 { return Err(host_err()); }
+    bytes(out, 144).copy_from_slice(&darwin::stat64(st));
+    ok(0)
+}
+
+fn bsd(n: u64, a: [u64; 8]) -> R {
+    let fd = a[0] as i32;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    match n {
+        1 => unsafe { libc::_exit(a[0] as i32) },
+        3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
+        4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
+        5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
+        463 | 464 => { // openat: relative paths go from the guest cwd (dirfd AT_FDCWD = -2 on XNU)
+            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
+            let p = path(a[1], a[2] & 0x100 == 0)?;
+            host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
+        }
+        6 | 399 => host(unsafe { libc::close(fd) } as i64),
+        20 => ok(std::process::id() as u64),
+        39 => ok(unsafe { libc::getppid() } as u64),
+        24 | 25 | 43 | 47 => ok(501), // mobile
+        33 => { let p = path(a[0], true)?; host(unsafe { libc::access(p.as_ptr(), a[1] as i32) } as i64) }
+        54 => Err(ENOTTY),
+        58 => {
+            let p = fs().host(cstr(a[0])?, false)?;
+            let t = std::fs::read_link(&p).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
+            let t = t.as_os_str().as_bytes();
+            let n = t.len().min(a[2] as usize);
+            bytes(a[1], n as u64).copy_from_slice(&t[..n]);
+            ok(n as u64)
+        }
+        73 => ok(vm::release(a[0], vm::round(a[1])) as u64),
+        74 => host(unsafe { libc::mprotect(a[0] as _, vm::round(a[1]) as usize, a[2] as i32 & 7) } as i64),
+        75 => ok(0), // madvise
+        46 | 48 | 329 | 331 => { if n == 48 || n == 329 { let _ = put(a[2], 0u32); } ok(0) } // signals: nothing is delivered yet
+        92 | 406 => fcntl(fd, a[1] as i32, a[2]),
+        153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
+        154 | 415 => host(unsafe { libc::pwrite(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
+        169 | 170 => {
+            // csops: a valid platform binary; anything else reads as zeros.
+            if a[1] == 0 { put(a[2], 0x0400_0001u32 | 0x2000_0000)?; } else if a[2] != 0 { bytes(a[2], a[3]).fill(0); }
+            ok(0)
+        }
+        194 => { put(a[1], [u64::MAX >> 1; 2])?; ok(0) } // getrlimit: unlimited
+        195 => ok(0),
+        197 => mmap(a),
+        199 => host(unsafe { libc::lseek(fd, a[1] as i64, a[2] as i32) }),
+        202 => {
+            let mib = unsafe { std::slice::from_raw_parts(a[0] as *const i32, (a[1] as usize).min(12)) };
+            answer(sysctl_mib(mib), a[2], a[3])
+        }
+        274 => answer(sysctl_name(&bytes(a[0], a[1])[..]).or_else(|| { log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(bytes(a[0], a[1])))); None }), a[2], a[3]),
+        294 => if a[0] == u64::MAX { ok(0) } else { Err(EINVAL) }, // shared_region_check_np: no shared cache
+        327 => ok(0), // issetugid
+        338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
+        339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }
+        470 => {
+            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
+            let p = path(a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
+            let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
+            stat_out(r, &st, a[2])
+        }
+        366 => ok(0x4000_00DF), // bsdthread_register: features as iDroid reports them
+        372 => ok(unsafe { libc::gettid() } as u64),
+        381 => {
+            // __mac_syscall("AMFI", 90): dyld's policy; allow everything, as iDroid does.
+            if cstr(a[0])? == b"AMFI" && a[1] == 90 && a[2] != 0 {
+                let out = unsafe { *((a[2] + 8) as *const u64) };
+                if out != 0 { put(out, 0x3FFu64)?; }
+                return ok(0);
+            }
+            Err(ENOSYS)
+        }
+        483 => Err(1), // csrctl: EPERM
+        500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
+        515 | 544 => ok(0), // ulock_wait: one thread, nothing can hold the lock
+        516 => Err(ENOENT), // ulock_wake: no waiters
+        520 | 521 => {
+            // terminate/abort_with_payload: the reason string says why.
+            let (msg, at) = if n == 521 { (a[4], 4) } else { (a[5], 5) };
+            let why = if msg != 0 { String::from_utf8_lossy(cstr(msg).unwrap_or(b"")).into_owned() } else { String::new() };
+            log(&format!("androk: guest aborted (namespace {}, code {:#x}): {why} [{at}]", a[if n == 521 { 0 } else { 2 }], a[if n == 521 { 1 } else { 3 }]));
+            unsafe { libc::_exit(134) }
+        }
+        427 => {
+            // fsgetpath(buf, size, fsid, objid): not by inode yet.
+            Err(ENOTSUP)
+        }
+        _ => {
+            log(&format!("androk: bsd {} ({n}) missing", crate::names::bsd(n)));
+            Err(ENOSYS)
+        }
+    }
+}
+
+fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
+    match cmd {
+        0 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD, arg as i32) } as i64),
+        67 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, arg as i32) } as i64),
+        1 => host(unsafe { libc::fcntl(fd, libc::F_GETFD) } as i64),
+        2 => host(unsafe { libc::fcntl(fd, libc::F_SETFD, arg as i32) } as i64),
+        3 => host(unsafe { libc::fcntl(fd, libc::F_GETFL) } as i64).map(|(v, _)| (v & 3, 0)),
+        4 => ok(0),
+        50 => {
+            // F_GETPATH: the guest path of the open file.
+            let host = std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?;
+            let mut g = fs().guest(&host);
+            g.push(0);
+            bytes(arg, g.len() as u64).copy_from_slice(&g);
+            ok(0)
+        }
+        97 => {
+            // F_ADDFILESIGS_RETURN: the signature covers the whole file (fs_file_start <- size).
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } == 0 && arg != 0 { put(arg, st.st_size as u64)?; }
+            ok(0)
+        }
+        48 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures, F_CHECK_LV
+        _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
+    }
+}

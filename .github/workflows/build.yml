@@ -27,7 +27,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
+          workspaces: |
+            rust
+            androk
 
       - name: Rust tests
         working-directory: rust
@@ -45,6 +47,10 @@ jobs:
           export ANDROID_NDK_HOME="${NDK%/}"
           echo "NDK: $ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a --platform 28 -o ../app/src/main/jniLibs build --release --lib
+          # androk is a program, not a library: Android only installs files named lib*.so from the
+          # APK, and runs them from the app's native folder.
+          (cd ../androk && cargo ndk -t arm64-v8a --platform 28 build --release)
+          cp ../androk/target/aarch64-linux-android/release/androk ../app/src/main/jniLibs/arm64-v8a/libandrok.so
 
       - name: Build debug and release APK
         run: |
@@ -62,3 +68,59 @@ jobs:
         with:
           name: Androi-apk
           path: out/*.apk
+
+  # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in
+  # self-test first, then a real iOS 18 program from the restore ramdisk (fetched from Apple,
+  # never stored or uploaded: only androk's log is kept).
+  androk:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            androk
+            rust
+
+      - name: androk tests and build
+        working-directory: androk
+        run: |
+          cargo test --release
+          cargo build --release
+
+      - name: Self-test (a built-in Mach-O prints through svc #0x80)
+        run: |
+          set +e
+          androk/target/release/androk --selftest 2>&1 | tee selftest.log
+          echo "exit code: ${PIPESTATUS[0]}" | tee -a selftest.log
+
+      - name: Restore ramdisk from Apple
+        run: |
+          python3 tools/fetch-member.py "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw" 043-81325-026.dmg ramdisk.dmg
+          sudo apt-get install -y --no-install-recommends libvulkan1 > /dev/null || true
+          (cd rust && cargo build --release --bin androi-desktop)
+          rust/target/release/androi-desktop --apfs ramdisk.dmg ramdisk
+          rm ramdisk.dmg
+
+      - name: Run /bin/expr 6 '*' 7 under androk
+        run: |
+          set +e
+          timeout 60 androk/target/release/androk --root ramdisk --trace --log androk.log /bin/expr 6 '*' 7 > expr.out 2>&1
+          echo "exit code: $?" >> expr.out
+          cat expr.out
+          tail -n 80 androk.log
+          rm -rf ramdisk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: androk-logs
+          path: |
+            selftest.log
+            expr.out
+            androk.log
+

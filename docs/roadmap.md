@@ -1,0 +1,37 @@
+# Roadmap
+
+| Stage | What | State |
+| --- | --- | --- |
+| 1 | The app: Liquid Glass UI, setup, device check, firmware download and import, settings | done |
+| 2 | Stop and Resume download; firmware preparation (AEA, APFS, cryptexes); androk loads iOS programs and answers first system calls; boot screen; Share logs ZIP | in progress |
+| 3 | dyld and launchd: Mach messages, threads, the first iOS processes and daemons | planned |
+| 4 | SpringBoard: the iOS Home Screen | planned |
+| 5 | Display, touch, sound, sensors; Metal through Vulkan | planned |
+| 6 | More firmware: other iOS versions, iPadOS | later |
+
+## Stage 2, in detail
+
+- [x] Download with Stop and Resume (HTTP ranges), Cancel with a question
+- [x] IPSW reader, CRC check
+- [x] AEA decryption, key from Apple
+- [x] APFS reader: sealed volumes, decmpfs (zlib, LZVN, LZFSE, LZBITMAP)
+- [x] Cryptex layout
+- [x] Boot screen with the Androi logo
+- [x] Share logs ZIP
+- [x] androk: Mach-O and dyld loading, seccomp traps, commpage, first BSD calls and Mach traps
+- [ ] androk tested on a phone
+- [ ] A ramdisk program runs to its end
+- [ ] Preparation as a background service
+
+## Stage 3 needs
+
+- Mach ports and `mach_msg`, the base of every iOS service.
+- Threads and `ulock`.
+- launchd, `bootstrap_look_up`, XPC.
+- Enough IOKit for the daemons to start.
+
+## Stage 5 needs
+
+- A surface for iOS to draw in, shown by the app.
+- Metal to Vulkan, with a CPU fallback.
+- Touch, keyboard, audio, sensors from Android.

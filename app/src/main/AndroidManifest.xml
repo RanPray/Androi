@@ -3,10 +3,13 @@
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
-    <!-- Firmware download from Apple's servers (DownloadManager) and the source code link. -->
+    <!-- Firmware download from Apple's servers (a foreground service, so it goes on with the app closed). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- The app is the native Rust library; MainActivity is a small NativeActivity subclass for picker, share and downloads. -->
+    <!-- The app is the native Rust library; MainActivity is a small NativeActivity subclass for picker and share; DownloadService fetches the firmware. -->
     <application
         android:allowBackup="false"
         android:hasCode="true"
@@ -28,5 +31,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Settings › Share logs hands the ZIP to the picked app through this (LogShare). -->
+        <provider
+            android:name=".LogProvider"
+            android:authorities="com.androi.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
