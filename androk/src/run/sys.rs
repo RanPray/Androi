@@ -308,6 +308,14 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         137 => { let p = path(a[0], false)?; host(unsafe { libc::rmdir(p.as_ptr()) } as i64) }
         // symlink(target, path): the target is kept as the guest wrote it (resolved under the root on use).
         57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        473 => {
+            let p = at(a[0], a[1], false)?;
+            let t = std::fs::read_link(std::ffi::OsStr::from_bytes(p.as_bytes())).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
+            let t = t.as_os_str().as_bytes();
+            let n = t.len().min(a[3] as usize);
+            bytes(a[2], n as u64).copy_from_slice(&t[..n]);
+            ok(n as u64)
+        }
         474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
         15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
@@ -339,9 +347,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
-        463 | 464 => { // openat: relative paths go from the guest cwd (dirfd AT_FDCWD = -2 on XNU)
-            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
-            let p = path(a[1], a[2] & 0x100 == 0)?;
+        463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
+            let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
         }
         6 | 399 => host(unsafe { libc::close(fd) } as i64),
@@ -384,8 +391,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
         339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }
         470 => {
-            if a[0] as i32 != -2 && cstr(a[1])?.first() != Some(&b'/') { return Err(ENOTSUP); }
-            let p = path(a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
+            let p = at(a[0], a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
             let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
             stat_out(r, &st, a[2])
         }
