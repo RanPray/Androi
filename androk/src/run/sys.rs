@@ -15,6 +15,11 @@ static mut EXE: String = String::new();
 pub fn init(fs: Fs, exe: String) { unsafe { FS = Some(fs); EXE = exe; } }
 #[allow(static_mut_refs)]
 fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
+/// launchd refuses to run unless it is pid 1 (with no parent), so androk gives it that pid.
+#[allow(static_mut_refs)]
+fn init_proc() -> bool { unsafe { EXE == "/sbin/launchd" } }
+fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
+fn ppid() -> u32 { if init_proc() { 0 } else { unsafe { libc::getppid() as u32 } } }
 
 type R = Result<(u64, u64), i32>;
 fn ok(v: u64) -> R { Ok((v, 0)) }
@@ -353,8 +358,21 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
         }
         6 | 399 => host(unsafe { libc::close(fd) } as i64),
-        20 => ok(std::process::id() as u64),
-        39 => ok(unsafe { libc::getppid() } as u64),
+        20 => ok(pid() as u64),
+        39 => ok(ppid() as u64),
+        322 => { // iopolicysys(cmd, {scope, type, policy}): GET answers the default policy 0
+            if a[1] == 0 { return Err(EFAULT); }
+            if a[0] == 1 { bytes(a[1] + 8, 4).copy_from_slice(&0u32.to_le_bytes()); }
+            ok(0)
+        }
+        266 | 267 => { // shm_open / shm_unlink: files in one shared directory (after iDroid)
+            let name: Vec<u8> = cstr(a[0])?.iter().map(|&c| if c == b'/' { b'_' } else { c }).collect();
+            let dir = fs().root.join("private/var/run/shm");
+            let _ = std::fs::create_dir_all(&dir);
+            let p = std::ffi::CString::new(dir.join(std::ffi::OsStr::from_bytes(&name)).as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+            if n == 267 { return host(unsafe { libc::unlink(p.as_ptr()) } as i64); }
+            host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[2] as u32) } as i64)
+        }
         24 | 25 | 43 | 47 => ok(501), // mobile
         33 => { let p = path(a[0], true)?; host(unsafe { libc::access(p.as_ptr(), a[1] as i32) } as i64) }
         54 => Err(ENOTTY),
@@ -442,8 +460,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
 /// sys/proc_info.h (after iDroid's bsd_proc.cpp).
 #[allow(static_mut_refs)]
 fn proc_info(a: [u64; 8]) -> R {
-    let me = unsafe { libc::getpid() } as u32;
-    let ppid = unsafe { libc::getppid() } as u32;
+    let (me, ppid) = (pid(), ppid());
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let (buf, cap) = (a[4], a[5] as usize);
     let out = |b: &[u8]| -> R {
