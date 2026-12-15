@@ -512,6 +512,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             // fsgetpath(buf, size, fsid, objid): not by inode yet.
             Err(ENOTSUP)
         }
+        // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
+        _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
+            "vfs_purge", "sfi_ctl", "sfi_pidctl", "system_override", "telemetry", "log_data", "debug_syscall_reject",
+            "debug_syscall_reject_config", "coalition_ledger", "objc_bp_assist_cfg_np", "pid_shutdown_sockets",
+            "memorystatus_get_level", "setpriority", "proc_trace_log", "persona", "work_interval_ctl"].contains(&crate::names::bsd(n)) => ok(0),
         _ => {
             log(&format!("androk: bsd {} ({n}) missing", crate::names::bsd(n)));
             Err(ENOSYS)
