@@ -1,0 +1,122 @@
+//! Kernel memory shared by every guest process (after iDroid's shm.cpp, GPL-3.0): one memfd mapped
+//! at a fixed address in each androk process, so pointers into it hold everywhere. Holds the Mach
+//! port tables and the queued messages. Its locks and waits are process-shared futexes.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+
+/// Above the guest range, below 512 GiB (phones with a 39-bit address space).
+pub const BASE: u64 = 0x40_0000_0000;
+pub const SIZE: u64 = 4 << 30;
+const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
+
+static FD: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The arena's descriptor (kept open across exec for the processes androk spawns).
+pub fn fd() -> i32 { FD.load(Relaxed) as i32 }
+
+/// Maps the arena: a new one, or the one inherited as `fd`. Idempotent.
+pub fn init(inherit: Option<i32>) -> Result<(), String> {
+    if FD.load(Relaxed) != u32::MAX { return Ok(()); }
+    let fd = match inherit {
+        Some(fd) => fd,
+        None => {
+            let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"androk-kernel".as_ptr(), 0) } as i32;
+            if fd < 0 || unsafe { libc::ftruncate(fd, SIZE as i64) } != 0 { return Err(format!("kernel memory: {}", std::io::Error::last_os_error())); }
+            fd
+        }
+    };
+    let p = unsafe { libc::mmap(BASE as _, SIZE as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | MAP_FIXED_NOREPLACE, fd, 0) };
+    if p as u64 != BASE { return Err(format!("kernel memory at {BASE:#x}: {}", std::io::Error::last_os_error())); }
+    FD.store(fd as u32, Relaxed);
+    Ok(())
+}
+
+/// A futex word shared between processes.
+fn futex(word: &AtomicU32, op: i32, val: u32, timeout: Option<std::time::Duration>) -> i64 {
+    let ts = timeout.map(|d| libc::timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ });
+    let tp = ts.as_ref().map_or(std::ptr::null(), |t| t as *const libc::timespec);
+    unsafe { libc::syscall(libc::SYS_futex, word as *const AtomicU32, op, val, tp) }
+}
+
+/// Waits while *word == expect, at most `timeout`. False when the time ran out.
+pub fn wait(word: &AtomicU32, expect: u32, timeout: Option<std::time::Duration>) -> bool {
+    futex(word, libc::FUTEX_WAIT, expect, timeout) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ETIMEDOUT)
+}
+pub fn wake_all(word: &AtomicU32) { futex(word, libc::FUTEX_WAKE, i32::MAX as u32, None); }
+
+/// A lock for every process: 0 free, 1 held, 2 held with waiters.
+/// shortcut: a process that dies holding it blocks the others; take it back from a dead owner (iDroid
+/// stores the owner's tid) when daemons start being killed.
+#[repr(C)]
+pub struct Lock(AtomicU32);
+impl Lock {
+    pub fn lock(&self) -> Guard<'_> {
+        if self.0.compare_exchange(0, 1, Acquire, Relaxed).is_err() {
+            while self.0.swap(2, Acquire) != 0 { futex(&self.0, libc::FUTEX_WAIT, 2, None); }
+        }
+        Guard(self)
+    }
+}
+pub struct Guard<'a>(&'a Lock);
+impl Drop for Guard<'_> {
+    fn drop(&mut self) { if self.0 .0.swap(0, Release) == 2 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); } }
+}
+
+/// The arena's first page: the allocator. Blocks are powers of two from 32 bytes, with a 16-byte
+/// head holding their size class.
+#[repr(C)]
+struct Head { lock: Lock, bump: AtomicU64, free: [AtomicU64; 40] }
+/// Below START: the fixed tables (ipc).
+const START: u64 = BASE + (64 << 20);
+
+fn head() -> &'static Head { unsafe { &*(BASE as *const Head) } }
+
+/// Zeroed memory of `size` bytes from the arena, or None when it is full.
+pub fn alloc(size: usize) -> Option<*mut u8> {
+    let class = (size + 16).next_power_of_two().max(32).trailing_zeros() as usize;
+    let h = head();
+    let _g = h.lock.lock();
+    let top = h.free[class].load(Relaxed);
+    let block = if top != 0 {
+        h.free[class].store(unsafe { *((top + 16) as *const u64) }, Relaxed);
+        top
+    } else {
+        let b = h.bump.load(Relaxed).max(START);
+        let end = b + (1u64 << class);
+        if end > BASE + SIZE { return None; }
+        h.bump.store(end, Relaxed);
+        b
+    };
+    unsafe {
+        std::ptr::write_bytes(block as *mut u8, 0, 1 << class);
+        *(block as *mut u64) = class as u64;
+    }
+    Some((block + 16) as *mut u8)
+}
+
+pub fn free(p: *mut u8) {
+    if p.is_null() { return; }
+    let block = p as u64 - 16;
+    let class = unsafe { *(block as *const u64) } as usize;
+    let h = head();
+    let _g = h.lock.lock();
+    unsafe { *((block + 16) as *mut u64) = h.free[class].load(Relaxed) };
+    h.free[class].store(block, Relaxed);
+}
+
+/// A structure that lives at a fixed place in the arena, made on first use.
+pub fn fixed<T>(offset: u64) -> &'static mut T { unsafe { &mut *((BASE + offset) as *mut T) } }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn alloc_free_reuse() {
+        super::init(None).unwrap();
+        let a = super::alloc(100).unwrap();
+        unsafe { *a = 7 };
+        super::free(a);
+        let b = super::alloc(90).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(unsafe { *b }, 0);
+    }
+}

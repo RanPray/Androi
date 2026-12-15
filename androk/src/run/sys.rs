@@ -19,7 +19,13 @@ fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
 #[allow(static_mut_refs)]
 fn init_proc() -> bool { unsafe { EXE == "/sbin/launchd" } }
 fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
-fn ppid() -> u32 { if init_proc() { 0 } else { unsafe { libc::getppid() as u32 } } }
+fn ppid() -> u32 {
+    if init_proc() { return 0; }
+    let p = unsafe { libc::getppid() };
+    if p == ipc::init_pid() { 1 } else { p as u32 }
+}
+/// A guest pid as the host knows it (1 is launchd).
+fn host_pid(p: i32) -> i32 { if p == 1 && ipc::init_pid() > 0 { ipc::init_pid() } else { p } }
 
 type R = Result<(u64, u64), i32>;
 fn ok(v: u64) -> R { Ok((v, 0)) }
@@ -526,8 +532,16 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         36 => ok(0),                              // sync
         60 => ok(unsafe { libc::umask(a[0] as u32) } as u64),
         364 => ok(0),                             // lchown: files belong to Android's app user
-        37 => { // kill(pid, sig): this process only (no others yet)
-            if a[0] as i32 == pid() as i32 || a[0] == 0 { host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64) } else { Err(3) } // ESRCH
+        37 => { // kill(pid, sig): guest processes are host processes
+            let p = a[0] as i32;
+            let target = if p == pid() as i32 || p == 0 { unsafe { libc::getpid() } } else { host_pid(p) };
+            host(unsafe { libc::kill(target, a[1] as i32) } as i64)
+        }
+        244 => ok(super::proc::posix_spawn(a, |p| fs().host(p, true))?),
+        7 | 400 => { // wait4(pid, status, options, rusage): the same status bits as Linux
+            let r = unsafe { libc::wait4(a[0] as i32, a[1] as *mut i32, a[2] as i32, std::ptr::null_mut()) };
+            if r > 0 && a[3] != 0 { bytes(a[3], 144).fill(0); }
+            host(r as i64)
         }
         117 => { if a[1] != 0 { bytes(a[1], 144).fill(0); } ok(0) } // getrusage: nothing counted
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
