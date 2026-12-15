@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | 1 | The app: Liquid Glass UI, setup, device check, firmware download and import, settings | done |
 | 2 | Stop and Resume download; firmware preparation (AEA, APFS, cryptexes); androk loads iOS programs and answers first system calls; boot screen; Share logs ZIP | in progress |
-| 3 | dyld and launchd: Mach messages, threads, the first iOS processes and daemons | started: Mach messages in one task |
+| 3 | dyld and launchd: Mach messages, threads, the first iOS processes and daemons | started: command-line programs run to their end |
 | 4 | SpringBoard: the iOS Home Screen | planned |
 | 5 | Display, touch, sound, sensors; Metal through Vulkan | planned |
 | 6 | More firmware: other iOS versions, iPadOS | later |
@@ -20,7 +20,7 @@
 - [x] Share logs ZIP
 - [x] androk: Mach-O and dyld loading, seccomp traps, commpage, first BSD calls and Mach traps
 - [ ] androk tested on a phone
-- [ ] A ramdisk program runs to its end
+- [x] A ramdisk program runs to its end (`expr 6 '*' 7` prints 42)
 - [ ] Preparation as a background service
 
 ## Stage 3 needs
