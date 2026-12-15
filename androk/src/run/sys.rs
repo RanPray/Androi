@@ -363,7 +363,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         1 => { log(&format!("exit({})", a[0] as i32)); unsafe { libc::_exit(a[0] as i32) } }
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
         // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
-        328 => host(unsafe { libc::kill(libc::getpid(), a[1] as i32) } as i64),
+        328 => host(unsafe { libc::kill(libc::getpid(), darwin::signal(a[1])) } as i64),
         // __semwait_signal(_nocancel): nothing else can signal, so wait out the timeout.
         334 | 423 => {
             let ns = a[4] as i64 * 1_000_000_000 + a[5] as i64;
@@ -581,7 +581,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         37 => { // kill(pid, sig): guest processes are host processes
             let p = a[0] as i32;
             let target = if p == pid() as i32 || p == 0 { unsafe { libc::getpid() } } else { host_pid(p) };
-            host(unsafe { libc::kill(target, a[1] as i32) } as i64)
+            host(unsafe { libc::kill(target, darwin::signal(a[1])) } as i64)
         }
         244 => ok(super::proc::posix_spawn(a, |p| fs().host(p, true))?),
         7 | 400 => { // wait4(pid, status, options, rusage): the same status bits as Linux
