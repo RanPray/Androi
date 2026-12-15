@@ -1,10 +1,12 @@
-//! Mach IPC for one task: port names, the message queues of receive rights, and the kernel's MIG
-//! answers for the task, host and thread ports. Follows iDroid's kernel (ipc.cpp, mig.cpp, mach.cpp;
-//! GPL-3.0): the reply to a kernel port is built at once and received like any other message.
-//! shortcut: one task; a receive waits on a condition variable. Upgrade
-//! with threads (stage 3) and with processes (launchd).
+//! Mach IPC shared by every guest process: the port table, each task's port names, the message
+//! queues and the kernel's MIG answers for the task, host and thread ports. Lives in the shared
+//! kernel memory (shm.rs). Follows iDroid's kernel (ipc.cpp, mig.cpp, mach.cpp; GPL-3.0): a message
+//! is kept with port ids in place of names, and the receiver gets names of its own for them.
+//! shortcut: rights are not counted and ports never die; no port sets. Add both when daemons need
+//! dead-name notifications.
 
-use std::collections::{HashMap, VecDeque};
+use crate::shm;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
 
 /// Where messages go (androk's log) and how out-of-line memory is mapped (androk's guest memory):
 /// set by `run`, so the IPC itself has no guest and is tested on any machine.
@@ -13,8 +15,11 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     let p = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
     (p != libc::MAP_FAILED).then_some(p as u64)
 };
+/// Called when a message is queued here, so kevent can deliver it.
+pub static mut ON_QUEUE: fn() = || {};
 fn log(s: &str) { unsafe { LOG(s) } }
 
+/// Fixed names in every task.
 pub const TASK: u32 = 0x103;
 pub const HOST: u32 = 0x203;
 pub const HOST_PRIV: u32 = 0x303;
@@ -33,61 +38,120 @@ const PORT_SEND: u32 = 17;
 const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kobj { Task, Host, HostPriv, Thread, Clock, Semaphore }
+#[repr(u8)]
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore }
 
-enum Port { Kernel(Kobj), Recv(VecDeque<Vec<u8>>) }
+const MAXP: usize = 1 << 16;
+const MAXT: usize = 256;
+const MAXN: usize = 8192;
 
-struct Table { ports: HashMap<u32, Port>, next: u32, special: HashMap<i32, u32>, host_special: HashMap<i32, u32> }
+#[repr(C)]
+struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32 }
+#[repr(C)]
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
+#[repr(C)]
+struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], ports: [PortS; MAXP], tasks: [TaskS; MAXT] }
+#[repr(C)]
+struct MsgS { next: u64, len: u32 }
 
-static mut T: Option<Table> = None;
+fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
+fn lock() -> shm::Guard<'static> { k().lock.lock() }
 
-#[allow(static_mut_refs)]
-fn t() -> &'static mut Table {
-    unsafe {
-        T.get_or_insert_with(|| {
-            let mut ports = HashMap::new();
-            for (n, k) in [(TASK, Kobj::Task), (HOST, Kobj::Host), (HOST_PRIV, Kobj::HostPriv), (THREAD, Kobj::Thread), (CLOCK, Kobj::Clock)] {
-                ports.insert(n, Port::Kernel(k));
-            }
-            Table { ports, next: 0x1003, special: HashMap::new(), host_special: HashMap::new() }
-        })
+/// This process's task (an index into the shared table).
+static ME: AtomicI32 = AtomicI32::new(-1);
+fn me() -> usize { ME.load(Relaxed) as usize }
+pub fn task() -> i32 { ME.load(Relaxed) }
+
+fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
+    let k = k();
+    for _ in 1..MAXP {
+        k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
+        let p = &mut k.ports[k.next_port as usize];
+        if p.used == 0 {
+            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0;
+            return k.next_port;
+        }
+    }
+    log("androk: Mach port table full");
+    0
+}
+
+/// The port id a name stands for in task t.
+fn id_of(t: usize, name: u32) -> u32 {
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i == 0 || i >= MAXN { return 0; }
+    k().tasks[t].names[i]
+}
+
+/// Task t's name for port id: the one it has, or a new one.
+fn name_in(t: usize, id: u32) -> u32 {
+    if id == 0 { return 0; }
+    let names = &mut k().tasks[t].names;
+    if let Some(i) = names.iter().skip(1).position(|&v| v == id) { return ((i as u32 + 1) << 8) | 3; }
+    match names.iter().skip(6).position(|&v| v == 0) {
+        Some(i) => { names[i + 6] = id; ((i as u32 + 6) << 8) | 3 }
+        None => { log("androk: port name space full"); 0 }
     }
 }
 
-/// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
-/// A new kernel-object port (a semaphore), with a send right in the task's space.
-fn kernel_port(k: Kobj) -> u32 {
-    let t = t();
-    t.next += 0x100;
-    t.ports.insert(t.next, Port::Kernel(k));
-    t.next
+/// Sets up the shared table (once) and a task for this process: `task` made by the parent, or new.
+pub fn init(task: Option<i32>) {
+    if shm::init(None).is_err() { return; } // tests: the arena exists after the first call
+    let _g = lock();
+    let k = k();
+    if k.ready == 0 {
+        k.ready = 1;
+        for (n, kind) in [(2usize, Kobj::Host), (3, Kobj::HostPriv), (5, Kobj::Clock)] { let _ = n; let _ = new_id(kind, 0, -1); }
+    }
+    let t = match task { Some(t) => t as usize, None => match new_task_locked() { Some(t) => t, None => return } };
+    k.tasks[t].pid = unsafe { libc::getpid() };
+    ME.store(t as i32, Relaxed);
 }
 
-/// Guest threads share the table: every entry point takes this lock first.
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-type Guard = std::sync::MutexGuard<'static, ()>;
-fn lock() -> Guard { LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
-/// Woken whenever a message is queued: receivers waiting on the table.
-static QUEUED: std::sync::Condvar = std::sync::Condvar::new();
-/// Called (outside the lock) when a message is queued, so kevent can deliver it.
-pub static mut ON_QUEUE: fn() = || {};
+fn new_task_locked() -> Option<usize> {
+    let k = k();
+    let t = (0..MAXT).find(|&t| k.tasks[t].used == 0)?;
+    let task = &mut k.tasks[t];
+    task.used = 1;
+    task.names = [0; MAXN];
+    task.special = [0; 16];
+    task.registered = [0; 3];
+    let ids = [new_id(Kobj::Task, t as u64, -1), 1, 2, new_id(Kobj::Thread, t as u64, -1), 3];
+    for (i, id) in ids.into_iter().enumerate() { k.tasks[t].names[i + 1] = id; }
+    Some(t)
+}
+
+/// A task for a process about to be spawned: it inherits this task's special ports (bootstrap among
+/// them). Port actions then set its special ports from names of this task.
+pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
+    let _g = lock();
+    let t = new_task_locked()?;
+    let k = k();
+    k.tasks[t].special = k.tasks[me()].special;
+    for &(which, name) in ports { if (0..16).contains(&which) { k.tasks[t].special[which as usize] = id_of(me(), name); } }
+    Some(t as i32)
+}
+
+/// launchd's host pid (guest pid 1): set by launchd, read by the others for getppid and kill.
+pub fn set_init_pid(pid: i32) { k().init_pid = pid; }
+pub fn init_pid() -> i32 { k().init_pid }
 
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 
-/// _kernelrpc_mach_port_type: receive and send rights for a port of ours, send for a kernel one.
+fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name_in(me(), id) }
+
+/// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
+pub fn new_port() -> u32 { let _g = lock(); recv_port() }
+fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
+
+/// _kernelrpc_mach_port_type: receive and send rights for a port this task receives on, send otherwise.
 pub fn port_type(name: u32) -> Option<u32> {
     let _g = lock();
-    t().ports.get(&name).map(|p| if matches!(p, Port::Recv(_)) { 0x3_0000 } else { 0x1_0000 })
-}
-
-pub fn new_port() -> u32 { let _g = lock(); recv_port() }
-
-fn recv_port() -> u32 {
-    let t = t();
-    t.next += 0x100;
-    t.ports.insert(t.next, Port::Recv(VecDeque::new()));
-    t.next
+    let id = id_of(me(), name);
+    if id == 0 { return None; }
+    let p = &k().ports[id as usize];
+    Some(if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 } else { 0x1_0000 })
 }
 
 /// mach_msg_trap / mach_msg_overwrite_trap: (msg, option, send_size, rcv_size, rcv_name, timeout).
@@ -124,86 +188,161 @@ pub fn mach_msg2(a: [u64; 8]) -> u64 {
 struct Msg { options: u64, buf: u64, send_size: u32, rcv_size: u32, rcv_name: u32, header: [u32; 6], timeout_ms: u64 }
 
 fn run(m: &Msg) -> u64 {
-    let mut g = lock();
     if m.options & 1 != 0 {
-        let r = send(m);
+        let r = { let _g = lock(); send(m) };
         if r != 0 { return r; }
     }
     if m.options & 2 == 0 { return 0; }
-    // A receive waits until a message comes, or for the timeout with MACH_RCV_TIMEOUT.
+    // A receive waits until a message comes (on a shared futex), or for MACH_RCV_TIMEOUT's time.
     let end = (m.options & 0x100 != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
     loop {
-        if !matches!(t().ports.get(&m.rcv_name), Some(Port::Recv(q)) if q.is_empty()) { return receive(m); }
-        match end {
-            Some(e) => {
-                let now = std::time::Instant::now();
-                if now >= e { return RCV_TIMED_OUT; }
-                g = QUEUED.wait_timeout(g, e - now).unwrap_or_else(|e| e.into_inner()).0;
-            }
-            None => g = QUEUED.wait(g).unwrap_or_else(|e| e.into_inner()),
-        }
+        let seq = {
+            let _g = lock();
+            let id = id_of(me(), m.rcv_name);
+            if id == 0 || k().ports[id as usize].kobj != Kobj::None { return RCV_INVALID_NAME; }
+            let p = &k().ports[id as usize];
+            if p.head != 0 { return receive(m, id); }
+            p.seq.load(Acquire)
+        };
+        let left = match end {
+            Some(e) => { let now = std::time::Instant::now(); if now >= e { return RCV_TIMED_OUT; } Some(e - now) }
+            None => None,
+        };
+        let p = &k().ports[id_of(me(), m.rcv_name) as usize];
+        shm::wait(&p.seq, seq, left);
     }
 }
 
-/// The message as it is received: header, then the body from the buffer (descriptors and data).
+fn u32_at(b: &[u8], at: usize) -> u32 { b.get(at..at + 4).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap())) }
+fn put32(b: &mut [u8], at: usize, v: u32) { b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+
+/// Sends with the lock held. A message to a kernel port is answered at once, into the reply port.
 fn send(m: &Msg) -> u64 {
     let [bits, _, remote, local, _, id] = m.header;
     let size = m.send_size.max(24);
     if size % 4 != 0 { return SEND_INVALID_HEADER; }
     let mut msg = unsafe { std::slice::from_raw_parts(m.buf as *const u8, size as usize) }.to_vec();
-    match t().ports.get(&remote) {
-        Some(Port::Kernel(k)) => {
-            let k = *k;
-            let reply = serve(k, bits, local, id, &msg);
-            queue(local, reply);
-            0
+    msg[..24].copy_from_slice(bytemuck(&m.header));
+    let dest = id_of(me(), remote);
+    if dest == 0 {
+        log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
+        return SEND_INVALID_DEST;
+    }
+    let p = &k().ports[dest as usize];
+    if p.kobj != Kobj::None {
+        let (kind, kdata) = (p.kobj, p.kdata as usize);
+        let reply = serve(kind, kdata, bits, local, id, &msg);
+        enqueue(id_of(me(), local), globalize(reply));
+        return 0;
+    }
+    // Received header: remote = the sender's reply port, local = this port.
+    let (rd, ld) = (bits & 0x1f, (bits >> 8) & 0x1f);
+    let as_rcv = |d: u32| match d { 18 | 21 => PORT_SEND_ONCE, 0 => 0, _ => PORT_SEND };
+    let h = [(bits & !0x1f1f) | as_rcv(rd) | (as_rcv(ld) << 8), size, local, remote, 0, id];
+    msg[..24].copy_from_slice(bytemuck(&h));
+    enqueue(dest, globalize(msg));
+    0
+}
+
+/// The message with this task's names turned into port ids, and out-of-line memory into the arena.
+fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
+    let t = me();
+    let v = id_of(t, u32_at(&msg, 8));
+    put32(&mut msg, 8, v);
+    let v = id_of(t, u32_at(&msg, 12));
+    put32(&mut msg, 12, v);
+    if u32_at(&msg, 0) & COMPLEX == 0 { return msg; }
+    descriptors(&mut msg, |kind, d| match kind {
+        0 => { let n = u32_at(d, 0); put32(d, 0, id_of(t, n)); }
+        1 | 3 => {
+            let (addr, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as usize);
+            let at = if size > 0 && addr != 0 { shm::alloc(size).map_or(0, |b| { unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, b, size) }; b as u64 }) } else { 0 };
+            d[0..8].copy_from_slice(&at.to_le_bytes());
         }
-        Some(Port::Recv(_)) => {
-            // Received header: remote = the sender's reply port, local = this port.
-            let (rd, ld) = (bits & 0x1f, (bits >> 8) & 0x1f);
-            let as_rcv = |d: u32| match d { 18 | 21 => PORT_SEND_ONCE, 0 => 0, _ => PORT_SEND };
-            let h = [(bits & !0x1f1f) | as_rcv(rd) | (as_rcv(ld) << 8), size, local, remote, 0, id];
-            msg[..24].copy_from_slice(bytemuck(&h));
-            if bits & COMPLEX != 0 { copy_ool(&mut msg); }
-            queue(remote, msg);
-            0
+        2 => {
+            let (addr, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as usize);
+            let at = if n > 0 && addr != 0 { shm::alloc(n * 4).map_or(0, |b| { for i in 0..n { unsafe { *(b as *mut u32).add(i) = id_of(t, *(addr as *const u32).add(i)) } }; b as u64 }) } else { 0 };
+            d[0..8].copy_from_slice(&at.to_le_bytes());
         }
-        None => {
-            log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
-            SEND_INVALID_DEST
+        _ => {}
+    });
+    msg
+}
+
+/// The message as task t receives it: names of its own, out-of-line memory in its address space.
+fn localize(msg: &mut [u8], t: usize) {
+    let v = name_in(t, u32_at(msg, 8));
+    put32(msg, 8, v);
+    let v = name_in(t, u32_at(msg, 12));
+    put32(msg, 12, v);
+    if u32_at(msg, 0) & COMPLEX == 0 { return; }
+    descriptors(msg, |kind, d| match kind {
+        0 => { let id = u32_at(d, 0); put32(d, 0, name_in(t, id)); }
+        1 | 3 => {
+            let (b, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
+            let at = if b != 0 { unsafe { MAP(size) }.inspect(|&at| unsafe { std::ptr::copy_nonoverlapping(b as *const u8, at as *mut u8, size as usize) }).unwrap_or(0) } else { 0 };
+            shm::free(b as *mut u8);
+            d[0..8].copy_from_slice(&at.to_le_bytes());
         }
+        2 => {
+            let (b, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
+            let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { unsafe { *(at as *mut u32).add(i) = name_in(t, *(b as *const u32).add(i)) } }).unwrap_or(0) } else { 0 };
+            shm::free(b as *mut u8);
+            d[0..8].copy_from_slice(&at.to_le_bytes());
+        }
+        _ => {}
+    });
+}
+
+/// Calls f(type, descriptor) for each descriptor of a complex message.
+fn descriptors(msg: &mut [u8], mut f: impl FnMut(u8, &mut [u8])) {
+    let n = u32_at(msg, 24);
+    let mut p = 28usize;
+    for _ in 0..n.min(1024) {
+        if p + 12 > msg.len() { return; }
+        let kind = msg[p + 11];
+        let len = if kind == 0 { 12 } else { 16 };
+        if p + len > msg.len() { return; }
+        f(kind, &mut msg[p..p + len]);
+        p += len;
     }
 }
 
-fn queue(name: u32, msg: Vec<u8>) {
-    match t().ports.get_mut(&name) {
-        Some(Port::Recv(q)) => {
-            q.push_back(msg);
-            QUEUED.notify_all();
-            // Under the table lock: kevent only notes that something came.
-            unsafe { ON_QUEUE() };
-        }
-        _ => log(&format!("androk: reply to {name:#x} dropped (not a receive right)")),
+/// Queues a message (global form) on port id, with the lock held.
+fn enqueue(id: u32, msg: Vec<u8>) {
+    let p = &mut k().ports[id as usize];
+    if id == 0 || p.kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
+    let Some(b) = shm::alloc(16 + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
+    unsafe {
+        let m = &mut *(b as *mut MsgS);
+        m.next = 0;
+        m.len = msg.len() as u32;
+        std::ptr::copy_nonoverlapping(msg.as_ptr(), b.add(16), msg.len());
     }
+    if p.tail != 0 { unsafe { (*(p.tail as *mut MsgS)).next = b as u64 } } else { p.head = b as u64; }
+    p.tail = b as u64;
+    p.count += 1;
+    p.seq.fetch_add(1, Release);
+    shm::wake_all(&p.seq);
+    unsafe { ON_QUEUE() };
 }
 
-fn receive(m: &Msg) -> u64 {
-    let name = m.rcv_name;
-    let Some(Port::Recv(q)) = t().ports.get_mut(&name) else {
-        log(&format!("androk: receive on {name:#x}: not a receive right"));
-        return RCV_INVALID_NAME;
-    };
-    let Some(msg) = q.front() else {
-        log(&format!("androk: receive on {name:#x}: nothing queued (would block)"));
-        return RCV_TIMED_OUT;
-    };
+/// Takes the first message of port id into m's buffer, with the lock held.
+fn receive(m: &Msg, id: u32) -> u64 {
+    let p = &mut k().ports[id as usize];
+    let first = p.head as *mut MsgS;
+    let len = unsafe { (*first).len };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((m.options >> 24) & 7) as usize];
-    if msg.len() as u32 + tsize > m.rcv_size {
-        if m.options & 4 != 0 { q.pop_front(); } // without MACH_RCV_LARGE the message is lost
+    let unlink = |p: &mut PortS| { p.head = unsafe { (*first).next }; if p.head == 0 { p.tail = 0; } p.count -= 1; };
+    if len + tsize > m.rcv_size {
+        if m.options & 4 != 0 { unlink(p); shm::free(first as *mut u8); } // without MACH_RCV_LARGE the message is lost
         return RCV_TOO_LARGE;
     }
-    let msg = q.pop_front().unwrap();
-    let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (msg.len() as u32 + tsize) as usize) };
+    unlink(p);
+    let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(16), len as usize) }.to_vec();
+    shm::free(first as *mut u8);
+    localize(&mut msg, me());
+    let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (len + tsize) as usize) };
     out[..msg.len()].copy_from_slice(&msg);
     // Trailer: type 0, size, seqno, sender token, audit token (pid 1, uid 0), context.
     let mut tr = [0u32; 17];
@@ -217,38 +356,19 @@ fn receive(m: &Msg) -> u64 {
 /// Whether a message waits on this receive right (for kevent).
 pub fn pending(name: u32) -> bool {
     let _g = lock();
-    matches!(t().ports.get(&name), Some(Port::Recv(q)) if !q.is_empty())
+    let id = id_of(me(), name);
+    id != 0 && k().ports[id as usize].head != 0
 }
 
 /// Receives the first message into buf (kevent's MACH_RCV_MSG): the result code and the size used.
 pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32) {
     let _g = lock();
+    let id = id_of(me(), name);
+    if id == 0 || k().ports[id as usize].head == 0 { return (RCV_TIMED_OUT, 0); }
     let m = Msg { options, buf, send_size: 0, rcv_size: size, rcv_name: name, header: [0; 6], timeout_ms: 0 };
-    let r = receive(&m);
+    let r = receive(&m, id);
     let used = if r == 0 { (unsafe { *((buf + 4) as *const u32) }) + [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize] } else { 0 };
     (r, used)
-}
-
-/// Out-of-line memory in a message: the receiver gets a copy at a new address.
-fn copy_ool(msg: &mut [u8]) {
-    let n = u32::from_le_bytes(msg[24..28].try_into().unwrap());
-    let mut p = 28usize;
-    for _ in 0..n {
-        if p + 12 > msg.len() { return; }
-        let kind = msg[p + 11];
-        if kind == 0 { p += 12; continue; }
-        if kind == 1 || kind == 3 {
-            let addr = u64::from_le_bytes(msg[p..p + 8].try_into().unwrap());
-            let size = u32::from_le_bytes(msg[p + 12..p + 16].try_into().unwrap()) as u64;
-            if size > 0 {
-                if let Some(at) = unsafe { MAP(size) } {
-                    unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, at as *mut u8, size as usize) };
-                    msg[p..p + 8].copy_from_slice(&at.to_le_bytes());
-                }
-            }
-        }
-        p += 16;
-    }
 }
 
 fn bytemuck<T>(v: &[T]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) } }
@@ -278,11 +398,12 @@ fn arg(msg: &[u8], i: usize) -> u32 {
 }
 
 /// The kernel's answer to a request on one of its ports. Received with the reply port as local.
-fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
+fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
+    let kt = &mut k().tasks[kdata.min(MAXT - 1)];
     let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) } as u32;
     let mem = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 };
     let counted = |words: Vec<u32>, cap: u32| { let n = (words.len() as u32).min(cap); let mut v = vec![n]; v.extend_from_slice(&words[..n as usize]); u32s(&v) };
-    let r = match (k, id) {
+    let r = match (kind, id) {
         // host_info(flavor, count): HOST_BASIC_INFO, SCHED, PRIORITY, CAN_HAS_DEBUGGER, PREFERRED_USER_ARCH.
         (Kobj::Host | Kobj::HostPriv, 200) => {
             let (flavor, cap) = (arg(msg, 0), arg(msg, 1));
@@ -303,7 +424,7 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
         (Kobj::Host | Kobj::HostPriv, 412) => {
             // host_get_special_port(node, which): 1 host, 2 host_priv, others as set (launchd sets them).
             let which = arg(msg, 1) as i32;
-            let name = match which { 1 => HOST, 2 => HOST_PRIV, w => *t().host_special.get(&w).unwrap_or(&0) };
+            let name = match which { 1 => HOST, 2 => HOST_PRIV, w => name_in(me(), k().host_special.get(w as usize).copied().unwrap_or(0)) };
             Reply::port(name, PORT_SEND)
         }
         // task_info(flavor, count): zeroes of the asked size, with what dyld and libc read.
@@ -322,19 +443,19 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
         }
         (Kobj::Host | Kobj::HostPriv, 414) | (Kobj::Task, 3413) | (Kobj::Thread, 3613) => Reply::simple(0, &[]), // set_exception_ports: kept nowhere
         (Kobj::Task, 3404) => Reply::ports(&[0, 0, 0], PORT_SEND), // mach_ports_lookup3: none registered
-        (Kobj::Task, 3409) => Reply::port(*t().special.get(&(arg(msg, 0) as i32)).unwrap_or(&0), PORT_SEND), // task_get_special_port
+        (Kobj::Task, 3409) => Reply::port(name_in(me(), kt.special.get(arg(msg, 0) as usize).copied().unwrap_or(0)), PORT_SEND), // task_get_special_port
         (Kobj::Task, 3410) => {
             // task_set_special_port(which, port): the port arrives as a descriptor.
             let name = u32::from_le_bytes(msg.get(28..32).unwrap_or(&[0; 4]).try_into().unwrap());
             let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
-            t().special.insert(which, name);
+            if let Some(v) = kt.special.get_mut(which as usize) { *v = id_of(me(), name); }
             Reply::simple(0, &[])
         }
         (Kobj::Host | Kobj::HostPriv, 413) => {
             // host_set_special_port(which, port): kept for host_get_special_port.
             let name = u32::from_le_bytes(msg.get(28..32).unwrap_or(&[0; 4]).try_into().unwrap());
             let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
-            t().host_special.insert(which, name);
+            if let Some(v) = k().host_special.get_mut(which as usize) { *v = id_of(me(), name); }
             Reply::simple(0, &[])
         }
         (Kobj::Clock, 1000) => { // clock_get_time: {sec, nsec} of the realtime clock
@@ -351,7 +472,7 @@ fn serve(k: Kobj, _bits: u32, reply_port: u32, id: u32, msg: &[u8]) -> Vec<u8> {
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
         _ => {
-            log(&format!("androk: MIG {id} ({}) on {k:?} port missing", crate::names::mig(id)));
+            log(&format!("androk: MIG {id} ({}) on {kind:?} port missing", crate::names::mig(id)));
             Reply::simple(if id < 100 { KERN_INVALID_ARGUMENT } else { MIG_BAD_ID }, &[])
         }
     };
@@ -369,6 +490,7 @@ mod tests {
 
     #[test]
     fn host_info_round_trip() {
+        init(None);
         let reply = recv_port();
         // host_info(HOST_BASIC_INFO, 12) as libc sends it: header, NDR, flavor, count.
         let mut msg = [0u32; 10];

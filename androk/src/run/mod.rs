@@ -6,6 +6,7 @@ mod commpage;
 mod sys;
 mod thread;
 mod kevent;
+mod proc;
 mod vm;
 
 use crate::macho;
@@ -26,7 +27,7 @@ pub fn log(s: &str) {
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }
 
-pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String> }
+pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32> }
 
 struct Loaded { mh: u64, entry: u64, end: u64 }
 
@@ -288,6 +289,11 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     let _ = exe.end;
     sys::init(fs, o.argv[0].clone());
+    crate::shm::init(o.shm)?;
+    crate::ipc::init(o.task);
+    if crate::ipc::task() < 0 { return Err("no Mach task".into()); }
+    if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
+    unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
         crate::ipc::LOG = log;
         crate::ipc::ON_QUEUE = kevent::wake;
