@@ -29,14 +29,18 @@ pub struct Draw<'a> {
     /// Page transition: horizontal offset (dp) and opacity of everything below the top layer.
     pub ox: f32,
     pub alpha: f32,
+    /// Opacity of the top layer (the tab bar fades behind a dialog).
+    pub top_alpha: f32,
 }
 
 impl<'a> Draw<'a> {
     pub fn new(atlas: &'a mut Atlas, s: f32) -> Self {
-        Draw { f: Frame { clear: rgba(BG, 1.0), ..Default::default() }, atlas, s, glyphs: Vec::new(), ox: 0.0, alpha: 1.0 }
+        Draw { f: Frame { clear: rgba(BG, 1.0), ..Default::default() }, atlas, s, glyphs: Vec::new(), ox: 0.0, alpha: 1.0, top_alpha: 1.0 }
     }
     fn push(&mut self, l: Layer, mut q: Quad) {
-        if !matches!(l, Layer::Top | Layer::TopUnder) { q.color[3] *= self.alpha; q.color2[3] *= self.alpha; }
+        let a = if matches!(l, Layer::Top | Layer::TopUnder) { self.top_alpha } else { self.alpha };
+        q.color[3] *= a;
+        q.color2[3] *= a;
         self.list(l).push(q);
     }
     fn list(&mut self, l: Layer) -> &mut Vec<Quad> {
@@ -70,7 +74,7 @@ impl<'a> Draw<'a> {
         list.push(Glass {
             rect,
             tint: g.tint,
-            params: [r * s, g.refract * s, g.frost, if top { 1.0 } else { self.alpha }],
+            params: [r * s, g.refract * s, g.frost, if top { self.top_alpha } else { self.alpha }],
             extra: [g.bevel * s, g.dispersion, g.spec, g.press],
         });
     }
@@ -150,6 +154,12 @@ pub struct Spring { pub x: f32, pub v: f32, pub target: f32, k: f32, c: f32 }
 
 impl Spring {
     pub fn new(x: f32, k: f32, c: f32) -> Self { Spring { x, v: 0.0, target: x, k, c } }
+    /// UIKit spring from damping ratio and response (s): omega = 2*pi/response, unit mass.
+    pub fn ios(x: f32, ratio: f32, response: f32) -> Self { let mut s = Self::new(x, 0.0, 0.0); s.spec(ratio, response); s }
+    /// Compose-style spring from damping ratio and stiffness.
+    pub fn stiff(x: f32, ratio: f32, k: f32) -> Self { let mut s = Self::new(x, 0.0, 0.0); s.spec_k(ratio, k); s }
+    pub fn spec(&mut self, ratio: f32, response: f32) { let w = std::f32::consts::TAU / response; self.spec_k(ratio, w * w); }
+    pub fn spec_k(&mut self, ratio: f32, k: f32) { self.k = k; self.c = 2.0 * ratio * k.sqrt(); }
     pub fn step(&mut self, dt: f32) -> bool {
         // Semi-implicit Euler in small steps keeps stiff springs stable at any frame rate.
         let n = (dt / 0.004).ceil().max(1.0) as usize;
@@ -163,6 +173,32 @@ impl Spring {
         if !moving { self.x = self.target; self.v = 0.0; }
         moving
     }
+}
+
+/// iOS 27 alert timeline (UIAlertControllerVisualStyleAlert, from Glasmio's IosAlertMotion):
+/// a 0.404 s critically damped curve, (1 + w t) e^(-w t) settles to 0.001 at the end.
+#[derive(Clone, Copy)]
+pub struct Fade { from: f32, to: f32, t: f32 }
+
+impl Fade {
+    const DUR: f32 = 0.404;
+    const OMEGA: f32 = 22.854_984;
+    fn new(x: f32) -> Self { Fade { from: x, to: x, t: Self::DUR } }
+    fn value(&self) -> f32 {
+        let p = if self.t >= Self::DUR { 1.0 } else { let q = Self::OMEGA * self.t; 1.0 - (1.0 + q) * (-q).exp() };
+        self.from + (self.to - self.from) * p
+    }
+    /// Begins from the current value, like UIKit's "begin from current state".
+    fn set(&mut self, to: f32) { if to != self.to { self.from = self.value(); self.to = to; self.t = 0.0; } }
+    fn snap(&mut self, x: f32) { *self = Fade::new(x); }
+    fn step(&mut self, dt: f32) -> bool { let was = self.t < Self::DUR; self.t += dt; was }
+}
+
+/// Press growth of glass (Glasmio `navigationPressScale` with UIKit's lift points).
+fn press_scale(w: f32, h: f32, press: f32) -> f32 {
+    let (short, long) = (w.min(h), w.max(h));
+    let lift = if long < 120.0 { 16.0 } else { 16.0 - 12.0 * ((short - 44.0) / 116.0).clamp(0.0, 1.0) };
+    1.0 + lift * press / long.max(1.0)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -192,7 +228,15 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Start, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, None }
+
+/// Actions that need a yes before they run, because they delete or replace something.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware }
+
+/// How the page change animates: root tabs cross-fade, setup steps push and pop.
+#[derive(Clone, Copy, PartialEq)]
+enum Nav { Fade, Push, Pop }
 
 struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
 
@@ -215,15 +259,22 @@ pub struct Ui {
     pub bottom: f32,
     pub screen: Screen,
     pub tab: usize,
+    /// Tab lens (Glasmio NavigationTabMotion): centre in slots, lift while pressed.
     lens: Spring,
-    lens_press: Spring,
-    /// Page transition 0 -> 1 and the side the new page comes from.
+    lift: Spring,
+    lift_hold: f32,
+    lift_release: bool,
+    /// Page change 0 -> 1, the page it comes from, and how.
     trans: Spring,
-    trans_dir: f32,
-    /// Press feedback of the last touched control.
+    prev: Option<(Screen, usize)>,
+    nav: Nav,
+    /// Press of the last touched control (UIKit flex: damping .5, stiffness 300).
     press: Spring,
     pressed_a: Action,
+    /// Switches: value and lens lift (iOS 27, 63x28 track, 37x24 thumb).
     knobs: [Spring; 3],
+    knob_lift: [Spring; 3],
+    knob_hold: [f32; 3],
     prog: f32,
     pub scroll: [Scroll; 4],
     hits: Vec<Hit>,
@@ -234,6 +285,14 @@ pub struct Ui {
     toggles: [bool; 3],
     serial: String,
     toast: Option<(String, f32)>,
+    /// Open confirmation, its fade and scale (iOS alert: 1.2 -> 1, fade only on dismiss).
+    confirm: Option<Confirm>,
+    shown: Confirm,
+    dlg: Fade,
+    dlg_scale: Fade,
+    /// Tab bar minimised while scrolling down (0 full .. 1 compact), and the drag's progress.
+    compact: Spring,
+    compact_drag: f32,
     time: f32,
     poll: f32,
 }
@@ -247,14 +306,25 @@ impl Ui {
             w: 393.0, h: 852.0, top: 0.0, bottom: 0.0,
             screen: if done { Screen::Main } else { Screen::Setup(0) },
             tab: 0,
-            lens: Spring::new(0.0, 420.0, 30.0),
-            lens_press: Spring::new(0.0, 500.0, 40.0),
-            trans: Spring::new(1.0, 170.0, 26.0),
-            trans_dir: 1.0,
-            press: Spring::new(0.0, 600.0, 40.0),
+            lens: Spring::ios(0.0, 0.85, 0.40),
+            lift: Spring::ios(0.0, 1.0, 0.25),
+            lift_hold: 0.0,
+            lift_release: false,
+            trans: Spring::ios(1.0, 1.0, 0.3),
+            prev: None,
+            nav: Nav::Fade,
+            press: Spring::stiff(0.0, 0.5, 300.0),
             pressed_a: Action::None,
-            knobs: [Spring::new(0.0, 380.0, 30.0); 3],
+            knobs: [Spring::stiff(0.0, 1.0, 1000.0); 3],
+            knob_lift: [Spring::stiff(0.0, 0.625, 541.542); 3],
+            knob_hold: [0.0; 3],
             prog: 0.0,
+            confirm: None,
+            shown: Confirm::RemoveFirmware,
+            dlg: Fade::new(0.0),
+            dlg_scale: Fade::new(1.2),
+            compact: Spring::ios(0.0, 0.8, 0.3),
+            compact_drag: 0.0,
             scroll: [Scroll::default(); 4],
             hits: Vec::new(),
             touch: None,
@@ -268,7 +338,7 @@ impl Ui {
             poll: 0.0,
         };
         ui.load_settings();
-        for i in 0..3 { ui.knobs[i] = Spring::new(ui.toggles[i] as u8 as f32, 380.0, 30.0); }
+        for i in 0..3 { ui.knobs[i] = Spring::stiff(ui.toggles[i] as u8 as f32, 1.0, 1000.0); }
         ui
     }
 
@@ -296,23 +366,28 @@ impl Ui {
 
     pub fn toast(&mut self, msg: &str) { self.toast = Some((msg.to_string(), 2.6)); }
 
-    /// Starts the slide-and-fade into a new page; `dir` +1 comes from the right.
-    fn go(&mut self, dir: f32) {
+    /// Moves to another page with the iOS transition (spring damping 1, response 0.3 s).
+    fn nav(&mut self, screen: Screen, tab: usize, how: Nav) {
+        if (screen, tab) == (self.screen, self.tab) { return; }
+        self.prev = Some((self.screen, self.tab));
+        self.nav = how;
+        self.screen = screen;
+        self.tab = tab;
         self.trans = Spring { x: 0.0, v: 0.0, target: 1.0, ..self.trans };
-        self.trans_dir = dir;
     }
 
     pub fn set_tab(&mut self, i: usize) {
         let i = i.min(2);
-        if i != self.tab { self.go(if i > self.tab { 1.0 } else { -1.0 }); }
-        self.tab = i;
-        self.lens.target = self.tab as f32;
+        self.nav(Screen::Main, i, Nav::Fade);
+        self.lens.target = i as f32;
+        self.compact.target = 0.0;
     }
 
     /// Back key: one setup step back, or Home; false when the app should close.
     pub fn back(&mut self) -> bool {
+        if self.confirm.is_some() { self.act(Action::CloseDialog); return true; }
         match self.screen {
-            Screen::Setup(n) if n > 0 => { self.screen = Screen::Setup(n - 1); self.go(-1.0); true }
+            Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
             _ => false,
         }
@@ -323,6 +398,8 @@ impl Ui {
         #[cfg(target_os = "android")]
         if let Some((name, size, uri)) = crate::android::picked_ipsw() {
             let ok = firmware::matches(&name, size);
+            // The confirmed replace: drop the downloaded copy only once a new file was picked.
+            if matches!(self.fw, State::Downloaded | State::Downloading { .. }) { crate::android::cancel_download(); }
             log::info!("imported {name} ({size} bytes) from {uri}: {}", if ok { "matches" } else { "does not match" });
             self.fw = State::Imported { name, size, ok };
             self.fw.save();
@@ -332,7 +409,25 @@ impl Ui {
 
     pub fn update(&mut self, dt: f32) -> bool {
         self.time += dt;
-        let mut moving = self.lens.step(dt) | self.lens_press.step(dt) | self.trans.step(dt) | self.press.step(dt);
+        let mut moving = self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
+        moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);
+        if self.trans.x >= 0.999 { self.prev = None; }
+        // Lens lift: held at least 0.22 s, and dropped only once the lens is near its slot.
+        self.lift_hold += dt;
+        if self.lift_release && self.lift_hold >= 0.22 && (self.lens.x - self.lens.target).abs() * self.bar_w() / 3.0 <= 8.0 {
+            self.lift_release = false;
+            self.lift.target = 0.0;
+        }
+        moving |= self.lift.step(dt) | self.lift_release;
+        let held = self.touch.as_ref().and_then(|t| t.hit).and_then(|i| self.hits.get(i)).map(|h| h.a);
+        for i in 0..3 {
+            self.knob_hold[i] -= dt;
+            let up = held == Some(Action::Toggle(i)) || self.knob_hold[i] > 0.0;
+            // UIKit lens lift and unlift springs for the switch thumb.
+            if up { self.knob_lift[i].spec_k(0.625, 541.542) } else { self.knob_lift[i].spec_k(0.7, 157.914) }
+            self.knob_lift[i].target = up as u8 as f32;
+            moving |= self.knob_lift[i].step(dt) | (self.knob_hold[i] > 0.0);
+        }
         for k in &mut self.knobs { moving |= k.step(dt); }
         let want = match self.fw { State::Downloading { done, .. } => done as f32 / firmware::SIZE as f32, _ => 0.0 };
         self.prog += (want - self.prog) * (1.0 - (-dt * 6.0).exp());
@@ -373,10 +468,12 @@ impl Ui {
                 if self.touch.is_some() { return; }
                 let hit = self.hits.iter().rposition(|h| x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
                 match hit.map(|i| self.hits[i].a) {
-                    Some(Action::Tab(_)) => self.lens_press.target = 1.0,
+                    Some(Action::Tab(_)) => { self.lift.target = 1.0; self.lift_hold = 0.0; self.lift_release = false; }
+                    Some(Action::Toggle(i)) => self.knob_hold[i] = 0.22,
                     Some(a) => { self.pressed_a = a; self.press.target = 1.0; }
                     None => {}
                 }
+                self.compact_drag = self.compact.target;
                 let p = self.page();
                 self.scroll[p].vel = 0.0;
                 self.touch = Some(Touch { id, x0: x, y0: y, y, t: 0.0, drag: false, hit });
@@ -391,8 +488,9 @@ impl Ui {
                 }
                 if let Some(Action::Tab(_)) = t.hit.map(|i| self.hits[i].a) {
                     // Dragging across the tab bar moves the lens with the finger.
-                    let slot = self.bar_w() / 3.0;
-                    let x0 = (self.w - self.bar_w()) / 2.0;
+                    let slot = self.bar_full() / 3.0;
+                    let x0 = (self.w - self.bar_full()) / 2.0;
+                    self.lens.spec(0.85, 0.20); // tracking spring
                     self.lens.target = ((x - x0) / slot - 0.5).clamp(0.0, 2.0);
                     return;
                 }
@@ -402,6 +500,11 @@ impl Ui {
                     s.dragging = true;
                     let over = s.y < 0.0 || s.y > s.max.max(0.0);
                     s.y -= if over { dy * 0.45 } else { dy };
+                    // iOS minimises the tab bar over 64 dp of scrolling down; it comes back at the top.
+                    if p != PAGE_SETUP {
+                        if s.y <= 0.0 { self.compact_drag = 0.0; } else if dy < 0.0 && s.max > 96.0 { self.compact_drag = (self.compact_drag - dy / 64.0).min(1.0); }
+                        self.compact.target = self.compact_drag;
+                    }
                     s.vel = if dt_ok(t.t) { -dy / (1.0 / 60.0) } else { s.vel };
                 }
                 t.y = y;
@@ -409,10 +512,13 @@ impl Ui {
             _ => {
                 let Some(t) = self.touch.take() else { return };
                 if t.id != id { self.touch = Some(t); return; }
-                self.lens_press.target = 0.0;
+                self.lift_release = true;
+                self.lens.spec(0.85, 0.40);
                 self.press.target = 0.0;
                 let p = self.page();
                 self.scroll[p].dragging = false;
+                // A minimise only finishes once it got all the way.
+                self.compact.target = if self.compact_drag >= 1.0 { 1.0 } else { 0.0 };
                 if let Some(i) = t.hit {
                     if let Action::Tab(_) = self.hits[i].a {
                         let tab = if t.drag { self.lens.target.round() as usize } else { match self.hits[i].a { Action::Tab(n) => n, _ => 0 } };
@@ -426,12 +532,50 @@ impl Ui {
         }
     }
 
-    pub fn wheel(&mut self, dy: f32) { let p = self.page(); self.scroll[p].y += dy; self.scroll[p].vel = 0.0; }
+    pub fn wheel(&mut self, dy: f32) {
+        let p = self.page();
+        self.scroll[p].y += dy;
+        self.scroll[p].vel = 0.0;
+        if p != PAGE_SETUP { self.compact.target = if self.scroll[p].y <= 0.0 { 0.0 } else if dy > 0.0 && self.scroll[p].max > 96.0 { 1.0 } else { self.compact.target }; }
+    }
+
+    fn ask(&mut self, c: Confirm) {
+        if self.confirm.is_none() && self.dlg.value() < 0.01 { self.dlg_scale.snap(1.2); }
+        self.confirm = Some(c);
+        self.shown = c;
+        self.dlg.set(1.0);
+        self.dlg_scale.set(1.0);
+    }
+
+    /// Runs a confirmed action.
+    fn run(&mut self, c: Confirm) {
+        log::info!("confirmed {c:?}");
+        match c {
+            Confirm::RemoveFirmware | Confirm::CancelDownload => {
+                #[cfg(target_os = "android")]
+                crate::android::cancel_download();
+                self.fw = State::None;
+                self.fw.save();
+                self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download stopped" });
+            }
+            Confirm::NewSerial => {
+                let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
+                let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+                self.serial = (0..12).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; abc[(x % abc.len() as u64) as usize] as char }).collect();
+                self.save_settings();
+                self.toast("New serial number. It applies at the next iOS start.");
+            }
+            Confirm::ReplaceFirmware => {
+                #[cfg(target_os = "android")]
+                crate::android::pick_ipsw();
+            }
+        }
+    }
 
     fn act(&mut self, a: Action) {
         log::info!("action {a:?}");
         match a {
-            Action::Next => if let Screen::Setup(n) = self.screen { self.screen = Screen::Setup((n + 1).min(3)); self.scroll[PAGE_SETUP].y = 0.0; self.go(1.0); },
+            Action::Next => if let Screen::Setup(n) = self.screen { self.scroll[PAGE_SETUP].y = 0.0; self.nav(Screen::Setup((n + 1).min(3)), self.tab, Nav::Push); },
             Action::Back => { self.back(); }
             Action::Recheck => { let (g, v) = self.gpu.clone(); self.set_gpu(&g, v); self.toast("Checked again"); }
             Action::DevOptions => {
@@ -449,31 +593,22 @@ impl Ui {
                 { self.fw = State::Downloading { done: firmware::SIZE * 42 / 100, paused: false }; }
                 log::info!("firmware download from {}", firmware::URL);
             }
-            Action::CancelDownload => {
-                #[cfg(target_os = "android")]
-                crate::android::cancel_download();
-                self.fw = State::None;
-                self.fw.save();
-            }
-            Action::Import => {
-                #[cfg(target_os = "android")]
-                crate::android::pick_ipsw();
-            }
+            Action::CancelDownload => self.ask(Confirm::CancelDownload),
+            Action::Import => match self.fw {
+                State::None | State::Failed => {
+                    #[cfg(target_os = "android")]
+                    crate::android::pick_ipsw();
+                }
+                _ => self.ask(Confirm::ReplaceFirmware),
+            },
             Action::Finish => {
                 let _ = std::fs::write(crate::data_dir().join("setup_done"), "1");
-                self.screen = Screen::Main;
-                self.set_tab(0);
-                self.go(1.0);
+                self.lens = Spring { x: 0.0, target: 0.0, v: 0.0, ..self.lens };
+                self.nav(Screen::Main, 0, Nav::Fade);
             }
             Action::Tab(n) => self.set_tab(n),
             Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings(); }
-            Action::Serial => {
-                let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
-                let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
-                self.serial = (0..12).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; abc[(x % abc.len() as u64) as usize] as char }).collect();
-                self.save_settings();
-                self.toast("New serial number. It applies at the next iOS start.");
-            }
+            Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
                 let t = crate::logs::collect();
                 #[cfg(target_os = "android")]
@@ -482,24 +617,26 @@ impl Ui {
                 println!("{}", crate::logs::path().display());
                 let _ = t;
             }
-            Action::RedoSetup => { self.screen = Screen::Setup(0); self.scroll[PAGE_SETUP].y = 0.0; self.go(-1.0); }
+            Action::RedoSetup => { self.scroll[PAGE_SETUP].y = 0.0; self.nav(Screen::Setup(0), self.tab, Nav::Fade); }
             Action::Source => {
                 #[cfg(target_os = "android")]
                 crate::android::open_url("https://github.com/RanPray/Androi");
             }
-            Action::DeleteFirmware => {
-                #[cfg(target_os = "android")]
-                crate::android::cancel_download();
-                self.fw = State::None;
-                self.fw.save();
-                self.toast("Firmware removed");
+            Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
+            Action::CloseDialog => { self.confirm = None; self.dlg.set(0.0); }
+            Action::Yes => {
+                let c = self.confirm.take();
+                self.dlg.set(0.0);
+                if let Some(c) = c { self.run(c); }
             }
+            Action::ExpandBar => self.compact.target = 0.0,
             Action::Start => self.toast("The androk kernel comes in stage 2"),
             Action::None => {}
         }
     }
 
-    fn bar_w(&self) -> f32 { (self.w - 48.0).min(330.0) }
+    fn bar_full(&self) -> f32 { (self.w - 48.0).min(330.0) }
+    fn bar_w(&self) -> f32 { let c = self.compact.x; self.bar_full() + (54.0 - self.bar_full()) * c }
 
     // ---------- Drawing ----------
 
@@ -507,15 +644,25 @@ impl Ui {
         self.hits.clear();
         wallpaper(d, self.w, self.h);
         let t = self.trans.x;
-        d.ox = (1.0 - t) * self.trans_dir * 32.0;
-        d.alpha = t.clamp(0.0, 1.0);
-        match self.screen {
-            Screen::Setup(n) => self.setup(d, n),
-            Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
-        }
+        let w = self.w;
+        // Push: the new page travels the full width, the old one 30% (UIKit parallax) and fades.
+        let (old_ox, old_a, new_ox, new_a) = match self.nav {
+            Nav::Push => (-t * 0.3 * w, 1.0 - t, (1.0 - t) * w, 1.0),
+            Nav::Pop => (t * w, 1.0, -(1.0 - t) * 0.3 * w, t),
+            Nav::Fade => (0.0, 1.0 - t, 0.0, t),
+        };
+        let old_on_top = self.nav == Nav::Pop;
+        if !old_on_top { self.draw_prev(d, old_ox, old_a); }
+        d.ox = new_ox;
+        d.alpha = new_a.clamp(0.0, 1.0);
+        self.draw_page(d);
+        if old_on_top { self.draw_prev(d, old_ox, old_a); }
         d.ox = 0.0;
         d.alpha = 1.0;
+        d.top_alpha = 1.0 - 0.7 * self.dlg.value().clamp(0.0, 1.0);
         if self.screen == Screen::Main { self.tab_bar(d); }
+        d.top_alpha = 1.0;
+        if self.dlg.value() > 0.005 || self.confirm.is_some() { self.dialog(d); }
         if let Some((msg, t)) = self.toast.clone() {
             let a = (t / 0.25).min(1.0);
             let w = d.measure(14.0, FontW::Bold, &msg).min(self.w - 64.0) + 36.0;
@@ -524,6 +671,28 @@ impl Ui {
             d.glass_top(x, y, w, 42.0, 21.0, GlassStyle::tinted(0x101225, 0.55 * a));
             d.text_center(Layer::Top, self.w / 2.0, y + 12.0, 14.0, FontW::Bold, rgba(INK, a), &msg);
         }
+    }
+
+    fn draw_page(&mut self, d: &mut Draw) {
+        match self.screen {
+            Screen::Setup(n) => self.setup(d, n),
+            Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
+        }
+    }
+
+    /// The page being left, drawn without taking taps.
+    fn draw_prev(&mut self, d: &mut Draw, ox: f32, a: f32) {
+        let Some((s, t)) = self.prev else { return };
+        if a <= 0.005 && ox.abs() >= self.w { return; }
+        let (cs, ct, n) = (self.screen, self.tab, self.hits.len());
+        self.screen = s;
+        self.tab = t;
+        d.ox = ox;
+        d.alpha = a.clamp(0.0, 1.0);
+        self.draw_page(d);
+        self.screen = cs;
+        self.tab = ct;
+        self.hits.truncate(n);
     }
 
     fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, a: Action) { self.hits.push(Hit { x, y, w, h, a }); }
@@ -541,20 +710,20 @@ impl Ui {
         // kind 0 primary (green), 1 secondary glass, 2 disabled, 3 danger
         let h = 52.0;
         let p = if kind != 2 { self.pressed(a) } else { 0.0 };
-        // Pressed buttons sink in a little.
-        let k = 0.02 * p;
-        let (x, y, w) = (x + w * k, y + h * k, w * (1.0 - 2.0 * k));
-        let h = h * (1.0 - 2.0 * k);
+        if kind != 2 { self.hit(x, y, w, h, a); }
+        // Pressed glass grows, like iOS 27 (it springs back with a small bounce).
+        let k = press_scale(w, h, p);
+        let (x, y, w, h) = (x - w * (k - 1.0) / 2.0, y - h * (k - 1.0) / 2.0, w * k, h * k);
+        let p = p.clamp(0.0, 1.0);
         let st = match kind { 0 => GlassStyle::tinted(GREEN, 0.95), 3 => GlassStyle::tinted(RED, 0.35), _ => GlassStyle::card() };
-        let st = GlassStyle { press: p, ..st };
+        let st = GlassStyle { press: p.clamp(0.0, 1.0), ..st };
         d.shadow(Layer::Under, x, y + 5.0, w, h, 26.0, 14.0, rgba(0x000000, 0.25));
         d.glass(x, y, w, h, 26.0, st);
         let c = match kind { 2 => rgba(INK, 0.38), 0 => rgba(0x06140C, 1.0), _ => rgba(INK, 1.0) };
         let tw = d.measure(17.0, FontW::Bold, label) + if icon.is_some() { 28.0 } else { 0.0 };
         let mut tx = x + (w - tw) / 2.0;
-        if let Some(i) = icon { d.icon(Layer::Over, i, tx, y + 15.0, 20.0, c); tx += 28.0; }
-        d.text(Layer::Over, tx, y + 15.0, 17.0, FontW::Bold, c, label);
-        if kind != 2 { self.hit(x, y, w, h, a); }
+        if let Some(i) = icon { d.icon(Layer::Over, i, tx, y + (h - 20.0) / 2.0, 20.0, c); tx += 28.0; }
+        d.text(Layer::Over, tx, y + (h - 22.0) / 2.0, 17.0, FontW::Bold, c, label);
     }
 
     fn title(&mut self, d: &mut Draw, y: f32, t: &str, sub: &str) -> f32 {
@@ -672,7 +841,7 @@ impl Ui {
         d.para(Layer::Over, x + 18.0, y + 38.0, 15.0, FontW::Medium, rgba(INK, 0.95), "Developer options › turn on \"Disable child process restrictions\".", w - 36.0);
         let open = Action::DevOptions;
         let p = self.pressed(open);
-        d.glass(x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.glass(x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         d.icon(Layer::Over, "settings", x + w / 2.0 - 92.0, y + 103.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + w / 2.0 - 68.0, y + 103.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Open Developer options");
         self.hit(x + 18.0, y + 92.0, w - 36.0, 42.0, open);
@@ -690,7 +859,7 @@ impl Ui {
         }
         let share = Action::ShareAdb;
         let p = self.pressed(share);
-        d.glass(x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        d.glass(x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         d.icon(Layer::Over, "share-2", x + w / 2.0 - 70.0, y2 + 153.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + w / 2.0 - 46.0, y2 + 153.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Share commands");
         self.hit(x + 18.0, y2 + 142.0, w - 36.0, 42.0, share);
@@ -751,14 +920,14 @@ impl Ui {
                 d.text(Layer::Over, x + 18.0, sy + 6.0, 13.5, FontW::Medium, rgba(note.1, 1.0), note.0);
                 let dl = Action::Download;
                 let p = self.pressed(dl);
-                d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p, ..GlassStyle::tinted(GREEN, 0.95) });
+                d.glass(x + 18.0, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(GREEN, 0.95) });
                 d.icon(Layer::Over, "download", x + 18.0 + half / 2.0 - 46.0, sy + 47.0, 18.0, rgba(0x06140C, 1.0));
                 d.text(Layer::Over, x + 18.0 + half / 2.0 - 22.0, sy + 47.0, 15.0, FontW::Bold, rgba(0x06140C, 1.0), "Download");
                 self.hit(x + 18.0, sy + 34.0, half, 46.0, dl);
                 let im = Action::Import;
                 let p = self.pressed(im);
                 let ix = x + 30.0 + half;
-                d.glass(ix, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+                d.glass(ix, sy + 34.0, half, 46.0, 23.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.08) });
                 d.icon(Layer::Over, "file-up", ix + half / 2.0 - 52.0, sy + 47.0, 18.0, rgba(INK, 1.0));
                 d.text(Layer::Over, ix + half / 2.0 - 28.0, sy + 47.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Import IPSW");
                 self.hit(ix, sy + 34.0, half, 46.0, im);
@@ -768,12 +937,15 @@ impl Ui {
     }
 
     fn small_button(&mut self, d: &mut Draw, x: f32, y: f32, w: f32, label: &str, icon: &'static str, a: Action) {
+        self.hit(x, y, w, 42.0, a);
         let p = self.pressed(a);
-        d.glass(x, y, w, 42.0, 21.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.08) });
+        let k = press_scale(w, 42.0, p);
+        let (x, y, w) = (x - w * (k - 1.0) / 2.0, y - 42.0 * (k - 1.0) / 2.0, w * k);
+        let p = p.clamp(0.0, 1.0);
+        d.glass(x, y, w, 42.0, 21.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.08) });
         let tw = d.measure(15.0, FontW::Bold, label) + 26.0;
         d.icon(Layer::Over, icon, x + (w - tw) / 2.0, y + 12.0, 18.0, rgba(INK, 1.0));
         d.text(Layer::Over, x + (w - tw) / 2.0 + 26.0, y + 11.0, 15.0, FontW::Bold, rgba(INK, 1.0), label);
-        self.hit(x, y, w, 42.0, a);
     }
 
     fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
@@ -817,7 +989,7 @@ impl Ui {
         let by = y + 176.0;
         let a = Action::Start;
         let p = self.pressed(a);
-        d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p, ..GlassStyle::tinted(0xFFFFFF, 0.06) });
+        d.glass(x + 20.0, by, w - 40.0, 52.0, 26.0, GlassStyle { press: p.clamp(0.0, 1.0), ..GlassStyle::tinted(0xFFFFFF, 0.06) });
         d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, 0.45));
         d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, 0.45), "Start iOS");
         self.hit(x + 20.0, by, w - 40.0, 52.0, a);
@@ -911,7 +1083,7 @@ impl Ui {
                         Row::Danger(ic, t, a) => (*ic, *t, String::new(), *a, true),
                         _ => unreachable!(),
                     };
-                    let pa = self.pressed(a).min(1.0);
+                    let pa = self.pressed(a).clamp(0.0, 1.0);
                     if pa > 0.01 { d.rect(Layer::Over, x + 4.0, ry + 2.0, w - 8.0, rh - 4.0, 20.0, rgba(0xFFFFFF, 0.08 * pa)); }
                     let c = if danger { RED } else { INK };
                     d.icon(Layer::Over, ic, x + 18.0, ry + 15.0, 20.0, rgba(c, 0.95));
@@ -926,16 +1098,29 @@ impl Ui {
                     d.text(Layer::Over, x + 18.0, ry + 13.0, 16.0, FontW::Medium, rgba(INK, 1.0), t);
                     let sub = d.wrap(12.5, FontW::Medium, s, w - 110.0).into_iter().next().unwrap_or_default();
                     d.text(Layer::Over, x + 18.0, ry + 36.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &sub);
-                    let (tx, ty) = (x + w - 18.0 - 51.0, ry + (rh - 31.0) / 2.0);
-                    let kn = match a { Action::Toggle(i) => self.knobs[*i].x, _ => *on as u8 as f32 };
+                    // iOS 27 switch: 63x28 track, 37x24 thumb travelling 22 dp; held, the thumb
+                    // lifts into a 58x38 glass lens (Glasmio GlassControls / DampedDragAnimation).
+                    let (tx, ty) = (x + w - 18.0 - 63.0, ry + (rh - 28.0) / 2.0);
+                    let (kn, kv, lift) = match a { Action::Toggle(i) => (self.knobs[*i].x, self.knobs[*i].v, self.knob_lift[*i].x), _ => (*on as u8 as f32, 0.0, 0.0) };
                     let f = kn.clamp(0.0, 1.0);
-                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, rgba(0xFFFFFF, 0.16 * (1.0 - f)));
-                    d.rect(Layer::Over, tx, ty, 51.0, 31.0, 15.5, rgba(GREEN, f));
-                    // The knob stretches while held, like iOS.
-                    let kw = 27.0 + 6.0 * self.pressed(*a).min(1.0);
-                    let kx = tx + 2.0 + (47.0 - kw) * kn;
-                    d.shadow(Layer::Over, kx, ty + 3.0, kw, 27.0, 13.5, 3.0, rgba(0x000000, 0.3));
-                    d.rect(Layer::Over, kx, ty + 2.0, kw, 27.0, 13.5, rgba(0xFFFFFF, 1.0));
+                    d.rect(Layer::Over, tx, ty, 63.0, 28.0, 14.0, rgba(0x59595E, 1.0 - f));
+                    d.rect(Layer::Over, tx, ty, 63.0, 28.0, 14.0, rgba(GREEN, f));
+                    let vel = kv / 50.0;
+                    let sx = 1.0 / (1.0 - (vel * 0.75).clamp(-0.2, 0.2));
+                    let sy = 1.0 - (vel * 0.25).clamp(-0.2, 0.2);
+                    let l = lift.clamp(0.0, 1.2);
+                    let kw = (37.0 + (58.0 - 37.0) * l) * sx;
+                    let kh = (24.0 + (38.333 - 24.0) * l) * sy;
+                    let (cx, cy) = (tx + 2.0 + 18.5 + 22.0 * kn, ty + 14.0);
+                    let solid = (1.0 - l).clamp(0.0, 1.0);
+                    d.shadow(Layer::Over, cx - kw / 2.0, cy - kh / 2.0 + 2.0, kw, kh, kh / 2.0, 4.0, rgba(0x000000, 0.25 * solid));
+                    d.rect(Layer::Over, cx - kw / 2.0, cy - kh / 2.0, kw, kh, kh / 2.0, rgba(0xFFFFFF, solid));
+                    if l > 0.01 {
+                        let ta = d.top_alpha;
+                        d.top_alpha = l.min(1.0) * d.alpha;
+                        d.glass_top(cx - kw / 2.0, cy - kh / 2.0, kw, kh, kh / 2.0, GlassStyle { tint: rgba(0xFFFFFF, 0.06), refract: 10.0, frost: 0.2, bevel: 12.0, dispersion: 0.8, spec: 1.4, press: 1.0 });
+                        d.top_alpha = ta;
+                    }
                     self.hit(x, ry, w, rh, *a);
                 }
             }
@@ -945,36 +1130,109 @@ impl Ui {
         y + h + 24.0
     }
 
+    /// iOS 27 alert: scales 1.2 -> 1 while fading in over 0.404 s; dismissal only fades.
+    fn dialog(&mut self, d: &mut Draw) {
+        let k = self.dlg.value().clamp(0.0, 1.0);
+        let (title, msg, yes) = match self.shown {
+            Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
+            Confirm::CancelDownload => ("Stop the download?", "What is downloaded so far is deleted. The next download starts from 0%.", "Stop"),
+            Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
+            Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
+        };
+        // While open, only the alert takes taps; a tap outside is Cancel.
+        if self.confirm.is_some() { self.hits.clear(); self.hit(0.0, 0.0, self.w, self.h, Action::CloseDialog); }
+        d.rect(Layer::TopUnder, 0.0, 0.0, self.w, self.h, 0.0, rgba(0x000000, 0.45 * k));
+        let w = (self.w - 64.0).min(320.0);
+        let lines = d.wrap(14.0, FontW::Medium, msg, w - 48.0);
+        let h = 124.0 + 20.0 * lines.len() as f32;
+        let sc = self.dlg_scale.value();
+        let (dw, dh) = (w * sc, h * sc);
+        let (x, y) = ((self.w - dw) / 2.0, (self.h - dh) / 2.0);
+        let ta = d.top_alpha;
+        d.top_alpha = k;
+        d.glass_top(x, y, dw, dh, 32.0 * sc, GlassStyle { frost: 1.0, ..GlassStyle::tinted(0x161935, 0.93) });
+        let cx = self.w / 2.0;
+        let oy = (self.h - h) / 2.0; // layout in unscaled space, then scale about the centre
+        let hh = self.h / 2.0;
+        let at = move |v: f32| hh + (v - hh) * sc;
+        d.text_center(Layer::Top, cx, at(oy + 22.0), 17.0 * sc, FontW::Bold, rgba(INK, 1.0), title);
+        for (i, l) in lines.iter().enumerate() {
+            d.text_center(Layer::Top, cx, at(oy + 52.0 + 20.0 * i as f32), 14.0 * sc, FontW::Medium, rgba(MUTED, 1.0), l);
+        }
+        let bw = (w - 48.0) / 2.0;
+        let by = oy + h - 64.0;
+        for (i, (label, c, a)) in [("Cancel", INK, Action::CloseDialog), (yes, RED, Action::Yes)].into_iter().enumerate() {
+            let bx0 = (self.w - w) / 2.0 + 18.0 + i as f32 * (bw + 12.0);
+            if self.confirm.is_some() { self.hit(bx0, by, bw, 46.0, a); }
+            let p = self.pressed(a);
+            let g = press_scale(bw, 46.0, p) * sc;
+            let (bcx, bcy) = (cx + (bx0 + bw / 2.0 - cx) * sc, at(by + 23.0));
+            let st = if i == 1 { GlassStyle::tinted(RED, 0.3) } else { GlassStyle::tinted(0xFFFFFF, 0.1) };
+            d.glass_top(bcx - bw * g / 2.0, bcy - 23.0 * g, bw * g, 46.0 * g, 23.0 * g, GlassStyle { press: p.clamp(0.0, 1.0), ..st });
+            d.text_center(Layer::Top, bcx, bcy - 9.5 * sc, 15.5 * sc, FontW::Bold, rgba(c, 1.0), label);
+        }
+        d.top_alpha = ta;
+    }
+
+    /// iOS 27 tab bar (Glasmio GlassBottomBar / NavigationTabMotion): a glass lens slides between
+    /// tabs, lifts and grows while held, stretches with its speed; scrolling down minimises the bar
+    /// to a circle with the current tab.
     fn tab_bar(&mut self, d: &mut Draw) {
+        let c = self.compact.x;
+        let cc = c.clamp(0.0, 1.0);
+        let full = self.bar_full();
         let bw = self.bar_w();
-        let bh = 66.0;
-        let x = (self.w - bw) / 2.0;
-        let y = self.h - self.bottom - 12.0 - bh;
-        d.shadow(Layer::TopUnder, x, y + 8.0, bw, bh, bh / 2.0, 22.0, rgba(0x000000, 0.4));
-        d.glass_top(x, y, bw, bh, bh / 2.0, GlassStyle::bar());
-        let slot = bw / 3.0;
-        // The selection lens: a glass drop over the bar, larger while pressed.
-        let press = self.lens_press.x;
-        let lw = slot - 8.0 + 14.0 * press;
-        let lh = bh - 10.0 + 12.0 * press;
-        let lx = x + self.lens.x * slot + (slot - lw) / 2.0;
-        let ly = y + (bh - lh) / 2.0;
-        d.glass_top(lx, ly, lw, lh, lh / 2.0, GlassStyle::lens(press));
+        let bh = 66.0 + (54.0 - 66.0) * c;
+        let lift = self.lift.x.clamp(0.0, 1.2);
+        let grow = press_scale(bw, bh, lift * (1.0 - cc));
+        // Minimised, the bar moves to the leading edge.
+        let x0 = (self.w - full) / 2.0 + (24.0 - (self.w - full) / 2.0) * cc;
+        let y0 = self.h - self.bottom - 12.0 - 66.0 + (66.0 - bh) / 2.0;
+        let (gw, gh) = (bw * grow, bh * grow);
+        let (x, y) = (x0 - (gw - bw) / 2.0, y0 - (gh - bh) / 2.0);
+        d.shadow(Layer::TopUnder, x, y + 8.0, gw, gh, gh / 2.0, 22.0, rgba(0x000000, 0.4));
+        d.glass_top(x, y, gw, gh, gh / 2.0, GlassStyle::bar());
+        let slot = full / 3.0;
+        let fx = (self.w - full) / 2.0;
+        let vis = 1.0 - cc; // the lens and the other tabs fade out as the bar minimises
+        if vis > 0.01 {
+            let v = (self.lens.v * slot).abs() / 1100.0;
+            let sx = 1.0 / (1.0 - (v * 0.75).min(0.2));
+            let sy = 1.0 - (v * 0.25).min(0.2);
+            let lw = (slot - 8.0 + 16.0 * lift) * sx;
+            let lh = (bh - 10.0 + 16.0 * lift) * sy;
+            let lx = fx + self.lens.x * slot + (slot - lw) / 2.0;
+            let ly = y0 + (bh - lh) / 2.0;
+            let ta = d.top_alpha;
+            d.top_alpha *= vis;
+            d.glass_top(lx, ly, lw, lh, lh / 2.0, GlassStyle::lens(lift.min(1.0)));
+            d.top_alpha = ta;
+        }
         let items: [(&'static str, &str); 3] = [("house", "Home"), ("cpu", "Device"), ("settings", "Settings")];
         for (i, (ic, t)) in items.iter().enumerate() {
-            let cx = x + slot * (i as f32 + 0.5);
-            let on = (self.lens.x - i as f32).abs() < 0.5;
-            let c = if on { rgba(GREEN, 1.0) } else { rgba(INK, 0.85) };
-            d.icon(Layer::Top, ic, cx - 12.0, y + 11.0, 24.0, c);
-            d.text_center(Layer::Top, cx, y + 40.0, 11.5, FontW::Bold, c, t);
-            self.hit(x + slot * i as f32, y, slot, bh, Action::Tab(i));
+            let near = 1.0 - (self.lens.x - i as f32).abs().min(1.0);
+            let col = mix(rgba(INK, 0.85), rgba(GREEN, 1.0), near);
+            let sel = i == self.tab;
+            let a = if sel { 1.0 } else { vis };
+            if a < 0.01 { continue; }
+            // The selected icon moves into the circle; labels fade first.
+            let cx_full = fx + slot * (i as f32 + 0.5);
+            let cx = if sel { cx_full + (x0 + bw / 2.0 - cx_full) * cc } else { cx_full };
+            let isz = 24.0 + 4.0 * cc;
+            let iy = y0 + bh / 2.0 - isz / 2.0 - 9.0 * (1.0 - cc);
+            d.icon(Layer::Top, ic, cx - isz / 2.0, iy, isz, [col[0], col[1], col[2], col[3] * a]);
+            if cc < 0.95 { d.text_center(Layer::Top, cx, iy + 29.0, 11.5, FontW::Bold, [col[0], col[1], col[2], col[3] * (1.0 - cc) * a], t); }
+            if cc < 0.5 { self.hit(fx + slot * i as f32, y0, slot, bh, Action::Tab(i)); }
         }
+        if cc >= 0.5 { self.hit(x0, y0, bw, bh, Action::ExpandBar); }
     }
 }
 
 enum Row { Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
 
 fn dt_ok(t: f32) -> bool { t > 0.0 }
+
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) }
 
 /// Commands that lift Android 12-13's phantom process limit over ADB.
 pub const ADB: &str = "adb shell device_config set_sync_disabled_for_tests persistent\nadb shell device_config put activity_manager max_phantom_processes 2147483647";
@@ -991,5 +1249,30 @@ fn wallpaper(d: &mut Draw, w: f32, h: f32) {
     for (bx, by, size, c, a) in blobs {
         let s = w * size;
         d.shadow(Layer::Scene, bx * w + s * 0.25, by * h + s * 0.25, s * 0.5, s * 0.5, s * 0.25, s * 0.22, rgba(c, a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ios_motion() {
+        // Alert curve: starts at 0, is near 1 just before 404 ms, exact at the end.
+        let mut f = Fade::new(0.0);
+        f.set(1.0);
+        assert_eq!(f.value(), 0.0);
+        f.t = 0.40;
+        assert!(f.value() > 0.99 && f.value() < 1.0);
+        f.step(0.01);
+        assert_eq!(f.value(), 1.0);
+        // A 52 dp button grows about 15 dp when fully pressed; nothing at rest.
+        assert_eq!(press_scale(300.0, 52.0, 0.0), 1.0);
+        assert!((press_scale(300.0, 52.0, 1.0) - (1.0 + 15.172 / 300.0)).abs() < 0.001);
+        // Response 0.3 s spring settles from 0 to 1 within half a second.
+        let mut s = Spring::ios(0.0, 1.0, 0.3);
+        s.target = 1.0;
+        for _ in 0..30 { s.step(1.0 / 60.0); }
+        assert!((s.x - 1.0).abs() < 0.01);
     }
 }

@@ -170,6 +170,7 @@ Parts and works Androi includes or builds on:
 
 | Part | Where | License |
 | --- | --- | --- |
+| iOS 27 motion: alert timing (0.404 s, scale 1.2), page push and fade springs, tab bar lens, lift and minimise, switch size and springs, press growth. Constants and formulas ported to Rust | `rust/src/ui.rs` | Apache-2.0 (`licenses/Glasmio-LICENSE.txt`), [Glasmio](https://github.com/NEORUAA/Glasmio) by NEORUAA |
 | Liquid Glass lens (WGSL port of the AGSL shader) | `rust/src/shaders/glass.wgsl` | MIT, Copyright (c) 2025-2026 pandadog ([Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android)) |
 | Inter font | `rust/assets/fonts/` | SIL Open Font License 1.1 (`rust/assets/fonts/inter.LICENSE`) |
 | Lucide icons | `rust/assets/icons/` | ISC (`rust/assets/icons/LICENSE`), parts MIT (Feather) |
