@@ -185,9 +185,11 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     fs::remove_file(&img)
 }
 
-/// Folders iOS makes at boot and the images do not ship (/tmp is a link to private/tmp).
+/// Folders iOS makes at boot and the images do not ship.
 fn boot_dirs(root: &Path) -> Result<()> {
     for d in ["private/tmp", "private/var/tmp", "private/var/run"] { fs::create_dir_all(root.join(d))?; }
+    // The restore ramdisk has no /tmp at all.
+    if fs::symlink_metadata(root.join("tmp")).is_err() { std::os::unix::fs::symlink("private/tmp", root.join("tmp"))?; }
     Ok(())
 }
 
