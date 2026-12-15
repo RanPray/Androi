@@ -498,15 +498,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let ns = if n == 515 { a[3].saturating_mul(1000) } else { a[3] };
             let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
             let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, a[2] as u32, if ns != 0 { &ts as *const _ } else { std::ptr::null() }) };
-            if r < 0 {
-                return match std::io::Error::last_os_error().raw_os_error() { Some(libc::EAGAIN) => ok(0), Some(libc::ETIMEDOUT) => Err(60), _ => Err(4) };
-            }
-            ok(0)
+            let e = if r < 0 { match std::io::Error::last_os_error().raw_os_error() { Some(libc::EAGAIN) => 0, Some(libc::ETIMEDOUT) => 60, _ => 4 } } else { 0 };
+            ulock_result(a[0], e)
         }
         516 => { // ulock_wake(op, addr): ULF_WAKE_ALL 0x100; ENOENT when nobody waited
             let all = a[0] & 0x100 != 0;
             let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, if all { i32::MAX } else { 1 }) };
-            if r > 0 { ok(0) } else { Err(ENOENT) }
+            ulock_result(a[0], if r > 0 { 0 } else { ENOENT })
         }
         520 | 521 => {
             // terminate/abort_with_payload: the reason string says why.
@@ -542,6 +540,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             Err(ENOSYS)
         }
     }
+}
+
+/// ULF_NO_ERRNO (0x01000000): the error comes back as a negative value, not with the carry flag.
+fn ulock_result(op: u64, err: i32) -> R {
+    if err == 0 { ok(0) } else if op & 0x0100_0000 != 0 { ok((-(err as i64)) as u64) } else { Err(err) }
 }
 
 /// proc_info(callnum, pid, flavor, arg, buffer, size) about this process, laid out as XNU's

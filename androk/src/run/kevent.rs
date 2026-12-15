@@ -234,6 +234,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     let room = a[4];
     for i in 0..a[2] {
         let e = read(n, a[1] + i * size);
+        if unsafe { super::TRACE } { log(&format!("  change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x} qos {:#x} ext {:x?}", e.ident, e.filter, e.flags, e.fflags, e.qos, e.ext)); }
         let err = change(s, kq, e);
         if (e.flags & EV_RECEIPT != 0 || err != 0) && out < room && !(flags & ERROR_EVENTS != 0 && err == 0) {
             let mut r = e;
