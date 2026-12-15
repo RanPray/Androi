@@ -48,7 +48,7 @@ const MAXN: usize = 8192;
 #[repr(C)]
 struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32 }
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
 struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], ports: [PortS; MAXP], tasks: [TaskS; MAXT] }
 #[repr(C)]
@@ -113,6 +113,7 @@ fn new_task_locked() -> Option<usize> {
     let t = (0..MAXT).find(|&t| k.tasks[t].used == 0)?;
     let task = &mut k.tasks[t];
     task.used = 1;
+    (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.names = [0; MAXN];
     task.special = [0; 16];
     task.registered = [0; 3];
@@ -128,6 +129,7 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     let t = new_task_locked()?;
     let k = k();
     k.tasks[t].special = k.tasks[me()].special;
+    (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
     for &(which, name) in ports { if (0..16).contains(&which) { k.tasks[t].special[which as usize] = id_of(me(), name); } }
     Some(t as i32)
 }
@@ -149,6 +151,11 @@ pub fn exe_of(pid: i32) -> Option<String> {
     let n = t.exe.iter().position(|&c| c == 0)?;
     (n > 0).then(|| String::from_utf8_lossy(&t.exe[..n]).into_owned())
 }
+
+/// This process's guest user and group (one id for real and effective).
+pub fn creds() -> (u32, u32) { let t = &k().tasks[me()]; (t.uid, t.gid) }
+pub fn set_uid(u: u32) { k().tasks[me()].uid = u; }
+pub fn set_gid(g: u32) { k().tasks[me()].gid = g; }
 
 /// launchd's host pid (guest pid 1): set by launchd, read by the others for getppid and kill.
 pub fn set_init_pid(pid: i32) { k().init_pid = pid; }

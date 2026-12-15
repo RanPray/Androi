@@ -491,7 +491,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if n == 267 { return host(unsafe { libc::unlink(p.as_ptr()) } as i64); }
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[2] as u32) } as i64)
         }
-        24 | 25 | 43 | 47 => ok(501), // mobile
+        24 | 25 => ok(crate::ipc::creds().0 as u64), // getuid, geteuid
+        43 | 47 => ok(crate::ipc::creds().1 as u64), // getegid, getgid
         33 => { let p = path(a[0], true)?; host(unsafe { libc::access(p.as_ptr(), a[1] as i32) } as i64) }
         54 => Err(ENOTTY),
         58 => {
@@ -606,7 +607,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         82 => ok(0),                              // setpgid
         50 => ok(0),                              // setlogin
         111 | 410 => { unsafe { libc::pause() }; Err(4) } // sigsuspend: wait for a signal (EINTR)
-        23 | 126 | 127 | 181 | 182 | 183 | 311 => ok(0), // setuid, setreuid, setregid, setgid, setegid, seteuid, settid
+        23 | 183 => { crate::ipc::set_uid(a[0] as u32); ok(0) } // setuid, seteuid
+        181 | 182 => { crate::ipc::set_gid(a[0] as u32); ok(0) } // setgid, setegid
+        126 => { if a[1] as i32 != -1 { crate::ipc::set_uid(a[1] as u32); } ok(0) } // setreuid
+        127 => { if a[1] as i32 != -1 { crate::ipc::set_gid(a[1] as u32); } ok(0) } // setregid
+        311 => ok(0), // settid
         36 => ok(0),                              // sync
         60 => ok(unsafe { libc::umask(a[0] as u32) } as u64),
         364 => ok(0),                             // lchown: files belong to Android's app user
@@ -620,7 +625,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let desc = [0, attr.as_ptr() as u64, 0, 0, 0, 0u64];
             super::proc::posix_spawn([0, a[0], desc.as_ptr() as u64, a[1], a[2], 0, 0, 0], |p| fs().host(p, true)).and_then(ok)
         }
-        286 => { put(a[0], unsafe { libc::getuid() })?; put(a[1], unsafe { libc::getgid() })?; ok(0) } // gettid: the thread's ids are the process's
+        286 => { let (u, g) = crate::ipc::creds(); put(a[0], u)?; put(a[1], g)?; ok(0) } // gettid: the thread's ids are the process's
         37 => { // kill(pid, sig): guest processes are host processes
             let p = a[0] as i32;
             let target = if p == pid() as i32 || p == 0 { unsafe { libc::getpid() } } else { host_pid(p) };
@@ -655,7 +660,7 @@ fn ulock_result(op: u64, err: i32) -> R {
 #[allow(static_mut_refs)]
 fn proc_info(a: [u64; 8]) -> R {
     let (me, ppid) = (pid(), ppid());
-    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let (uid, gid) = crate::ipc::creds();
     let (buf, cap) = (a[4], a[5] as usize);
     let out = |b: &[u8]| -> R {
         if buf == 0 || cap < b.len() { return Err(12); } // ENOMEM
