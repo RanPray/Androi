@@ -360,6 +360,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         6 | 399 => host(unsafe { libc::close(fd) } as i64),
         20 => ok(pid() as u64),
         39 => ok(ppid() as u64),
+        242 | 245 => { // fsctl/ffsctl: reads answer zeroes (no snapshot or device status), after iDroid
+            let len = (a[1] >> 16) & 0x1FFF;
+            if a[1] & 0x4000_0000 != 0 && a[2] != 0 && len != 0 { bytes(a[2], len).fill(0); }
+            ok(0)
+        }
         322 => { // iopolicysys(cmd, {scope, type, policy}): GET answers the default policy 0
             if a[1] == 0 { return Err(EFAULT); }
             if a[0] == 1 { bytes(a[1] + 8, 4).copy_from_slice(&0u32.to_le_bytes()); }
