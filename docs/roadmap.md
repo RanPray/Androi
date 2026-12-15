@@ -35,6 +35,15 @@
 
 ## Stage 5 needs
 
-- A surface for iOS to draw in, shown by the app.
-- Metal to Vulkan, with a CPU fallback.
+- IOSurface in androk: picture memory every iOS process shares, and the framebuffer's swaps
+  shown in the app.
+- **androgpu**, Androi's own GPU path, written in Rust:
+  - `androgpu.bundle`: a Metal driver for iOS (the `MTLDevice` family of classes), which iOS's
+    Metal loads for the accelerator androk shows in IOKit.
+  - `androgpu-host`: carries out the bundle's commands on the phone's GPU with
+    [wgpu](https://wgpu.rs), on Vulkan where the phone has it and on OpenGL ES where it does not,
+    so every supported phone draws with its GPU.
+  - A shader translator from Metal's AIR (the bitcode in `.metallib` files) to WGSL or SPIR-V.
+  - Studied from iDroid's GPU path (reims-vgpu and metal2vulkan); Androi's own code aims to be
+    steadier and to work on more GPUs (Adreno, Mali, PowerVR, Xclipse).
 - Touch, keyboard, audio, sensors from Android.
