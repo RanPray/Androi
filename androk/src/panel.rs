@@ -21,7 +21,10 @@ fn panel() -> Option<&'static Panel> {
         let p: &'static Panel = Box::leak(Box::new(Panel { frame: Mutex::new(None), ready: Condvar::new() }));
         std::thread::spawn(move || {
             // Each viewer gets the frames from when it connects; one that left ends at its next write.
-            for c in l.incoming().flatten() { std::thread::spawn(move || send(p, c)); }
+            for c in l.incoming().flatten() {
+                if let Ok(r) = c.try_clone() { std::thread::spawn(move || touches(r)); }
+                std::thread::spawn(move || send(p, c));
+            }
         });
         Some(p)
     })
@@ -68,5 +71,16 @@ mod tests {
         assert_eq!(u32::from_le_bytes(f[12..16].try_into().unwrap()), 7);
         assert_eq!(f.len(), 16 + 16);
         assert_eq!(&f[16..24], &[0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+}
+
+/// Touches from the viewer: u32 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y (0..1).
+fn touches(mut c: UnixStream) {
+    use std::io::Read;
+    let mut b = [0u8; 20];
+    while c.read_exact(&mut b).is_ok() {
+        let v = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        if v(0) != u32::from_le_bytes(*b"IDTC") { return; }
+        crate::hid::touch(v(1), v(2), f32::from_bits(v(3)), f32::from_bits(v(4)));
     }
 }

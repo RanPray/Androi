@@ -235,6 +235,15 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     b.service("IOKitDiagnostics", "IOKitDiagnostics", &[], pf);
     b.service("IOUserServer", "IOUserServer", &[], pf);
     storage(&mut b, pf);
+    // The touch screen (fed by the app over the panel socket, hid.rs) and the buttons, as iDroid's registry.go.
+    for (name, product, page, usage) in [("touchscreen", "Touchscreen", 0x0D, 0x04), ("buttons", "Buttons", 0x0C, 0x01)] {
+        b.add(name, "IOHIDEventDriver", &["IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"], 1,
+            dict(&[("IOClass", st("IOHIDEventDriver")), ("IOProviderClass", st("IOHIDInterface")), ("IOUserClientClass", st("IOHIDEventServiceUserClient")),
+                ("HIDServiceSupport", V::Bool(true)), ("Built-In", V::Bool(true)), ("Transport", st("SPI")), ("Product", st(product)),
+                ("Manufacturer", st("Apple Inc.")), ("VendorID", num(0x05AC)), ("ProductID", num(0)), ("LocationID", num(0)),
+                ("PrimaryUsagePage", num(page)), ("PrimaryUsage", num(usage)), ("DisplayIntegrated", V::Bool(page == 0x0D)),
+                ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(page)), ("DeviceUsage", num(usage))])])), ("ReportInterval", num(8333))]), Some(pf));
+    }
     if !dt.is_empty() {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
@@ -514,6 +523,8 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
         2817 => need(&|n| Out::port(Obj::Entry(n))), // io_connect_get_service
+        // io_connect_map_memory_into_task: a HID service's event queue
+        2863 => need(&|n| match crate::hid::queue(n).filter(|_| conforms(&reg()[n], "IOHIDEventService")) { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }),
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
         _ => { log(&format!("androk: IOKit MIG {id} ({}) missing", crate::names::mig(id))); Out::err(UNSUPPORTED) }
     }
