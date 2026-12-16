@@ -27,6 +27,10 @@ const TIMER: i16 = -7;
 const MACHPORT: i16 = -8;
 const USER: i16 = -10;
 const WORKLOOP: i16 = -17;
+const PROC: i16 = -5;
+const NOTE_EXIT: u32 = 0x8000_0000;
+const NOTE_EXEC: u32 = 0x2000_0000;
+const EV_EOF: u16 = 0x8000;
 
 const IMMEDIATE: u64 = 0x1;
 const ERROR_EVENTS: u64 = 0x2;
@@ -44,6 +48,7 @@ struct Knote {
     triggered: bool,
     deadline: Option<Instant>,
     period: Option<Duration>,
+    exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
 }
 
 #[derive(Default)]
@@ -145,7 +150,7 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None });
+            list.push(Knote { ev: e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None });
             list.len() - 1
         }
     };
@@ -174,7 +179,7 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
         (None, true) => {
             if e.filter == USER { e.fflags &= 0x00ff_ffff; }
             s.next += 1;
-            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None });
+            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -194,7 +199,8 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
         if e.fflags & 0x0100_0000 != 0 { k.triggered = true; } // NOTE_TRIGGER
     }
     if e.filter == TIMER && (e.flags & EV_ADD != 0) { (k.deadline, k.period) = timer(&e); }
-    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP].contains(&e.filter) && at.is_none() {
+    if e.filter == PROC && (e.flags & EV_ADD != 0) { k.exe = crate::ipc::exe_of(e.ident as i32); }
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
     0
@@ -218,16 +224,30 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
         USER => { if !k.triggered { return None; } }
         WORKLOOP => { if !k.triggered || k.ev.fflags & 1 == 0 { return None; } }
         MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
+        PROC => {
+            let mut fired = 0;
+            if k.ev.fflags & NOTE_EXIT != 0 && proc_gone(e.ident as i32) { fired |= NOTE_EXIT; e.flags |= EV_EOF | EV_ONESHOT; }
+            else if k.ev.fflags & NOTE_EXEC != 0 && crate::ipc::exe_of(e.ident as i32) != k.exe { fired |= NOTE_EXEC; }
+            if fired == 0 { return None; }
+            e.fflags = fired;
+            e.data = 0; // shortcut: NOTE_EXITSTATUS reads 0, the real status comes from wait4
+        }
         _ => return None,
     }
     Some(e)
+}
+
+/// Whether a process has exited: gone, or a zombie waiting for wait4.
+fn proc_gone(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')))
 }
 
 /// After delivery: one-shot knotes go, dispatch ones are disabled, timers rearm, clear ones reset.
 fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool {
     let k = &mut list[i];
     let f = k.ev.flags;
-    if f & EV_ONESHOT != 0 { list.remove(i); return true; }
+    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && proc_gone(k.ev.ident as i32)) { list.remove(i); return true; }
+    if k.ev.filter == PROC { k.exe = crate::ipc::exe_of(k.ev.ident as i32); }
     if f & EV_DISPATCH != 0 { k.enabled = false; }
     else if workq { k.inflight = true; }
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
@@ -407,4 +427,18 @@ pub fn returned(changes: u64, n: u64) {
     }
     drop(g);
     wake();
+}
+
+#[cfg(test)]
+mod proc_tests {
+    #[test]
+    fn proc_gone_sees_live_and_exited() {
+        assert!(!super::proc_gone(std::process::id() as i32));
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let pid = c.id() as i32;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(super::proc_gone(pid)); // a zombie until reaped
+        c.wait().unwrap();
+        assert!(super::proc_gone(pid));
+    }
 }
