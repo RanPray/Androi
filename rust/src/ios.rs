@@ -85,6 +85,7 @@ pub fn boot(androk: PathBuf) {
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
+        let gpu = start_gpu(&androk);
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
             vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
@@ -95,7 +96,8 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+                .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -110,6 +112,7 @@ pub fn boot(androk: PathBuf) {
             log::info!("androk ended with {code}");
         }
         *CHILD.lock().unwrap() = None;
+        stop_gpu();
         if busy() { set(Phase::Ended(code)); }
     });
 }
@@ -126,6 +129,39 @@ fn install_drivers(root: &std::path::Path) {
     }
 }
 
+/// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
+/// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
+const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1";
+
+static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Starts the GPU's host (androgpu/reims: gpu-host, beside androk among the app's native
+/// libraries) and waits for its socket, which it opens once it has a device. None: no host in
+/// this build, or no GPU it takes; iOS then boots without Metal. Its log is gpu-host.log.
+fn start_gpu(androk: &std::path::Path) -> Option<String> {
+    let exe = androk.with_file_name("libgpuhost.so");
+    if !exe.exists() { line("no GPU host in this build"); return None; }
+    let dir = crate::data_dir().join("gpu");
+    let _ = std::fs::create_dir_all(dir.join(".cache/mesa"));
+    let sock = dir.join("gpu.sock");
+    let _ = std::fs::remove_file(&sock);
+    let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
+    let child = std::process::Command::new(&exe).args(["-v", "--mode", "828x1792"]).arg(&sock).current_dir(&dir)
+        .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
+        .stdout(log.try_clone().ok()?).stderr(log).spawn();
+    let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };
+    for _ in 0..100 {
+        if sock.exists() { line("GPU host is up"); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
+        if let Ok(Some(s)) = child.try_wait() { line(&format!("GPU host ended: {s} (see gpu-host.log)")); return None; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    line("GPU host did not open its socket in 10 s");
+    let _ = child.kill();
+    None
+}
+
+fn stop_gpu() { if let Some(mut c) = GPU.lock().unwrap().take() { let _ = c.kill(); let _ = c.wait(); } }
+
 /// androk's process group while it runs.
 static CHILD: Mutex<Option<i32>> = Mutex::new(None);
 
@@ -133,6 +169,7 @@ static CHILD: Mutex<Option<i32>> = Mutex::new(None);
 /// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites
 pub fn stop() {
     if let Some(pid) = CHILD.lock().unwrap().take() { unsafe { libc::kill(-pid, libc::SIGKILL); } }
+    stop_gpu();
     if busy() { set(Phase::Ended(-9)); }
     *SCREEN.lock().unwrap() = None;
 }
