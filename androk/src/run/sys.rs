@@ -725,6 +725,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         5 | 398 if cstr(a[0])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
         463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
+        // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
+        218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
@@ -832,6 +834,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         327 => ok(0), // issetugid
         338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
         339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }
+        // stat64/lstat64/fstat64_extended(.., ub, xsecurity, xsecurity_size): no ACLs, so no extended security (size 0)
+        341 | 342 | 343 => {
+            if a[3] != 0 { unsafe { *(a[3] as *mut u64) = 0 }; }
+            let r = unsafe { match n { 341 => { let p = path(a[0], true)?; libc::stat(p.as_ptr(), &mut st) } 342 => { let p = path(a[0], false)?; libc::lstat(p.as_ptr(), &mut st) } _ => libc::fstat(fd, &mut st) } };
+            stat_out(r, &st, a[1])
+        }
         470 => {
             let p = at(a[0], a[1], a[3] & 0x20 == 0)?; // AT_SYMLINK_NOFOLLOW is 0x20 on XNU
             let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
