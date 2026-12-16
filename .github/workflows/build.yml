@@ -100,7 +100,25 @@ jobs:
           androk/target/release/androk --selftest 2>&1 | tee selftest.log
           echo "exit code: ${PIPESTATUS[0]}" | tee -a selftest.log
 
+      - name: Free disk space
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+
+      # The firmware extracted once, kept between runs: a new key only when the extraction code
+      # (or the firmware) changes. The download and unpacking take most of a run otherwise.
+      - name: Cached iOS files
+        id: fw
+        uses: actions/cache@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ios-22H124-lite-${{ hashFiles('rust/src/prep/**', 'rust/src/main.rs', 'rust/Cargo.lock', 'tools/fetch-member.py') }}
+
       - name: Restore ramdisk from Apple
+        if: steps.fw.outputs.cache-hit != 'true'
         run: |
           python3 tools/fetch-member.py "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw" 043-81325-026.dmg ramdisk.dmg
           sudo apt-get install -y --no-install-recommends libvulkan1 > /dev/null || true
@@ -111,10 +129,8 @@ jobs:
           rm ramdisk.dmg
 
       - name: Restore the iOS root from Apple (lite)
+        if: steps.fw.outputs.cache-hit != 'true'
         run: |
-          df -h / | tail -1
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          df -h / | tail -1
           U="https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw"
           D=rust/target/release/androi-desktop
           python3 tools/fetch-member.py "$U" 043-81469-025.dmg.aea os.aea
