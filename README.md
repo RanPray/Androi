@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/androi-icon.svg" alt="Androi" width="112" height="112">
+  <img src="assets/androi-logo.svg" alt="Androi" width="112" height="112">
 </p>
 
 <h1 align="center">Androi</h1>
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/screens.png" alt="Androi: setup, device check, firmware, Home, Device, Settings" width="100%">
+  <img src="docs/images/androi-screens.png" alt="Androi: setup, device check, firmware, Home, Device, Settings" width="100%">
 </p>
 <p align="center"><sub>Every screen is rendered by the app itself. Example phone: Snapdragon 680, 6 GB RAM.</sub></p>
 
