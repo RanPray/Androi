@@ -504,9 +504,12 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
 }
 
 fn answer(v: Option<Vec<u8>>, old: u64, oldlen: u64) -> R {
-    let v = v.ok_or(ENOENT)?;
+    let mut v = v.ok_or(ENOENT)?;
     if oldlen != 0 {
         let cap = unsafe { *(oldlen as *const u64) };
+        // XNU hands a 64-bit number to a 4-byte buffer when it fits (sysctl_io_number):
+        // without it notifyd sizes its shared memory from garbage and maps 4 GB.
+        if old != 0 && cap == 4 && v.len() == 8 && u64::from_le_bytes(v[..].try_into().unwrap()) <= u32::MAX as u64 { v.truncate(4); }
         if old != 0 {
             if cap < v.len() as u64 { return Err(12); } // ENOMEM
             bytes(old, v.len() as u64).copy_from_slice(&v);
