@@ -6,10 +6,13 @@ cd "$(dirname "$0")"
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 B=out/AndroiAudio.driver
 rm -rf out && mkdir -p "$B"
-# The iOS SDK lacks AudioServerPlugIn.h (macOS only); take that one header from the macOS SDK.
-MAC=$(xcrun --sdk macosx --show-sdk-path)
+# The iOS SDK lacks AudioServerPlugIn.h and the macOS headers it includes: take every CoreAudio
+# header the iOS SDK does not have from the macOS SDK.
+MAC=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers
+IOS=$SDK/System/Library/Frameworks/CoreAudio.framework/Headers
 mkdir -p out/inc/CoreAudio
-cp "$MAC/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h" out/inc/CoreAudio/
+for h in "$MAC"/*.h; do [ -e "$IOS/$(basename "$h")" ] || cp "$h" out/inc/CoreAudio/; done
+ls out/inc/CoreAudio
 xcrun clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=${IOS_MIN:-16.0} -Iout/inc -O1 -Wall -Wno-unused-parameter \
     -bundle -framework CoreFoundation -framework CoreAudio -lobjc AndroiAudio.c -o "$B/AndroiAudio"
 # dyld loads nothing unsigned; an ad hoc signature does.
