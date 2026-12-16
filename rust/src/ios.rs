@@ -1,5 +1,6 @@
 //! Preparing the firmware and starting iOS, each on a thread of its own; the UI reads `status()`.
-//! Stage 2 boots as far as androk goes: its self-test, then `/bin/expr 6 '*' 7` from the ramdisk.
+//! Starting iOS: androk's self-test, then launchd from the prepared root. The frames backboardd
+//! presents come over the panel socket (androk/src/panel.rs) and the boot screen shows them.
 
 use crate::prep::{self, Step};
 use std::io::{BufRead, Write};
@@ -76,16 +77,29 @@ pub fn boot(androk: PathBuf) {
     std::thread::spawn(move || {
         let log = crate::data_dir().join("androk.log");
         let _ = std::fs::remove_file(&log);
-        let root = dir().join("ramdisk");
+        let root = dir().join("root");
+        install_drivers(&root);
+        let audio = crate::data_dir().join("audio.sock");
+        let _ = std::fs::remove_file(&audio);
+        std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
+        let panel = crate::data_dir().join("panel.sock");
+        let _ = std::fs::remove_file(&panel);
+        std::thread::spawn({ let p = panel.clone(); move || watch(p) });
+        let gpu = start_gpu(&androk);
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
-            vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/bin/expr".into(), "6".into(), "*".into(), "7".into()],
+            vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
         ];
         let mut code = 0;
         for args in runs {
             line(&format!("$ androk {}", args.iter().filter(|a| !a.contains('/') || a.starts_with("/bin")).cloned().collect::<Vec<_>>().join(" ")));
-            code = match std::process::Command::new(&androk).args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            if code != 0 || !busy() { break; }
+            let mut cmd = std::process::Command::new(&androk);
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+                .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
+                    *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
                     let t = std::thread::spawn(move || if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { line(&l); } });
                     if let Some(o) = c.stdout.take() { for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { line(&l); } }
@@ -97,6 +111,89 @@ pub fn boot(androk: PathBuf) {
             line(&format!("exit code {code}"));
             log::info!("androk ended with {code}");
         }
-        set(Phase::Ended(code));
+        *CHILD.lock().unwrap() = None;
+        stop_gpu();
+        if busy() { set(Phase::Ended(code)); }
     });
+}
+
+include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
+
+/// Puts the iOS drivers this app carries into the root, as on a phone that has them.
+fn install_drivers(root: &std::path::Path) {
+    for (rel, bytes) in DRIVERS {
+        let p = root.join(rel);
+        if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
+        let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();
+        prep_log(&format!("driver {rel}: {}", if ok { "installed" } else { "not written" }));
+    }
+}
+
+/// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
+/// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
+const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1";
+
+static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Starts the GPU's host (androgpu/reims: gpu-host, beside androk among the app's native
+/// libraries) and waits for its socket, which it opens once it has a device. None: no host in
+/// this build, or no GPU it takes; iOS then boots without Metal. Its log is gpu-host.log.
+fn start_gpu(androk: &std::path::Path) -> Option<String> {
+    let exe = androk.with_file_name("libgpuhost.so");
+    if !exe.exists() { line("no GPU host in this build"); return None; }
+    let dir = crate::data_dir().join("gpu");
+    let _ = std::fs::create_dir_all(dir.join(".cache/mesa"));
+    let sock = dir.join("gpu.sock");
+    let _ = std::fs::remove_file(&sock);
+    let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
+    let child = std::process::Command::new(&exe).args(["-v", "--mode", "828x1792"]).arg(&sock).current_dir(&dir)
+        .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
+        .stdout(log.try_clone().ok()?).stderr(log).spawn();
+    let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };
+    for _ in 0..100 {
+        if sock.exists() { line("GPU host is up"); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
+        if let Ok(Some(s)) = child.try_wait() { line(&format!("GPU host ended: {s} (see gpu-host.log)")); return None; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    line("GPU host did not open its socket in 10 s");
+    let _ = child.kill();
+    None
+}
+
+fn stop_gpu() { if let Some(mut c) = GPU.lock().unwrap().take() { let _ = c.kill(); let _ = c.wait(); } }
+
+/// androk's process group while it runs.
+static CHILD: Mutex<Option<i32>> = Mutex::new(None);
+
+/// Ends iOS: every androk process of the boot (launchd's children are in its process group).
+/// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites
+pub fn stop() {
+    if let Some(pid) = CHILD.lock().unwrap().take() { unsafe { libc::kill(-pid, libc::SIGKILL); } }
+    stop_gpu();
+    if busy() { set(Phase::Ended(-9)); }
+    *SCREEN.lock().unwrap() = None;
+}
+
+/// The newest frame iOS presented: width, height, sequence, RGBA.
+pub struct Screen { pub w: u32, pub h: u32, pub seq: u32, pub px: Vec<u8> }
+static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
+
+/// Takes the newest frame, if one came since the last call.
+pub fn take_frame() -> Option<Screen> { SCREEN.lock().unwrap().take() }
+
+/// Reads frames from the panel socket while iOS runs, connecting again when backboardd restarts.
+fn watch(path: PathBuf) {
+    use std::io::Read;
+    while busy() {
+        let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(std::time::Duration::from_millis(250)); continue };
+        let mut h = [0u8; 16];
+        while c.read_exact(&mut h).is_ok() {
+            let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
+            let (w, hh, seq) = (v(1), v(2), v(3));
+            if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
+            let mut px = vec![0u8; (w * hh * 4) as usize];
+            if c.read_exact(&mut px).is_err() { break; }
+            *SCREEN.lock().unwrap() = Some(Screen { w, h: hh, seq, px });
+        }
+    }
 }

@@ -9,7 +9,9 @@ on:
 jobs:
   build:
     # androk-dev only tests androk on arm64; the APK comes from the other branches.
-    if: github.ref != 'refs/heads/androk-dev'
+    # The GPU parts come from these jobs' caches; build the APK even if one of them failed.
+    needs: [gpu-host, gpu-bundle]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/androk-dev' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +38,45 @@ jobs:
       - name: Rust tests
         working-directory: rust
         run: cargo test --release --lib
+
+      # The iOS drivers from the macOS job's cache go into the app (rust/build.rs); a miss builds without.
+      - id: drivers
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          enableCrossOsArchive: true
+      - name: iOS drivers for the app
+        if: steps.drivers.outputs.cache-hit == 'true'
+        run: |
+          D=rust/ios-drivers
+          mkdir -p $D/System/Library/Extensions $D/Library/Audio/Plug-Ins/HAL
+          cp -R androgpu/bundle/out/AndroiGPU.bundle $D/System/Library/Extensions/
+          cp -R androaudio/out/AndroiAudio.driver $D/Library/Audio/Plug-Ins/HAL/
+          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle $D/System/Library/Extensions/ || true
+          find $D -type f
+
+      # iDroid's GPU host from the gpu-host job's cache; a miss builds the app without.
+      - id: gpuhost
+        uses: actions/cache/restore@v4
+        with:
+          path: androgpu/reims/build/gpu/host
+          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+      - name: GPU host into the app
+        run: |
+          H=androgpu/reims/build/gpu/host
+          if [ -f $H/bin/gpu-host ]; then
+            mkdir -p app/src/main/jniLibs/arm64-v8a
+            cp $H/bin/gpu-host app/src/main/jniLibs/arm64-v8a/libgpuhost.so
+            cp $H/bin/reims-vgpu-compile app/src/main/jniLibs/arm64-v8a/libreims_vgpu_compile.so
+            cp $H/lib/libreims_vgpu.so app/src/main/jniLibs/arm64-v8a/
+            ls -la app/src/main/jniLibs/arm64-v8a/
+          else
+            echo "no GPU host: the app boots iOS on the CPU"
+          fi
 
       - name: Build the Rust app (libandroi.so)
         working-directory: rust
@@ -74,6 +115,26 @@ jobs:
   # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in
   # self-test first, then a real iOS 18 program from the restore ramdisk (fetched from Apple,
   # never stored or uploaded: only androk's log is kept).
+  # iDroid's GPU host for Android (androgpu/reims), on every branch, cached by its sources.
+  gpu-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: gpuhost
+        uses: actions/cache@v4
+        with:
+          path: androgpu/reims/build/gpu/host
+          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+      - name: GPU host (reims-vgpu, metal2vulkan, gpu-host)
+        if: steps.gpuhost.outputs.cache-hit != 'true'
+        run: |
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/*/ 2>/dev/null | sort -V | tail -1)
+          export ANDROID_NDK="${NDK%/}"
+          git config --global user.name ci; git config --global user.email ci@localhost
+          androgpu/reims/scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          (cd androgpu/reims/work/src/reims-vgpu && rustup target add aarch64-linux-android)
+          RVG_COMMITTED_METALLIBS=1 androgpu/reims/scripts/build-gpu.sh lib host
+
   # androgpu's Metal driver for iOS: built with Xcode, cached by its sources' hash.
   gpu-bundle:
     runs-on: macos-latest
@@ -82,19 +143,22 @@ jobs:
       - id: cache
         uses: actions/cache@v4
         with:
-          path: androgpu/bundle/out
-          key: androgpu-bundle-${{ hashFiles('androgpu/bundle/**', '!androgpu/bundle/out/**') }}
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          enableCrossOsArchive: true
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
-        run: androgpu/bundle/build.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AndroiGPU-bundle
-          path: androgpu/bundle/out
+        run: |
+          androgpu/bundle/build.sh && androaudio/build.sh
+          git config --global user.name ci; git config --global user.email ci@localhost
+          # iDroid's bundle: a failure leaves it out, not the drivers above.
+          (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
   androk:
     runs-on: ubuntu-24.04-arm
-    needs: gpu-bundle
     steps:
       - uses: actions/checkout@v4
 
@@ -179,14 +243,25 @@ jobs:
             iosroot
           key: ${{ steps.fw.outputs.cache-primary-key }}
 
-      - uses: actions/download-artifact@v4
+      # The driver from the macOS job's cache: no wait for a macOS runner. When its sources changed
+      # and the macOS job has not filled the cache yet, this run goes without it.
+      - id: gpubundle
+        uses: actions/cache/restore@v4
         with:
-          name: AndroiGPU-bundle
-          path: gpubundle
-      - name: Install androgpu's Metal driver
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          enableCrossOsArchive: true
+      - name: Install the iOS drivers (GPU, audio)
+        if: steps.gpubundle.outputs.cache-hit == 'true'
         run: |
           mkdir -p iosroot/System/Library/Extensions
-          cp -R gpubundle/AndroiGPU.bundle iosroot/System/Library/Extensions/
+          cp -R androgpu/bundle/out/AndroiGPU.bundle iosroot/System/Library/Extensions/
+          mkdir -p iosroot/Library/Audio/Plug-Ins/HAL
+          cp -R androaudio/out/AndroiAudio.driver iosroot/Library/Audio/Plug-Ins/HAL/
+          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle iosroot/System/Library/Extensions/ || true
           ls -la iosroot/System/Library/Extensions/AndroiGPU.bundle
 
       - name: Check the iOS files
@@ -217,12 +292,22 @@ jobs:
             echo "=== $cmd"
             # launchd bootstraps ~600 jobs before it answers xpcproxy: slow under --trace.
             t=20; [ "$cmd" = /sbin/launchd ] && t=90
-            timeout -s 38 $t androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
+            # Guard: kill the guest before the runner runs out of memory (a dead runner loses every log).
+            ( while sleep 1; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; for p in $(pgrep -f 'androk/target/release/androk'); do echo "  pid $p $(grep -h 'VmRSS\|RssShmem' /proc/$p/status | tr -s ' \n' ' ')"; done; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; tail -c 200000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 150 > memlow.txt; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
+            guard=$!
+            # Hard cap in a cgroup: past 4 GB the kernel kills androk, not the runner.
+            timeout -s 38 $t sudo -E systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
+            kill $guard; awk 'NR%5==1' mem.log | tail -n 30; df -h . | tail -1
+            sudo dmesg | grep -i 'oom\|killed process' | tail -5
+            tr -cd '\11\12\15\40-\176' < stage3.log | grep -a 'androk: big' | head -20 | cut -c1-200
+            for k in $(sudo dmesg | grep -o 'Killed process [0-9]*' | awk '{print $3}' | sort -u); do echo "--- killed pid $k"; tr -cd '\11\12\15\40-\176' < stage3.log | grep -a "^\[$k\]" | grep -av 'gettimeofday' | awk '!x[substr($0,1,60)]++' | head -40 | cut -c1-200; tr -cd '\11\12\15\40-\176' < stage3.log | grep -a "^\[$k\]" | tail -40 | cut -c1-200; done
+            echo "--- trace tail"; tail -c 300000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 120 | cut -c1-220
+            [ -f memlow.txt ] && { echo "--- trace when memory ran low"; cut -c1-220 memlow.txt; rm memlow.txt; }
             echo "exit code: $?"; tail -n 5 stage3.out
             pkill -f 'androk/target/release/androk' || true # processes launchd spawned
             grep -a 'posix_spawn\|reboot\|wait4\|^\[[0-9]*\] exit\|abort\|crash\|androk 0\|missing' stage3.log | grep -v map_with_linking | head -80
-            grep -v 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
-            grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
+            grep -av 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
+            grep -a 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
             grep -A1 'androk: thread ' stage3.log | head -40
             grep -a 'datagram:' stage3.log | cut -c1-400 | awk '!s[$0]++' | head -150
             mv stage3.out "stage3-$(basename ${cmd%% *}).out"

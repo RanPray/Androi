@@ -19,7 +19,7 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
 pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
 /// Called when a message is queued here, so kevent can deliver it.
 pub static mut ON_QUEUE: fn() = || {};
-fn log(s: &str) { unsafe { LOG(s) } }
+pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
 
 /// Fixed names in every task.
 pub const TASK: u32 = 0x103;
@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -200,6 +200,13 @@ pub fn task_port_of_pid(pid: i32) -> u32 {
     match k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) { Some(t) => kernel_port_with(Kobj::Task, t as u64), None => 0 }
 }
 
+/// A send right standing for a descriptor (fileport): data is host pid << 32 | the host fd that keeps it open.
+pub fn fileport(data: u64) -> u32 { let _g = lock(); kernel_port_with(Kobj::Fileport, data) }
+/// What a fileport name of this task stands for.
+pub fn fileport_of(name: u32) -> Option<u64> {
+    let _g = lock();
+    match kobject(me(), name) { Some((Kobj::Fileport, d)) => Some(d as u64), _ => None }
+}
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 /// A thread's port goes with the thread: its name and the port are free again.
@@ -322,7 +329,7 @@ pub fn timer_fire(name: u32) {
 pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
     let _g = lock();
     let (m, s) = (id_of(me(), member), id_of(me(), set));
-    if m == 0 || s == 0 { return false; }
+    if m == 0 || (insert && s == 0) { return false; }
     k().ports[m as usize].set = if insert { s } else { 0 };
     // Messages already queued on the member move to the set, where its receivers look.
     // shortcut: extract leaves the member's messages in the set; XNU keeps one queue per member
@@ -467,6 +474,7 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
         0 => { let n = u32_at(d, 0); put32(d, 0, id_of(t, n)); }
         1 | 3 => {
             let (addr, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as usize);
+            if size >= 16 << 20 { log(&format!("androk: big ool {size:#x}")); }
             let at = if size > 0 && addr != 0 { shm::alloc(size).map_or(0, |b| { unsafe { std::ptr::copy_nonoverlapping(addr as *const u8, b, size) }; b as u64 }) } else { 0 };
             d[0..8].copy_from_slice(&at.to_le_bytes());
         }
@@ -792,6 +800,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
+        (Kobj::Task, 4807) => { // mach_vm_copy(src, size, dst): this task's own memory only (after iDroid)
+            let d = data_of(msg);
+            let (src, size, dst) = (get64(d, 0), get64(d, 8), get64(d, 16));
+            if kdata != me() || src == 0 || dst == 0 { Reply::simple(1, &[]) } // KERN_INVALID_ADDRESS
+            else { unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, size as usize) }; Reply::simple(0, &[]) }
+        }
+        // mach_port_extract_right(name, msgt_name): the right goes back in the reply, as a message would carry it (after iDroid)
+        (Kobj::Task, 3215) if kdata == me() => Reply::ports(&[arg(msg, 0)], arg(msg, 1)),
         (Kobj::Task, 4813) => vm_remap(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
@@ -874,10 +890,11 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     let size = (size + 0x3fff) & !0x3fff;
     if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let Some(off) = shm::alloc_pages(size) else { return Reply::simple(6, &[]) }; // KERN_RESOURCE_SHORTAGE
+    if size >= 16 << 20 { log(&format!("androk: big memory entry {size:#x} perm {perm:#x}")); }
     if perm & 0x20000 == 0 {
         let at = offset & !0x3fff;
         unsafe {
-            copy_readable(at, shm::BASE + off, size);
+            copy_readable(at, shm::BASE + off, size, true);
             // The owner keeps its own access: the entry's rights are for whoever maps it.
             let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
             if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
@@ -896,12 +913,21 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
 
 /// Copies the pages of [from, from + size) that can be read: a file mapped past its end has pages
 /// that would raise SIGBUS (logd's log files), and those stay zero, as a read of them never comes.
-fn copy_readable(from: u64, to: u64, size: u64) {
+/// `to` is fresh anonymous memory, or (`shared`) pages of the kernel file.
+fn copy_readable(from: u64, to: u64, size: u64, shared: bool) {
+    let mut buf = vec![0u8; 0x4000];
     for o in (0..size).step_by(0x4000) {
         let n = (size - o).min(0x4000) as usize;
-        let local = libc::iovec { iov_base: (to + o) as *mut libc::c_void, iov_len: n };
+        let local = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: n };
         let remote = libc::iovec { iov_base: (from + o) as *mut libc::c_void, iov_len: n };
-        unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        let got = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        // Zero (or unreadable) pages are punched out of the shared file instead of written:
+        // big reservations nobody touched (biomed's) would otherwise fill RAM with zeroes.
+        if got <= 0 || buf[..got as usize].iter().all(|&b| b == 0) {
+            if shared { unsafe { libc::fallocate(shm::fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, (to + o - shm::BASE) as i64, n as i64) }; }
+        } else {
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), (to + o) as *mut u8, got as usize) };
+        }
     }
 }
 
@@ -925,6 +951,7 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     let _ = mask; // shortcut: alignment beyond 16 KiB is not honoured
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let obj = first_port(msg);
+    if size >= 16 << 20 { log(&format!("androk: big vm_map {size:#x} object {obj:#x}")); }
     let p = if obj == 0 {
         unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) }
     } else {
@@ -966,7 +993,7 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
-    copy_readable(src, at, size);
+    copy_readable(src, at, size, false);
     unsafe { libc::mprotect(at as _, size as usize, cur) };
     #[cfg(target_arch = "aarch64")]
     if cur & 4 != 0 { crate::run::clear_cache(at, size); }

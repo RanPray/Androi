@@ -9,6 +9,7 @@ pub mod gfx;
 pub mod ios;
 pub mod logs;
 pub mod prep;
+pub mod sound;
 pub mod ui;
 
 use std::sync::Arc;
@@ -117,6 +118,8 @@ impl App {
         self.ui.build(&mut d);
         let f = d.f;
         r.render(&f, &mut self.atlas, g.config.width, g.config.height, s);
+        // Once iOS presents, its frames fill the screen in place of the boot screen.
+        if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
         let view = frame.texture.create_view(&Default::default());
         r.present(&view, g.config.format);
         g.window.pre_present_notify();
