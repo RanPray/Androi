@@ -147,10 +147,11 @@ mod tests {
     #[test]
     fn alloc_free_reuse() {
         super::init(None).unwrap();
-        let a = super::alloc(100).unwrap();
+        // A size class (64 KiB) no other test uses: the arena is shared by tests running at once.
+        let a = super::alloc(40_000).unwrap();
         unsafe { *a = 7 };
         super::free(a);
-        let b = super::alloc(90).unwrap();
+        let b = super::alloc(39_000).unwrap();
         assert_eq!(a, b);
         assert_eq!(unsafe { *b }, 0);
     }
