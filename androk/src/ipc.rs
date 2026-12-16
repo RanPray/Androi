@@ -163,6 +163,15 @@ pub fn exe_of(pid: i32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&t.exe[..n]).into_owned())
 }
 
+/// Every live task: host pid, user, group, guest executable path.
+pub fn tasks() -> Vec<(i32, u32, u32, String)> {
+    let k = k();
+    k.tasks.iter().filter(|t| t.used != 0 && t.pid > 0).map(|t| {
+        let n = t.exe.iter().position(|&c| c == 0).unwrap_or(0);
+        (t.pid, t.uid, t.gid, String::from_utf8_lossy(&t.exe[..n]).into_owned())
+    }).collect()
+}
+
 /// This process's guest user and group (one id for real and effective).
 pub fn creds() -> (u32, u32) { let t = &k().tasks[me()]; (t.uid, t.gid) }
 pub fn set_uid(u: u32) { k().tasks[me()].uid = u; }

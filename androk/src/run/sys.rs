@@ -661,7 +661,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 return answer(Some(oid), a[2], a[3]);
             }
             if let [0x7fff, i] = *mib { return answer(SYSCTLS.get(i as usize).map(|(_, f)| f()), a[2], a[3]); }
-            let v = sysctl_mib(mib);
+            // KERN_PROC_PID: a kinfo_proc, or nothing for a pid with no process.
+            let v = if let [1, 14, 1, p] = *mib { Some(kinfo_proc(p as u32)) } else { sysctl_mib(mib) };
             if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
             answer(v, a[2], a[3])
         }
@@ -813,17 +814,51 @@ fn ulock_result(op: u64, err: i32) -> R {
 /// proc_info(callnum, pid, flavor, arg, buffer, size) about this process, laid out as XNU's
 /// sys/proc_info.h (after iDroid's bsd_proc.cpp).
 #[allow(static_mut_refs)]
+/// Guest pid (launchd is 1) of a host pid.
+fn guest_pid(host: i32) -> u32 { if host == ipc::init_pid() { 1 } else { host as u32 } }
+
+/// Another process's pid, parent, user, group and executable path, from the shared task table
+/// (the parent from Linux: /proc/<pid>/stat).
+fn proc_of(p: u32) -> Option<(u32, u32, u32, u32, String)> {
+    let host = host_pid(p as i32);
+    let (_, uid, gid, exe) = ipc::tasks().into_iter().find(|t| t.0 == host)?;
+    let stat = std::fs::read_to_string(format!("/proc/{host}/stat")).ok()?;
+    let pp: i32 = stat.rsplit(')').next()?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((p, if p == 1 { 0 } else { guest_pid(pp) }, uid, gid, exe))
+}
+
+/// struct kinfo_proc (648 bytes on arm64) with what programs read: flags, state, pid, name,
+/// credentials, parent. After iDroid's bsd_sysctl.cpp (GPL-3.0).
+fn kinfo_proc(p: u32) -> Vec<u8> {
+    let me = (p == pid()).then(|| { let (u, g) = ipc::creds(); (p, ppid(), u, g, unsafe { (*std::ptr::addr_of!(EXE)).clone() }) });
+    let Some((p, pp, uid, gid, exe)) = me.or_else(|| proc_of(p)) else { return Vec::new() };
+    let mut b = vec![0u8; 648];
+    let mut w = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    w(32, 4); // P_LP64
+    w(40, p);
+    for (at, v) in [(392, uid), (396, uid), (400, gid), (404, gid), (420, uid), (428, gid), (560, pp), (564, p)] { w(at, v); }
+    b[36] = 2; // SRUN
+    b[424] = 1; // one group
+    let name = exe.rsplit('/').next().unwrap_or("").as_bytes();
+    let n = name.len().min(16);
+    b[243..243 + n].copy_from_slice(&name[..n]);
+    b
+}
+
 fn proc_info(a: [u64; 8]) -> R {
-    let (me, ppid) = (pid(), ppid());
-    let (uid, gid) = crate::ipc::creds();
+    let (me, ppid, uid, gid, exe) = if a[0] == 2 && a[1] != 0 && a[1] as u32 != pid() {
+        proc_of(a[1] as u32).ok_or(3)? // ESRCH
+    } else {
+        let (uid, gid) = crate::ipc::creds();
+        (pid(), ppid(), uid, gid, unsafe { (*std::ptr::addr_of!(EXE)).clone() })
+    };
     let (buf, cap) = (a[4], a[5] as usize);
     let out = |b: &[u8]| -> R {
         if buf == 0 || cap < b.len() { return Err(12); } // ENOMEM
         bytes(buf, b.len() as u64).copy_from_slice(b);
         ok(b.len() as u64)
     };
-    let exe = unsafe { EXE.as_str() };
-    let name = exe.rsplit('/').next().unwrap_or(exe).as_bytes();
+    let name = exe.rsplit('/').next().unwrap_or(&exe).as_bytes();
     let w = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
     let bsdinfo = |b: &mut [u8]| {
         for (i, v) in [0x10, 2, 0, me, ppid, uid, gid, uid, gid, uid, gid].into_iter().enumerate() { w(b, i * 4, v); }
@@ -834,8 +869,13 @@ fn proc_info(a: [u64; 8]) -> R {
         w(b, 100, me);
     };
     match (a[0], a[2]) {
-        (1, _) => if buf == 0 { ok(256) } else { out(&me.to_le_bytes()) }, // LISTPIDS: only this one
-        (2, _) if a[1] != 0 && a[1] as u32 != me => Err(3), // ESRCH: one process
+        (1, _) => { // LISTPIDS: every live process
+            let pids: Vec<u8> = ipc::tasks().iter().flat_map(|t| guest_pid(t.0).to_le_bytes()).collect();
+            if buf == 0 { return ok(pids.len() as u64 + 64); }
+            let n = pids.len().min(cap & !3);
+            bytes(buf, n as u64).copy_from_slice(&pids[..n]);
+            ok(n as u64)
+        }
         (2, 3) => { let mut b = [0u8; 136]; bsdinfo(&mut b); out(&b) }
         (2, 2) => { let mut b = [0u8; 232]; bsdinfo(&mut b); b[136..144].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
         (2, 4) => { let mut b = [0u8; 96]; b[..8].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
