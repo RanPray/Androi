@@ -80,6 +80,7 @@ pub fn boot(androk: PathBuf) {
         let root = dir().join("root");
         install_drivers(&root);
         disable_daemons(&root);
+        first_boot_done(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
         // Both places: on some phones /var is a real folder, not iOS's link to private/var.
         let var_link = std::fs::symlink_metadata(root.join("var")).is_ok_and(|m| m.file_type().is_symlink());
@@ -147,6 +148,29 @@ include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
 /// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
 /// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
 /// shortcut: labels the system disabled itself are replaced; merge them if one matters.
+/// What a phone looks like after its first-boot setup (after iDroid's fwprep data.go, GPL-3.0):
+/// the Setup Assistant has run, so SpringBoard goes to the Home Screen, and this build counts as
+/// migrated, so DataMigrator does not run and SpringBoard does not wait for it at the Apple logo.
+fn first_boot_done(root: &std::path::Path) {
+    let prefs = root.join("private/var/mobile/Library/Preferences");
+    let plist = |body: &str| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>{body}</dict></plist>\n");
+    let mut ok = std::fs::create_dir_all(&prefs).is_ok();
+    // Written every time: the migrators rewrite this file.
+    ok &= std::fs::write(prefs.join("com.apple.purplebuddy.plist"), plist("<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/>\
+        <key>SetupState</key><string>SetupUsingAssistant</string><key>SetupVersion</key><integer>11</integer><key>ForceNoBuddy</key><true/>\
+        <key>SetupLastExit</key><date>2026-12-01T00:00:00Z</date><key>setupMigratorVersion</key><integer>13</integer>\
+        <key>HSA2UpgradeMiniBuddy3Ran</key><true/><key>PaymentMiniBuddy4Ran</key><true/><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")).is_ok();
+    // Always: a boot that stopped half way may have left DataMigrator's own record.
+    let migration = prefs.join("com.apple.migration.plist");
+    {
+        let b = "<string>22H124</string>"; // the firmware's ProductBuildVersion (iOS 18.7.2)
+        ok &= std::fs::write(&migration, plist(&format!("<key>DMLastMigrationResults</key><dict><key>buildVersion</key>{b}<key>success</key><true/></dict>\
+            <key>DMUserDataDisposition</key><dict><key>EraseIsRapidReturnToService</key><false/><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key>{b}</dict>\
+            <key>LastSystemVersion</key>{b}"))).is_ok();
+    }
+    if !ok { prep_log("first boot settings: not written"); }
+}
+
 fn disable_daemons(root: &std::path::Path) {
     let labels: String = include_str!("disabled-daemons.txt").lines().filter(|l| !l.starts_with('#') && !l.is_empty())
         .map(|l| format!("<key>{l}</key><true/>")).collect();
