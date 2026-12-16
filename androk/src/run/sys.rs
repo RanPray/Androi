@@ -349,6 +349,13 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
         31 | 32 => ipc::mach_msg(a), // mach_msg_trap, mach_msg_overwrite_trap
         47 => ipc::mach_msg2(a),
+        70 => { // host_create_mach_voucher(host, recipes, size, voucher*)
+            if a[2] > 5120 { return 4; }
+            match ipc::create_voucher(unsafe { std::slice::from_raw_parts(a[1] as *const u8, a[2] as usize) }) {
+                Ok(v) => { unsafe { (a[3] as *mut u32).write_unaligned(v) }; 0 }
+                Err(e) => e as u64,
+            }
+        }
         _ => { log(&format!("androk: mach trap {} ({n}) missing", crate::names::mach(n))); 0x5 } // KERN_FAILURE
     }
 }
@@ -871,7 +878,7 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             ok(0)
         }
         48 | 59 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures (F_ADDSIGS ...), F_CHECK_LV
-        45 | 51 | 64 | 85 | 101 => ok(0), // F_SETPROTECTIONCLASS (64): no classes // F_RDAHEAD, F_FULLFSYNC, F_BARRIERFSYNC, F_SPECULATIVE_READ
+        45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
 }
