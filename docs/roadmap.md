@@ -1,6 +1,6 @@
 # Roadmap
 
-| Stage | What | State |
+| Part | What | State |
 | --- | --- | --- |
 | 1 | The app: Liquid Glass UI, setup, device check, firmware download and import, settings | done |
 | 2 | Stop and Resume download; firmware preparation (AEA, APFS, cryptexes); androk loads iOS programs and answers first system calls; boot screen; Share logs ZIP | done |
@@ -11,7 +11,7 @@
 | 7 | Touch, keyboard, sound, sensors | planned |
 | 8 | More firmware: other iOS versions, iPadOS | later |
 
-## Stage 2, in detail
+## Part 2, in detail
 
 - [x] Download with Stop and Resume (HTTP ranges), Cancel with a question
 - [x] IPSW reader, CRC check
@@ -25,7 +25,7 @@
 - [x] A ramdisk program runs to its end (`expr 6 '*' 7` prints 42)
 - [ ] Preparation as a background service
 
-## Stage 3 needs
+## Part 3 needs
 
 - [x] Mach ports and `mach_msg` in one task, kernel answers for host and task ports.
 - [x] Threads, the workqueue and `ulock`.
@@ -35,7 +35,7 @@
 - [x] launchd, `bootstrap_look_up`, XPC.
 - [x] Enough IOKit for the daemons to start.
 
-## Stages 5 and 6 need
+## Parts 5 and 6 need
 
 - IOSurface in androk: picture memory every iOS process shares, and the framebuffer's swaps
   shown in the app.
