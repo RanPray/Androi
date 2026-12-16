@@ -6,6 +6,7 @@ mod commpage;
 mod sys;
 mod thread;
 mod kevent;
+mod rwlock;
 mod proc;
 mod cache;
 
