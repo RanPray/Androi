@@ -44,7 +44,8 @@ jobs:
           path: |
             androgpu/bundle/out
             androaudio/out
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
           enableCrossOsArchive: true
       - name: iOS drivers for the app
         if: steps.drivers.outputs.cache-hit == 'true'
@@ -53,7 +54,27 @@ jobs:
           mkdir -p $D/System/Library/Extensions $D/Library/Audio/Plug-Ins/HAL
           cp -R androgpu/bundle/out/AndroiGPU.bundle $D/System/Library/Extensions/
           cp -R androaudio/out/AndroiAudio.driver $D/Library/Audio/Plug-Ins/HAL/
+          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle $D/System/Library/Extensions/ || true
           find $D -type f
+
+      # iDroid's GPU host from the gpu-host job's cache; a miss builds the app without.
+      - id: gpuhost
+        uses: actions/cache/restore@v4
+        with:
+          path: androgpu/reims/build/gpu/host
+          key: gpu-host-${{ hashFiles('androgpu/reims/**') }}
+      - name: GPU host into the app
+        run: |
+          H=androgpu/reims/build/gpu/host
+          if [ -f $H/bin/gpu-host ]; then
+            mkdir -p app/src/main/jniLibs/arm64-v8a
+            cp $H/bin/gpu-host app/src/main/jniLibs/arm64-v8a/libgpuhost.so
+            cp $H/bin/reims-vgpu-compile app/src/main/jniLibs/arm64-v8a/libreims_vgpu_compile.so
+            cp $H/lib/libreims_vgpu.so app/src/main/jniLibs/arm64-v8a/
+            ls -la app/src/main/jniLibs/arm64-v8a/
+          else
+            echo "no GPU host: the app boots iOS on the CPU"
+          fi
 
       - name: Build the Rust app (libandroi.so)
         working-directory: rust
@@ -92,6 +113,26 @@ jobs:
   # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in
   # self-test first, then a real iOS 18 program from the restore ramdisk (fetched from Apple,
   # never stored or uploaded: only androk's log is kept).
+  # iDroid's GPU host for Android (androgpu/reims), on every branch, cached by its sources.
+  gpu-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: gpuhost
+        uses: actions/cache@v4
+        with:
+          path: androgpu/reims/build/gpu/host
+          key: gpu-host-${{ hashFiles('androgpu/reims/**') }}
+      - name: GPU host (reims-vgpu, metal2vulkan, gpu-host)
+        if: steps.gpuhost.outputs.cache-hit != 'true'
+        run: |
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/*/ 2>/dev/null | sort -V | tail -1)
+          export ANDROID_NDK="${NDK%/}"
+          git config --global user.name ci; git config --global user.email ci@localhost
+          androgpu/reims/scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          (cd androgpu/reims/work/src/reims-vgpu && rustup target add aarch64-linux-android)
+          RVG_COMMITTED_METALLIBS=1 androgpu/reims/scripts/build-gpu.sh lib host
+
   # androgpu's Metal driver for iOS: built with Xcode, cached by its sources' hash.
   gpu-bundle:
     runs-on: macos-latest
@@ -103,11 +144,16 @@ jobs:
           path: |
             androgpu/bundle/out
             androaudio/out
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
           enableCrossOsArchive: true
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
-        run: androgpu/bundle/build.sh && androaudio/build.sh
+        run: |
+          androgpu/bundle/build.sh && androaudio/build.sh
+          git config --global user.name ci; git config --global user.email ci@localhost
+          # iDroid's bundle: a failure leaves it out, not the drivers above.
+          (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
   androk:
     runs-on: ubuntu-24.04-arm
@@ -203,7 +249,8 @@ jobs:
           path: |
             androgpu/bundle/out
             androaudio/out
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
           enableCrossOsArchive: true
       - name: Install the iOS drivers (GPU, audio)
         if: steps.gpubundle.outputs.cache-hit == 'true'
@@ -212,6 +259,7 @@ jobs:
           cp -R androgpu/bundle/out/AndroiGPU.bundle iosroot/System/Library/Extensions/
           mkdir -p iosroot/Library/Audio/Plug-Ins/HAL
           cp -R androaudio/out/AndroiAudio.driver iosroot/Library/Audio/Plug-Ins/HAL/
+          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle iosroot/System/Library/Extensions/ || true
           ls -la iosroot/System/Library/Extensions/AndroiGPU.bundle
 
       - name: Check the iOS files
