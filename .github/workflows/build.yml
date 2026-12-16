@@ -291,15 +291,16 @@ jobs:
             # launchd bootstraps ~600 jobs before it answers xpcproxy: slow under --trace.
             t=20; [ "$cmd" = /sbin/launchd ] && t=90
             # Guard: kill the guest before the runner runs out of memory (a dead runner loses every log).
-            ( while sleep 5; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
+            ( while sleep 5; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; for p in $(pgrep -f 'androk/target/release/androk'); do echo "  pid $p $(grep -h 'VmRSS\|RssShmem' /proc/$p/status | tr -s ' \n' ' ')"; done; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; tail -c 200000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 150 > memlow.txt; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
             guard=$!
             timeout -s 38 $t androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
-            kill $guard; tail -n 4 mem.log; df -h . | tail -1
+            kill $guard; tail -n 12 mem.log; df -h . | tail -1
+            [ -f memlow.txt ] && { echo "--- trace when memory ran low"; cut -c1-220 memlow.txt; rm memlow.txt; }
             echo "exit code: $?"; tail -n 5 stage3.out
             pkill -f 'androk/target/release/androk' || true # processes launchd spawned
             grep -a 'posix_spawn\|reboot\|wait4\|^\[[0-9]*\] exit\|abort\|crash\|androk 0\|missing' stage3.log | grep -v map_with_linking | head -80
-            grep -v 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
-            grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
+            grep -av 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
+            grep -a 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
             grep -A1 'androk: thread ' stage3.log | head -40
             grep -a 'datagram:' stage3.log | cut -c1-400 | awk '!s[$0]++' | head -150
             mv stage3.out "stage3-$(basename ${cmd%% *}).out"
