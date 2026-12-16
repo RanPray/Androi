@@ -26,6 +26,7 @@
             android:launchMode="singleTask"
             android:screenOrientation="portrait">
             <meta-data android:name="android.app.lib_name" android:value="androi" />
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
