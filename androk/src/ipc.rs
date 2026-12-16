@@ -181,6 +181,12 @@ pub fn set_gid(g: u32) { k().tasks[me()].gid = g; }
 pub fn set_init_pid(pid: i32) { k().init_pid = pid; }
 pub fn init_pid() -> i32 { k().init_pid }
 
+/// task_for_pid / task_name_for_pid: a port for the task of host pid `pid` (0: none).
+pub fn task_port_of_pid(pid: i32) -> u32 {
+    let _g = lock();
+    match k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) { Some(t) => kernel_port_with(Kobj::Task, t as u64), None => 0 }
+}
+
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 /// A thread's port goes with the thread: its name and the port are free again.
@@ -587,8 +593,13 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // task_info(flavor, count): zeroes of the asked size, with what dyld and libc read.
         (Kobj::Task, 3405) => {
             let (flavor, cap) = (arg(msg, 0), arg(msg, 1));
-            if flavor != 17 && flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
-            Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
+            if flavor == 15 { // TASK_AUDIT_TOKEN: auid, euid, egid, ruid, rgid, pid, asid, pidversion
+                let pid = if kt.pid == k().init_pid { 1 } else { kt.pid as u32 };
+                Reply::simple(0, &counted(vec![kt.uid, kt.uid, kt.gid, kt.uid, kt.gid, pid, 100000, 1], cap))
+            } else {
+                if flavor != 17 && flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
+                Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
+            }
         }
         (Kobj::Host | Kobj::HostPriv, 225 | 228) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag, _multiuser_config_flags
         // mach_ports_register3: three port descriptors, kept for mach_ports_lookup3 here and in

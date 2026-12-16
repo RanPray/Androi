@@ -331,6 +331,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
         33..=39 => OK,                       // semaphores: one thread, nothing to wait for
+        44 | 45 => { // task_name_for_pid, task_for_pid(task, pid, *name): launchd watches its jobs (after iDroid)
+            let name = ipc::task_port_of_pid(host_pid(a[1] as i32));
+            unsafe { *(a[2] as *mut u32) = name };
+            if name != 0 { OK } else { 5 } // KERN_FAILURE
+        }
         // mk_timer: a port that gets a message at the armed time. Each arm or cancel bumps the
         // timer's generation; a sleeping arm whose generation is gone does nothing.
         91 => new_port(),
@@ -566,8 +571,18 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         200 => { let p = path(a[0], true)?; host(unsafe { libc::truncate(p.as_ptr(), a[1] as i64) } as i64) }
         201 => host(unsafe { libc::ftruncate(fd, a[1] as i64) } as i64),
         344 => getdirentries(fd, a[1], a[2], a[3]),
-        // getattrlist, getattrlistbulk, fgetattrlist: not offered, so libc falls back to stat and readdir.
-        220 | 228 | 461 | 476 => Err(ENOTSUP),
+        // getattrlist(path, list, buf, size, opts), fgetattrlist(fd, ...), getattrlistat(dirfd, path, ...).
+        // FSOPT_NOFOLLOW (1) and FSOPT_NOFOLLOW_ANY (0x800) keep a final link.
+        220 | 476 => {
+            let i = if n == 476 { 1 } else { 0 };
+            let follow = a[i + 4] & 0x801 == 0;
+            let h = if n == 476 { at(a[0], a[1], follow)? } else { path(a[0], follow)? };
+            let hp = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(h.as_bytes()));
+            let g = fs().guest(&hp);
+            crate::attrlist::getattrlist(&hp, &g, a[i + 1], a[i + 2], a[i + 3], a[i + 4], follow).map(|v| (v, 0))
+        }
+        228 => { let hp = fd_path(fd)?; let g = fs().guest(&hp); crate::attrlist::getattrlist(&hp, &g, a[1], a[2], a[3], a[4], true).map(|v| (v, 0)) }
+        461 => Err(ENOTSUP), // getattrlistbulk: libc falls back to readdir
         345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         133 | 413 => { // sendto
@@ -1063,6 +1078,8 @@ fn proc_info(a: [u64; 8]) -> R {
         }
         (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
         (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
+        (2, 20) => { let mut b = [0u8; 40]; b[0] = 1; b[8] = 2; out(&b) } // PROC_PIDCOALITIONINFO: resource and jetsam coalitions (after iDroid)
+        (2, 24 | 25) => Err(3), // exit reasons: none yet (ESRCH)
         (5, _) | (8, _) => ok(0), // setcontrol (thread name, ...), dirtycontrol: nothing kept
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
