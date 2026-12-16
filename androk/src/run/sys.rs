@@ -740,6 +740,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             Ok((0, 0))
         }
         // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
+        // PF_SYSTEM (kernel events, controls) and AF_ROUTE: a socket that is there and never speaks.
+        // configd's KernelEventMonitor gets no queue without one and its prime() crashes.
+        97 if a[0] == 32 || a[0] == 17 => {
+            let mut sv = [0i32; 2];
+            if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) } != 0 { return Err(host_err()); }
+            ok(sv[0] as u64) // shortcut: sv[1] stays open so reads wait; it leaks one fd per such socket
+        }
         97 => host(unsafe { libc::socket(if a[0] == 30 { libc::AF_INET6 } else { a[0] as i32 }, a[1] as i32, a[2] as i32) } as i64), // AF_INET6 is 30 on XNU
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
@@ -791,6 +798,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         24 | 25 => ok(crate::ipc::creds().0 as u64), // getuid, geteuid
         43 | 47 => ok(crate::ipc::creds().1 as u64), // getegid, getgid
         33 => { let p = path(a[0], true)?; host(unsafe { libc::access(p.as_ptr(), a[1] as i32) } as i64) }
+        54 if (a[1] >> 8) & 0xff == b'e' as u64 => ok(0), // kernel event filters (SIOCSKEVFILT ...): kept nowhere
         54 => Err(ENOTTY),
         58 => {
             let p = fs().host(cstr(a[0])?, false)?;
