@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -200,6 +200,13 @@ pub fn task_port_of_pid(pid: i32) -> u32 {
     match k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) { Some(t) => kernel_port_with(Kobj::Task, t as u64), None => 0 }
 }
 
+/// A send right standing for a descriptor (fileport): data is host pid << 32 | the host fd that keeps it open.
+pub fn fileport(data: u64) -> u32 { let _g = lock(); kernel_port_with(Kobj::Fileport, data) }
+/// What a fileport name of this task stands for.
+pub fn fileport_of(name: u32) -> Option<u64> {
+    let _g = lock();
+    match kobject(me(), name) { Some((Kobj::Fileport, d)) => Some(d as u64), _ => None }
+}
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 /// A thread's port goes with the thread: its name and the port are free again.
