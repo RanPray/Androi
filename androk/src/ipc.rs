@@ -467,7 +467,11 @@ fn receive(m: &Msg, id: u32) -> u64 {
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((m.options >> 24) & 7) as usize];
     let unlink = |p: &mut PortS| { p.head = unsafe { (*first).next }; if p.head == 0 { p.tail = 0; } p.count -= 1; };
     if len + tsize > m.rcv_size {
-        if m.options & 4 != 0 { unlink(p); shm::free(first as *mut u8); } // without MACH_RCV_LARGE the message is lost
+        // MACH_RCV_LARGE: the message stays queued and msgh_size says the size to ask for (the
+        // header with the trailer). Without it the message is lost.
+        if m.options & 4 != 0 {
+            if m.rcv_size >= 8 { unsafe { *((m.buf + 4) as *mut u32) = len + tsize } }
+        } else { unlink(p); shm::free(first as *mut u8); }
         return RCV_TOO_LARGE;
     }
     unlink(p);
@@ -513,8 +517,11 @@ pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32) 
     let id = id_of(me(), name);
     if id == 0 || k().ports[id as usize].head == 0 { return (RCV_TIMED_OUT, 0); }
     let m = Msg { options, buf, send_size: 0, rcv_size: size, rcv_name: name, header: [0; 6], timeout_ms: 0 };
+    let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize];
+    // Too large: the size to ask for, from the message still queued.
+    let need = unsafe { (*(k().ports[id as usize].head as *const MsgS)).len } + tsize;
     let r = receive(&m, id);
-    let used = if r == 0 { (unsafe { *((buf + 4) as *const u32) }) + [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize] } else { 0 };
+    let used = match r { 0 => (unsafe { *((buf + 4) as *const u32) }) + tsize, RCV_TOO_LARGE => need, _ => 0 };
     (r, used)
 }
 
@@ -842,6 +849,13 @@ mod tests {
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
         assert_eq!((out[3], out[5], out[6]), (port, 77, 0xabcd));
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2 | 0x100, 0, 128, port as u64, 0, 0, 0]), RCV_TIMED_OUT);
+
+        // MACH_RCV_LARGE: too small a buffer leaves the message queued and says the size needed.
+        buf[..7].copy_from_slice(&[19, 28, port, 0, 0, 78, 0xabcd]);
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 16, 4), (RCV_TOO_LARGE, 36));
+        assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 128, 4), (0, 36));
+        assert_eq!(out[5], 78);
     }
 }
 
