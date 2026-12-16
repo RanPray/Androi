@@ -226,7 +226,32 @@ pub fn drop_thread_port(name: u32) {
     k.ports[id].used = 0;
 }
 
-fn kernel_port_with(kind: Kobj, data: u64) -> u32 { let id = new_id(kind, data, -1); name_in(me(), id) }
+/// A port for a kernel object: the same object keeps its port (and so its name in this task),
+/// or each registry lookup would take a new name and fill the task's names (backboardd did).
+/// An iterator is new every time; io_object_release frees it (release_iterator).
+fn kernel_port_with(kind: Kobj, data: u64) -> u32 {
+    use std::collections::HashMap;
+    static SEEN: std::sync::Mutex<Option<HashMap<(u8, u64), u32>>> = std::sync::Mutex::new(None);
+    let key = (kind as u8, data);
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_with(HashMap::new);
+    let id = match seen.get(&key) {
+        Some(&id) if kind != Kobj::IoIterator && { let p = &k().ports[id as usize]; p.used != 0 && p.kobj == kind && p.kdata == data } => id,
+        _ => { let id = new_id(kind, data, -1); if kind != Kobj::IoIterator { seen.insert(key, id); } id }
+    };
+    name_in(me(), id)
+}
+
+/// mach_port_deallocate of an IOKit iterator (io_object_release): its name and port are free again.
+pub fn release_iterator(name: u32) {
+    let _g = lock();
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
+    let id = k().tasks[me()].names[i] as usize;
+    if id == 0 || k().ports[id].kobj != Kobj::IoIterator { return; }
+    k().tasks[me()].names[i] = 0;
+    k().ports[id].used = 0;
+}
 /// The kernel object a name of task t stands for.
 fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
     let id = id_of(t, name);
