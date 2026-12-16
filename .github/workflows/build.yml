@@ -297,6 +297,7 @@ jobs:
             timeout -s 38 $t sudo -E systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
             kill $guard; awk 'NR%5==1' mem.log | tail -n 30; df -h . | tail -1
             sudo dmesg | grep -i 'oom\|killed process' | tail -5
+            tr -cd '\11\12\15\40-\176' < stage3.log | grep -a 'androk: big' | head -20 | cut -c1-200
             for k in $(sudo dmesg | grep -o 'Killed process [0-9]*' | awk '{print $3}' | sort -u); do echo "--- killed pid $k"; tr -cd '\11\12\15\40-\176' < stage3.log | grep -a "^\[$k\]" | grep -av 'gettimeofday' | awk '!x[substr($0,1,60)]++' | head -40 | cut -c1-200; tr -cd '\11\12\15\40-\176' < stage3.log | grep -a "^\[$k\]" | tail -40 | cut -c1-200; done
             echo "--- trace tail"; tail -c 300000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 120 | cut -c1-220
             [ -f memlow.txt ] && { echo "--- trace when memory ran low"; cut -c1-220 memlow.txt; rm memlow.txt; }
