@@ -110,7 +110,7 @@ jobs:
       # (or the firmware) changes. The download and unpacking take most of a run otherwise.
       - name: Cached iOS files
         id: fw
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ramdisk
@@ -147,7 +147,18 @@ jobs:
           python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.n841ap.im4p dt.im4p
           mkdir -p iosroot/usr/standalone/androi
           $D --im4p dt.im4p iosroot/usr/standalone/androi/DeviceTree.bin && rm dt.im4p
+          chmod -R u+rX ramdisk iosroot # a few firmware files are mode 000: tar must read them
           df -h / | tail -1
+
+      # Saved now, before the boot below writes into the tree.
+      - name: Save iOS files to the cache
+        if: steps.fw.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ${{ steps.fw.outputs.cache-primary-key }}
 
       - name: Run /bin/expr 6 '*' 7 under androk
         run: |
