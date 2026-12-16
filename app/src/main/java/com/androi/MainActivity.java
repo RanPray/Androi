@@ -107,6 +107,68 @@ public class MainActivity extends NativeActivity {
     }
 
     private volatile boolean settings;
+    private static final int PICK_DRIVER = 8;
+    private String driverDir;
+    private volatile String driver;
+
+    /** Opens the file picker for a Vulkan driver .zip (Turnip and others, the AdrenoTools format). */
+    public void pickDriver(String dir) {
+        driverDir = dir;
+        runOnUiThread(() -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            try { startActivityForResult(i, PICK_DRIVER); } catch (Exception ignored) { }
+        });
+    }
+
+    /** The name of the driver imported since the last call, "" when the file was no driver, or null. */
+    public String pickedDriver() {
+        String d = driver;
+        driver = null;
+        return d;
+    }
+
+    /** Unpacks the zip into driverDir: meta.json's libraryName, or the first libvulkan_*.so. */
+    private String importDriver(Uri uri) {
+        java.io.File dir = new java.io.File(driverDir), tmp = new java.io.File(driverDir + ".new");
+        deleteTree(tmp);
+        tmp.mkdirs();
+        String lib = null, name = null;
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(getContentResolver().openInputStream(uri))) {
+            byte[] buf = new byte[1 << 16];
+            for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                if (e.isDirectory()) continue;
+                // Flat, by base name only: no path in the zip can leave the folder.
+                String n = new java.io.File(e.getName()).getName();
+                if (n.isEmpty() || n.startsWith(".")) continue;
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(tmp, n))) {
+                    for (int r; (r = z.read(buf)) > 0; ) o.write(buf, 0, r);
+                }
+                if (lib == null && n.startsWith("libvulkan_") && n.endsWith(".so")) lib = n;
+            }
+            java.io.File meta = new java.io.File(tmp, "meta.json");
+            if (meta.exists()) {
+                org.json.JSONObject m = new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(meta.toPath()), "UTF-8"));
+                String l = m.optString("libraryName", "");
+                if (!l.isEmpty() && new java.io.File(tmp, l).exists()) lib = l;
+                name = m.optString("name", "") + (m.has("driverVersion") ? " · " + m.optString("driverVersion") : "");
+            }
+        } catch (Exception e) { lib = null; }
+        if (lib == null) { deleteTree(tmp); return ""; }
+        if (name == null || name.trim().isEmpty()) name = lib;
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(tmp, "driver.txt"))) {
+            o.write((name.trim() + "\n" + lib + "\n").getBytes("UTF-8"));
+        } catch (Exception e) { deleteTree(tmp); return ""; }
+        deleteTree(dir);
+        return tmp.renameTo(dir) ? name.trim() : "";
+    }
+
+    private static void deleteTree(java.io.File f) {
+        java.io.File[] k = f.listFiles();
+        if (k != null) for (java.io.File c : k) deleteTree(c);
+        f.delete();
+    }
 
     @Override
     protected void onCreate(android.os.Bundle b) { super.onCreate(b); takeShortcut(getIntent()); }
@@ -181,6 +243,10 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_DRIVER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) driver = importDriver(data.getData());
+            return;
+        }
         if (request != PICK_IPSW || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         // Keep read access after restarts: the IPSW is read again when it is unpacked.

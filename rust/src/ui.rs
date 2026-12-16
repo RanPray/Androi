@@ -228,11 +228,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver }
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -400,6 +400,11 @@ impl Ui {
 
     /// Window focus: the file picker may have returned an IPSW.
     pub fn focus(&mut self) {
+        #[cfg(target_os = "android")]
+        if let Some(n) = crate::android::picked_driver() {
+            log::info!("GPU driver import: {n:?}");
+            self.toast(if n.is_empty() { "No Vulkan driver in this file" } else if crate::ios::running() { "Driver imported: used from the next start" } else { "Driver imported" });
+        }
         // The launcher's "Settings" shortcut: open the Settings tab, iOS keeps running.
         #[cfg(target_os = "android")]
         if crate::android::open_settings() {
@@ -573,6 +578,10 @@ impl Ui {
                 self.fw.save();
                 self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
+            Confirm::RemoveDriver => {
+                let _ = std::fs::remove_dir_all(crate::data_dir().join("driver"));
+                self.toast("GPU driver removed");
+            }
             Confirm::NewSerial => {
                 let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
                 let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
@@ -649,6 +658,11 @@ impl Ui {
                 crate::android::open_url("https://github.com/RanPray/Androi");
             }
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
+            Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
+            Action::ImportDriver => {
+                #[cfg(target_os = "android")]
+                crate::android::pick_driver(&crate::data_dir().join("driver").to_string_lossy());
+            }
             Action::CloseDialog => { self.confirm = None; self.dlg.set(0.0); }
             Action::Yes => {
                 let c = self.confirm.take();
@@ -1208,6 +1222,9 @@ impl Ui {
         ]);
         let toggles: Vec<Row> = TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))).collect();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        let mut gpu = vec![Row::Value("cpu", "Phone driver", crate::ios::driver().map_or("System".into(), |d| d.0), Action::ImportDriver)];
+        if crate::ios::driver().is_some() { gpu.push(Row::Danger("trash-2", "Remove driver", Action::RemoveDriver)); }
+        y = self.group(d, x, y, w, "GPU", &gpu);
         y = self.group(d, x, y, w, "FIRMWARE", &[
             Row::Value("file-up", "Import IPSW", String::new(), Action::Import),
             Row::Danger("trash-2", "Remove firmware", Action::DeleteFirmware),
@@ -1292,6 +1309,7 @@ impl Ui {
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
+            Confirm::RemoveDriver => ("Remove GPU driver?", "iOS uses the phone's own GPU driver from the next start.", "Remove"),
         };
         // While open, only the alert takes taps; a tap outside is Cancel.
         if self.confirm.is_some() { self.hits.clear(); self.hit(0.0, 0.0, self.w, self.h, Action::CloseDialog); }
