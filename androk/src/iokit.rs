@@ -534,9 +534,32 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
     let (ool_in, ool_in_size) = (rd.u64(), rd.u64());
     if ool_in != 0 && ool_in_size != 0 && ool_in_size <= 64 << 20 { inband = unsafe { std::slice::from_raw_parts(ool_in as *const u8, ool_in_size as usize) }.to_vec(); }
     let (inband_out, scalar_out) = (rd.u32(), rd.u32().min(16));
+    let (ool_out, ool_out_size) = (rd.u64(), rd.u64());
     let cls = reg()[n].cls.as_str();
     let mut oscal = vec![0u64; scalar_out as usize];
     let mut obytes: Vec<u8> = vec![];
+    // IOSurfaceRoot: create (0) from the properties dictionary, the rest in iosurface; a lock
+    // result larger than the inband room goes to the caller's out-of-line buffer.
+    if cls == "IOSurfaceRoot" {
+        if async_call { return Out::ok().inband(&[]).u32(scalar_out).u64(0); } // notifications: accepted, never fired
+        use crate::iosurface as ios;
+        let r = if sel == 0 {
+            match unserialize(&inband) {
+                Some(d) => { let mut p = ios::props(&d); if ios::layout(&mut p) { ios::create(p) } else { Err(if p.fmt >> 24 == b'&' as u32 { ios::UNSUPPORTED } else { ios::BAD_ARGUMENT }) } }
+                None => Err(ios::BAD_ARGUMENT),
+            }
+        } else { ios::method(sel, &scalars, &inband, &mut oscal) };
+        let b = match r { Ok(b) => b, Err(e) => { log(&format!("androk: IOSurface method {sel}: {e:#x}")); return Out::err(e); } };
+        let mut ool_written = 0u64;
+        if b.len() > inband_out as usize {
+            if ool_out == 0 || (b.len() as u64) > ool_out_size { return Out::err(NO_SPACE); }
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ool_out as *mut u8, b.len()) };
+            ool_written = b.len() as u64;
+        } else { obytes = b; }
+        let mut o = Out::ok().inband(&obytes).u32(scalar_out);
+        for s in oscal { o = o.u64(s); }
+        return o.u64(ool_written);
+    }
     match (cls, sel) {
         // aks_get_lock_state: no passcode (2), unlocked since boot (4).
         ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
@@ -564,7 +587,20 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         ("IOMobileFramebufferShim", 29) => { obytes.extend((1792.0f32 / 326.0).to_le_bytes()); obytes.extend((828.0f32 / 326.0).to_le_bytes()); }
         ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
         ("IOMobileFramebufferShim", 4) => { static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
-        ("IOMobileFramebufferShim", 5 | 6) => {} // SwapEnd: shown nowhere yet
+        // SwapEnd: the swap id at 0x98, then each of 4 layers' surface id (iDroid's layout).
+        // shortcut: logged (the first frames, then every 60th), shown nowhere until the app reads them
+        ("IOMobileFramebufferShim", 5 | 6) => {
+            let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            let swap = w(0x98);
+            if swap <= 5 || swap % 60 == 0 {
+                for l in 1..=4 {
+                    let id = w(0x98 + 4 * l);
+                    let Some((p, px)) = (id != 0).then(|| crate::iosurface::pixels(id)).flatten() else { continue };
+                    let lit = unsafe { std::slice::from_raw_parts(px as *const u8, (p.bpr * p.h) as usize) }.iter().filter(|&&b| b != 0).count();
+                    log(&format!("androk: frame {swap} layer {l} surface {id} {}x{} fmt {:#x}: {lit} nonzero bytes", p.w, p.h, p.fmt));
+                }
+            }
+        }
         // The volume role (APFS_VOL_ROLE_*, u16) by index, in the order of storage().
         ("AppleAPFSContainer", 9) if inband.len() >= 4 => {
             const ROLES: [u16; 7] = [0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140];
