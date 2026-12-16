@@ -885,7 +885,7 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     if perm & 0x20000 == 0 {
         let at = offset & !0x3fff;
         unsafe {
-            copy_readable(at, shm::BASE + off, size);
+            copy_readable(at, shm::BASE + off, size, true);
             // The owner keeps its own access: the entry's rights are for whoever maps it.
             let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
             if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
@@ -904,12 +904,21 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
 
 /// Copies the pages of [from, from + size) that can be read: a file mapped past its end has pages
 /// that would raise SIGBUS (logd's log files), and those stay zero, as a read of them never comes.
-fn copy_readable(from: u64, to: u64, size: u64) {
+/// `to` is fresh anonymous memory, or (`shared`) pages of the kernel file.
+fn copy_readable(from: u64, to: u64, size: u64, shared: bool) {
+    let mut buf = vec![0u8; 0x4000];
     for o in (0..size).step_by(0x4000) {
         let n = (size - o).min(0x4000) as usize;
-        let local = libc::iovec { iov_base: (to + o) as *mut libc::c_void, iov_len: n };
+        let local = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: n };
         let remote = libc::iovec { iov_base: (from + o) as *mut libc::c_void, iov_len: n };
-        unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        let got = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        // Zero (or unreadable) pages are punched out of the shared file instead of written:
+        // big reservations nobody touched (biomed's) would otherwise fill RAM with zeroes.
+        if got <= 0 || buf[..got as usize].iter().all(|&b| b == 0) {
+            if shared { unsafe { libc::fallocate(shm::fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, (to + o - shm::BASE) as i64, n as i64) }; }
+        } else {
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), (to + o) as *mut u8, got as usize) };
+        }
     }
 }
 
@@ -974,7 +983,7 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
-    copy_readable(src, at, size);
+    copy_readable(src, at, size, false);
     unsafe { libc::mprotect(at as _, size as usize, cur) };
     #[cfg(target_arch = "aarch64")]
     if cur & 4 != 0 { crate::run::clear_cache(at, size); }
