@@ -249,7 +249,10 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     // shortcut: no user client yet; the trace shows what Metal asks of it next.
     let res = b.nodes.iter().position(|n| n.cls == "IOResources");
     // With the app's GPU host (ANDROI_GPU), iDroid's path: reims-vgpu's bundle on RgfxAccelerator (gpu.rs).
-    let (cls, plugin, class) = if crate::gpu::present() { ("RgfxAccelerator", "reims-graphics", "RgfxMetalDevice") } else { ("AndroiAccelerator", "AndroiGPU", "AndroiMetalDevice") };
+    // Without it, no accelerator at all: Metal finds no device and CoreAnimation draws with its
+    // CPU renderer (SWContext), as on Bergamota. AndroiGPU comes back here once it draws.
+    if !crate::gpu::present() { return b.nodes; }
+    let (cls, plugin, class) = ("RgfxAccelerator", "reims-graphics", "RgfxMetalDevice");
     b.add(cls, cls, &[cls, "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOClass", st(cls)), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
             ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class))]), res);
