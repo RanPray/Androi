@@ -330,7 +330,15 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
         16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
-        33..=39 => OK,                       // semaphores: one thread, nothing to wait for
+        // Mach semaphores: signal, signal_all, signal_thread, wait, wait_signal, timedwait, timedwait_signal.
+        33 | 35 => ipc::sem_signal(a[0] as u32, false),
+        34 => ipc::sem_signal(a[0] as u32, true),
+        36 => ipc::sem_wait(a[0] as u32, None),
+        37 => { ipc::sem_signal(a[1] as u32, false); ipc::sem_wait(a[0] as u32, None) }
+        38 | 39 => {
+            let (sec, ns) = if n == 38 { (a[1], a[2]) } else { ipc::sem_signal(a[1] as u32, false); (a[2], a[3]) };
+            ipc::sem_wait(a[0] as u32, Some(std::time::Duration::new(sec as u32 as u64, ns as u32)))
+        }
         44 | 45 => { // task_name_for_pid, task_for_pid(task, pid, *name): launchd watches its jobs (after iDroid)
             let name = ipc::task_port_of_pid(host_pid(a[1] as i32));
             unsafe { *(a[2] as *mut u32) = name };
