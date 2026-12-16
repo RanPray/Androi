@@ -86,6 +86,7 @@ pub fn boot(androk: PathBuf) {
         line(&format!("timezone links reset (/var is {})", if var_link { "a link" } else { "a folder" }));
         for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
             if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
+                writable(&tz); // iOS leaves it read-only: removing needs the owner's write bit
                 let _ = std::fs::remove_dir_all(&tz);
                 let _ = std::fs::create_dir_all(&tz);
                 let _ = std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", tz.join("localtime"));
@@ -177,6 +178,15 @@ static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// Starts the GPU's host (androgpu/reims: gpu-host, beside androk among the app's native
 /// libraries) and waits for its socket, which it opens once it has a device. None: no host in
 /// this build, or no GPU it takes; iOS then boots without Metal. Its log is gpu-host.log.
+/// Gives every folder under `p` the owner's rwx (iOS made some read-only; androk is not root).
+fn writable(p: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::symlink_metadata(p) else { return };
+    if !m.is_dir() { return; }
+    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() { writable(&e.path()); }
+}
+
 /// The user chose the CPU renderer in Settings (file data/renderer): no GPU host, no notice.
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
