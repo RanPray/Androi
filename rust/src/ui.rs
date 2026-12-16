@@ -662,6 +662,7 @@ impl Ui {
                 self.nav(Screen::Boot, self.tab, Nav::Fade);
             }
             Action::CloseBoot => {
+                crate::ios::stop();
                 #[cfg(target_os = "android")]
                 crate::android::immersive(false, false);
                 self.nav(Screen::Main, self.tab, Nav::Fade);

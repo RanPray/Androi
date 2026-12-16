@@ -1,5 +1,6 @@
 //! Preparing the firmware and starting iOS, each on a thread of its own; the UI reads `status()`.
-//! Stage 2 boots as far as androk goes: its self-test, then `/bin/expr 6 '*' 7` from the ramdisk.
+//! Starting iOS: androk's self-test, then launchd from the prepared root. The frames backboardd
+//! presents come over the panel socket (androk/src/panel.rs) and the boot screen shows them.
 
 use crate::prep::{self, Step};
 use std::io::{BufRead, Write};
@@ -76,16 +77,23 @@ pub fn boot(androk: PathBuf) {
     std::thread::spawn(move || {
         let log = crate::data_dir().join("androk.log");
         let _ = std::fs::remove_file(&log);
-        let root = dir().join("ramdisk");
+        let root = dir().join("root");
+        let panel = crate::data_dir().join("panel.sock");
+        let _ = std::fs::remove_file(&panel);
+        std::thread::spawn({ let p = panel.clone(); move || watch(p) });
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
-            vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/bin/expr".into(), "6".into(), "*".into(), "7".into()],
+            vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
         ];
         let mut code = 0;
         for args in runs {
             line(&format!("$ androk {}", args.iter().filter(|a| !a.contains('/') || a.starts_with("/bin")).cloned().collect::<Vec<_>>().join(" ")));
-            code = match std::process::Command::new(&androk).args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            if code != 0 || !busy() { break; }
+            let mut cmd = std::process::Command::new(&androk);
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
+                    *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
                     let t = std::thread::spawn(move || if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { line(&l); } });
                     if let Some(o) = c.stdout.take() { for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { line(&l); } }
@@ -97,6 +105,42 @@ pub fn boot(androk: PathBuf) {
             line(&format!("exit code {code}"));
             log::info!("androk ended with {code}");
         }
-        set(Phase::Ended(code));
+        *CHILD.lock().unwrap() = None;
+        if busy() { set(Phase::Ended(code)); }
     });
+}
+
+/// androk's process group while it runs.
+static CHILD: Mutex<Option<i32>> = Mutex::new(None);
+
+/// Ends iOS: every androk process of the boot (launchd's children are in its process group).
+/// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites
+pub fn stop() {
+    if let Some(pid) = CHILD.lock().unwrap().take() { unsafe { libc::kill(-pid, libc::SIGKILL); } }
+    if busy() { set(Phase::Ended(-9)); }
+    *SCREEN.lock().unwrap() = None;
+}
+
+/// The newest frame iOS presented: width, height, sequence, RGBA.
+pub struct Screen { pub w: u32, pub h: u32, pub seq: u32, pub px: Vec<u8> }
+static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
+
+/// Takes the newest frame, if one came since the last call.
+pub fn take_frame() -> Option<Screen> { SCREEN.lock().unwrap().take() }
+
+/// Reads frames from the panel socket while iOS runs, connecting again when backboardd restarts.
+fn watch(path: PathBuf) {
+    use std::io::Read;
+    while busy() {
+        let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(std::time::Duration::from_millis(250)); continue };
+        let mut h = [0u8; 16];
+        while c.read_exact(&mut h).is_ok() {
+            let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
+            let (w, hh, seq) = (v(1), v(2), v(3));
+            if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
+            let mut px = vec![0u8; (w * hh * 4) as usize];
+            if c.read_exact(&mut px).is_err() { break; }
+            *SCREEN.lock().unwrap() = Some(Screen { w, h: hh, seq, px });
+        }
+    }
 }

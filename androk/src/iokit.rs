@@ -600,6 +600,10 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         ("IOMobileFramebufferShim", 5 | 6) => {
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
             let swap = w(0x98);
+            // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
+            if let Some((p, px)) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0).and_then(crate::iosurface::pixels) {
+                if p.bpe == 4 || p.bpr >= p.w * 4 { crate::panel::present(p.w as u32, p.h as u32, p.bpr as usize, px as *const u8, swap); }
+            }
             if swap <= 5 || swap % 60 == 0 {
                 for l in 1..=4 {
                     let id = w(0x98 + 4 * l);

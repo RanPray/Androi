@@ -19,7 +19,7 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
 pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
 /// Called when a message is queued here, so kevent can deliver it.
 pub static mut ON_QUEUE: fn() = || {};
-fn log(s: &str) { unsafe { LOG(s) } }
+pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
 
 /// Fixed names in every task.
 pub const TASK: u32 = 0x103;

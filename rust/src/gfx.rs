@@ -103,6 +103,8 @@ pub struct Renderer {
     blit_layout: wgpu::PipelineLayout,
     present_pipe: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     targets: Option<Targets>,
+    /// iOS's newest frame and its bind group, shown by `present` in place of the UI.
+    screen: Option<(Tex, wgpu::BindGroup)>,
     bufs: [Option<(wgpu::Buffer, u64)>; 7],
 }
 
@@ -211,7 +213,7 @@ impl Renderer {
         Renderer {
             device, queue, sampler, globals, u_down, u_h, u_v, u_present, atlas_tex,
             glass_bgl, blit_bgl, shape_bg, shape_pipe, glass_pipe, blur_pipe, copy_pipe, down_pipe,
-            blit_shader, blit_layout, present_pipe: None, targets: None, bufs: Default::default(),
+            blit_shader, blit_layout, present_pipe: None, targets: None, screen: None, bufs: Default::default(),
         }
     }
 
@@ -411,6 +413,19 @@ impl Renderer {
         self.queue.submit([enc.finish()]);
     }
 
+    /// iOS's frame (RGBA, `w` x `h`), shown from the next `present` on.
+    pub fn set_screen(&mut self, w: u32, h: u32, px: &[u8]) {
+        if !matches!(&self.screen, Some((t, _)) if t.tex.width() == w && t.tex.height() == h) {
+            let t = tex(&self.device, w, h, WORK_FORMAT, "ios screen");
+            let bg = self.blit_bg(&self.u_present, &t.view);
+            self.screen = Some((t, bg));
+        }
+        let t = &self.screen.as_ref().unwrap().0;
+        self.queue.write_texture(t.tex.as_image_copy(), px, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, t.tex.size());
+    }
+
+    pub fn clear_screen(&mut self) { self.screen = None; }
+
     /// Copies the last rendered frame to a screen (swapchain) view.
     pub fn present(&mut self, view: &wgpu::TextureView, format: wgpu::TextureFormat) {
         if !matches!(&self.present_pipe, Some((f, _)) if *f == format) {
@@ -430,7 +445,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             p.set_pipeline(&self.present_pipe.as_ref().unwrap().1);
-            p.set_bind_group(0, &t.bg_present, &[]);
+            p.set_bind_group(0, self.screen.as_ref().map_or(&t.bg_present, |s| &s.1), &[]);
             p.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);
