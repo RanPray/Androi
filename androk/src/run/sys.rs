@@ -820,13 +820,26 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         515 | 544 => {
             let ns = if n == 515 { a[3].saturating_mul(1000) } else { a[3] };
             let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
-            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, a[2] as u32, if ns != 0 { &ts as *const _ } else { std::ptr::null() }) };
+            // The low byte of op is the type: 2 UNFAIR_LOCK, 4 UNFAIR_LOCK64_SHARED; 3, 4, 6 are shared across processes.
+            let ty = a[0] & 0xff;
+            let flag = if matches!(ty, 3 | 4 | 6) { 0 } else { libc::FUTEX_PRIVATE_FLAG };
+            if ty == 2 { *ULOCK_WAITERS.lock().unwrap().entry(a[1]).or_insert(0) += 1; }
+            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAIT | flag, a[2] as u32, if ns != 0 { &ts as *const _ } else { std::ptr::null() }) };
             let e = if r < 0 { match std::io::Error::last_os_error().raw_os_error() { Some(libc::EAGAIN) => 0, Some(libc::ETIMEDOUT) => 60, _ => 4 } } else { 0 };
-            ulock_result(a[0], e)
+            // XNU returns the waiters that remain on an unfair lock: libplatform keeps the lock's
+            // waiters bit from it, and its unlock wakes the next one only then (after iDroid's bsd.cpp).
+            let left = if ty == 2 {
+                let mut m = ULOCK_WAITERS.lock().unwrap();
+                let n = m.get_mut(&a[1]).map_or(0, |c| { *c -= 1; *c });
+                if n <= 0 { m.remove(&a[1]); }
+                n.max(0) as u64
+            } else { 1 }; // a shared one reports one: at most a needless wake
+            if e == 0 && matches!(ty, 2 | 4) { ok(left) } else { ulock_result(a[0], e) }
         }
         516 => { // ulock_wake(op, addr): ULF_WAKE_ALL 0x100; ENOENT when nobody waited
             let all = a[0] & 0x100 != 0;
-            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, if all { i32::MAX } else { 1 }) };
+            let flag = if matches!(a[0] & 0xff, 3 | 4 | 6) { 0 } else { libc::FUTEX_PRIVATE_FLAG };
+            let r = unsafe { libc::syscall(libc::SYS_futex, a[1], libc::FUTEX_WAKE | flag, if all { i32::MAX } else { 1 }) };
             ulock_result(a[0], if r > 0 { 0 } else { ENOENT })
         }
         520 | 521 => {
@@ -1055,6 +1068,9 @@ fn psynch_mutexdrop(m: u64) -> R {
     unsafe { libc::syscall(libc::SYS_futex, g.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1, 0, 0, 0) };
     ok(0)
 }
+
+/// Waiters per unfair-lock address in this process.
+static ULOCK_WAITERS: std::sync::Mutex<std::collections::BTreeMap<u64, i32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn ulock_result(op: u64, err: i32) -> R {
     if err == 0 { ok(0) } else if op & 0x0100_0000 != 0 { ok((-(err as i64)) as u64) } else { Err(err) }
