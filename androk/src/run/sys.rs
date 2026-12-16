@@ -531,6 +531,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon { lf |= libc::MAP_ANONYMOUS; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
+    if len >= 256 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     if !anon && prot & 4 != 0 {
         // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
         // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
@@ -572,10 +573,10 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
         // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
-        // The sender keeps a duplicate open; the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
+        // The sender keeps a duplicate open (any number: F_DUPFD past RLIMIT_NOFILE is EINVAL); the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
         // shortcut: the duplicate stays open until the sender exits (no port-gone hook yet).
         430 => {
-            let d = unsafe { libc::fcntl(a[0] as i32, libc::F_DUPFD_CLOEXEC, 1500) };
+            let d = unsafe { libc::fcntl(a[0] as i32, libc::F_DUPFD_CLOEXEC, 0) };
             if d < 0 { return Err(super::host_err()); }
             let name = ipc::fileport((std::process::id() as u64) << 32 | d as u64);
             unsafe { *(a[1] as *mut u32) = name };

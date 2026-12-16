@@ -889,6 +889,7 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     let size = (size + 0x3fff) & !0x3fff;
     if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let Some(off) = shm::alloc_pages(size) else { return Reply::simple(6, &[]) }; // KERN_RESOURCE_SHORTAGE
+    if size >= 256 << 20 { log(&format!("androk: big memory entry {size:#x} perm {perm:#x}")); }
     if perm & 0x20000 == 0 {
         let at = offset & !0x3fff;
         unsafe {
@@ -949,6 +950,7 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     let _ = mask; // shortcut: alignment beyond 16 KiB is not honoured
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let obj = first_port(msg);
+    if size >= 256 << 20 { log(&format!("androk: big vm_map {size:#x} object {obj:#x}")); }
     let p = if obj == 0 {
         unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) }
     } else {
