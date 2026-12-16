@@ -97,15 +97,21 @@ jobs:
           (cd ../androk && cargo ndk -t arm64-v8a --platform 28 build --release)
           cp ../androk/target/aarch64-linux-android/release/androk ../app/src/main/jniLibs/arm64-v8a/libandrok.so
 
-      - name: Build debug and release APK
+      - name: Strip native libraries
+        run: |
+          # Debug symbols out: libreims_vgpu.so alone is 164 MB with them.
+          S=$(ls -d "$ANDROID_HOME"/ndk/*/ | sort -V | tail -1)toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+          for f in app/src/main/jniLibs/arm64-v8a/*.so; do "$S" --strip-unneeded "$f"; done
+          ls -la app/src/main/jniLibs/arm64-v8a/
+
+      - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug assembleRelease
+          ./gradlew --no-daemon assembleRelease
 
       - name: Collect APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/Androi-debug.apk
           cp app/build/outputs/apk/release/app-release.apk out/Androi.apk
           ls -la out
 
