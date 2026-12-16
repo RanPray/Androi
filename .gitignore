@@ -9,3 +9,5 @@ rust/target/
 app/src/main/jniLibs/
 androk/target/
 androgpu/bundle/out/
+rust/ios-drivers/
+androaudio/out/
