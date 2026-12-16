@@ -830,6 +830,7 @@ fn proc_info(a: [u64; 8]) -> R {
         }
         (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
         (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
+        (5, _) | (8, _) => ok(0), // setcontrol (thread name, ...), dirtycontrol: nothing kept
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
 }

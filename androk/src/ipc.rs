@@ -136,6 +136,7 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     let t = new_task_locked()?;
     let k = k();
     k.tasks[t].special = k.tasks[me()].special;
+    k.tasks[t].registered = k.tasks[me()].registered;
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
     for &(which, name) in ports { if (0..16).contains(&which) { k.tasks[t].special[which as usize] = id_of(me(), name); } }
     Some(t as i32)
@@ -498,7 +499,12 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
         }
         (Kobj::Host | Kobj::HostPriv, 225 | 228) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag, _multiuser_config_flags
-        (Kobj::Task, 3403) => Reply::simple(0, &[]), // mach_ports_register (shortcut: not kept for lookup)
+        // mach_ports_register3: three port descriptors, kept for mach_ports_lookup3 here and in
+        // tasks spawned later (launchd hands its port to boot tasks this way).
+        (Kobj::Task, 3403) => {
+            for i in 0..3 { kt.registered[i] = id_of(me(), u32_at(msg, 28 + 12 * i)); }
+            Reply::simple(0, &[])
+        }
         // No exception handlers: 32 null port descriptors, NDR, masksCnt 0 (after iDroid).
         (Kobj::Host | Kobj::HostPriv, 415) | (Kobj::Task, 3414) | (Kobj::Thread, 3614) => {
             let mut r = Reply::ports(&[0; 32], PORT_SEND);
@@ -506,7 +512,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             r
         }
         (Kobj::Host | Kobj::HostPriv, 414) | (Kobj::Task, 3413) | (Kobj::Thread, 3613) => Reply::simple(0, &[]), // set_exception_ports: kept nowhere
-        (Kobj::Task, 3404) => Reply::ports(&[0, 0, 0], PORT_SEND), // mach_ports_lookup3: none registered
+        (Kobj::Task, 3404) => { let r = kt.registered; Reply::ports(&r.map(|id| name_in(me(), id)), PORT_SEND) } // mach_ports_lookup3
         (Kobj::Task, 3409) => Reply::port(name_in(me(), kt.special.get(arg(msg, 0) as usize).copied().unwrap_or(0)), PORT_SEND), // task_get_special_port
         (Kobj::Task, 3410) => {
             // task_set_special_port(which, port): the port arrives as a descriptor.
