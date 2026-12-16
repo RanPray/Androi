@@ -299,6 +299,12 @@ pub fn call(m: &mut libc::mcontext_t) {
         let res = match r { Ok((v, _)) => format!("{v:#x}"), Err(e) => format!("errno {e}") };
         log(&format!("{}({:#x}, {:#x}, {:#x}, {:#x}) = {res}", crate::names::bsd(n), a[0], a[1], a[2], a[3]));
     }
+    // EEXIST from a path call, even untraced: a boot task that dies of it (tzinit's exit 17) is named.
+    else if r == Err(17) {
+        let s = |p: u64| cstr(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let (x0, x1) = match n { 57 | 9 | 128 => (s(a[0]), s(a[1])), 5 | 136 => (s(a[0]), String::new()), 465 => (s(a[0]), s(a[2])), 463 | 475 => (s(a[1]), String::new()), 444 => (s(a[1]), s(a[3])), _ => (String::new(), String::new()) };
+        log(&format!("androk: {} = EEXIST {x0} {x1}", crate::names::bsd(n)));
+    }
     match r {
         Ok((v0, v1)) => { x[0] = v0; x[1] = v1; m.pstate &= !CARRY; }
         Err(e) => { x[0] = e as u64; m.pstate |= CARRY; }
