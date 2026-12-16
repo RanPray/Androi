@@ -856,7 +856,8 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             if unsafe { libc::fstat(fd, &mut st) } == 0 && arg != 0 { put(arg, st.st_size as u64)?; }
             ok(0)
         }
-        48 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures, F_CHECK_LV
+        48 | 59 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures (F_ADDSIGS ...), F_CHECK_LV
+        45 | 51 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_BARRIERFSYNC, F_SPECULATIVE_READ
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
 }
