@@ -328,7 +328,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
-        16 | 24 => { let p = new_port(); unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct
+        16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
         18 | 19 | 21 | 25 | 41 | 42 => OK, // deallocate, mod_refs, insert_right, destruct, guard, unguard
         33..=39 => OK,                       // semaphores: one thread, nothing to wait for
         // mk_timer: a port that gets a message at the armed time. Each arm or cancel bumps the
