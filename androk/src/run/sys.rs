@@ -335,6 +335,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             unsafe { *(a[1] as *mut u64) = at };
             OK
         }
+        // purgable_control(task, addr, control, *state): memory is never purged, so every region stays nonvolatile (0)
+        11 => { if a[3] != 0 { unsafe { *(a[3] as *mut i32) = 0 } }; OK }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
         16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
@@ -361,8 +363,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         // timer's generation; a sleeping arm whose generation is gone does nothing.
         91 => new_port(),
         92 | 94 => { timer_gen(a[0] as u32); OK }
-        93 => {
-            let (name, deadline) = (a[0] as u32, a[1]);
+        93 | 95 => { // mk_timer_arm(name, deadline), mk_timer_arm_leeway(name, flags, deadline, leeway): leeway ignored
+            let (name, deadline) = (a[0] as u32, if n == 95 { a[2] } else { a[1] });
             let g = timer_gen(name);
             std::thread::spawn(move || {
                 let now = super::commpage::absolute_time();
