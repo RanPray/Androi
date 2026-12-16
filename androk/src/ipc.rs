@@ -761,6 +761,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
+        (Kobj::Task, 4813) => vm_remap(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
         _ => {
@@ -904,6 +905,44 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     };
     if p == libc::MAP_FAILED { return Reply::simple(3, &[]); } // KERN_NO_SPACE
     Reply::simple(0, &at.to_le_bytes())
+}
+
+/// The protection of the host mapping holding addr, from /proc/self/maps (0 when unmapped).
+fn prot_at(addr: u64) -> i32 {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    for l in maps.lines() {
+        let mut f = l.split_whitespace();
+        let (Some(r), Some(perm)) = (f.next(), f.next()) else { continue };
+        let Some((lo, hi)) = r.split_once('-') else { continue };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { continue };
+        if (lo..hi).contains(&addr) {
+            let b = perm.as_bytes();
+            return (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
+        }
+    }
+    0
+}
+
+/// mach_vm_remap(target; address, size, mask, flags, [src task], src_address, copy, inheritance)
+/// -> address, cur_protection, max_protection.
+/// shortcut: always a copy, within this task; a shared remap (writes seen at both addresses) needs iDroid's share_range
+fn vm_remap(task: usize, msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    let (addr, size, flags, src) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28));
+    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    let cur = prot_at(src);
+    if cur == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
+    copy_readable(src, at, size);
+    unsafe { libc::mprotect(at as _, size as usize, cur) };
+    #[cfg(target_arch = "aarch64")]
+    if cur & 4 != 0 { crate::run::clear_cache(at, size); }
+    let mut out = at.to_le_bytes().to_vec();
+    out.extend_from_slice(&cur.to_le_bytes());
+    out.extend_from_slice(&7i32.to_le_bytes());
+    Reply::simple(0, &out)
 }
 
 #[cfg(test)]
