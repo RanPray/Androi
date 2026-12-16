@@ -694,6 +694,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[0] == 1 { bytes(a[1] + 8, 4).copy_from_slice(&0u32.to_le_bytes()); }
             ok(0)
         }
+        268..=273 | 420 => posix_sem(n, a),
         266 | 267 => { // shm_open / shm_unlink: files in one shared directory (after iDroid)
             let name: Vec<u8> = cstr(a[0])?.iter().map(|&c| if c == b'/' { b'_' } else { c }).collect();
             let dir = fs().root.join("private/var/run/shm");
@@ -1123,6 +1124,55 @@ fn proc_info(a: [u64; 8]) -> R {
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
 }
+
+/// POSIX named semaphores (after iDroid's bsd_fs.cpp): a counter in a file beside the shm_open
+/// objects, waited on with a shared futex. The guest's sem_t* is the descriptor.
+/// sem_open 268, sem_close 269, sem_unlink 270, sem_wait 271, sem_trywait 272, sem_post 273,
+/// sem_wait_nocancel 420.
+fn posix_sem(n: u64, a: [u64; 8]) -> R {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    if n == 268 || n == 270 {
+        let name: Vec<u8> = cstr(a[0])?.iter().map(|&c| if c == b'/' { b'_' } else { c }).collect();
+        let dir = fs().root.join("private/var/run/shm");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut file = b"sem-".to_vec();
+        file.extend_from_slice(&name);
+        let hp = dir.join(std::ffi::OsStr::from_bytes(&file));
+        let c = std::ffi::CString::new(hp.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+        if n == 270 { return host(unsafe { libc::unlink(c.as_ptr()) } as i64); }
+        let (creat, excl) = (a[1] & 0x200 != 0, a[1] & 0x800 != 0); // O_CREAT, O_EXCL as XNU numbers them
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+        if fd >= 0 && creat && excl { unsafe { libc::close(fd) }; return Err(17); } // EEXIST
+        if fd >= 0 || !creat { return host(fd as i64); }
+        // Made under a private name and renamed in place once its value is in, so nobody opens a
+        // semaphore without one; a lost race opens the winner's.
+        let tmp = std::ffi::CString::new(format!("{}.{}", hp.display(), unsafe { libc::getpid() })).map_err(|_| EINVAL)?;
+        let t = unsafe { libc::open(tmp.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o666) };
+        if t < 0 { return Err(host_err()); }
+        let v = (a[3] as u32).to_le_bytes();
+        let ok = unsafe { libc::pwrite(t, v.as_ptr() as _, 4, 0) == 4 && libc::ftruncate(t, 4096) == 0 };
+        if ok && unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, tmp.as_ptr(), libc::AT_FDCWD, c.as_ptr(), 1) } == 0 { return ok_fd(t); }
+        unsafe { libc::close(t); libc::unlink(tmp.as_ptr()) };
+        return host(unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) } as i64);
+    }
+    if n == 269 { return host(unsafe { libc::close(a[0] as i32) } as i64); }
+    let m = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, a[0] as i32, 0) };
+    if m == libc::MAP_FAILED { return Err(EINVAL); }
+    let w = unsafe { AtomicU32::from_ptr(m as *mut u32) };
+    let r = match n {
+        273 => { w.fetch_add(1, SeqCst); crate::shm::wake_all(w); Ok(0) }
+        _ => loop {
+            let v = w.load(SeqCst);
+            if v > 0 { if w.compare_exchange(v, v - 1, SeqCst, SeqCst).is_ok() { break Ok(0); } continue; }
+            if n == 272 { break Err(35); } // EAGAIN
+            crate::shm::wait(w, 0, None);
+        },
+    };
+    unsafe { libc::munmap(m, 4096) };
+    r.and_then(ok)
+}
+
+fn ok_fd(fd: i32) -> R { ok(fd as u64) }
 
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
