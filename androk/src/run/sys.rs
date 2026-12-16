@@ -571,6 +571,31 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
+        // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
+        // The sender keeps a duplicate open; the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
+        // shortcut: the duplicate stays open until the sender exits (no port-gone hook yet).
+        430 => {
+            let d = unsafe { libc::fcntl(a[0] as i32, libc::F_DUPFD_CLOEXEC, 1500) };
+            if d < 0 { return Err(super::host_err()); }
+            let name = ipc::fileport((std::process::id() as u64) << 32 | d as u64);
+            unsafe { *(a[1] as *mut u32) = name };
+            ok(0)
+        }
+        431 => {
+            let v = ipc::fileport_of(a[0] as u32).ok_or(EINVAL)?;
+            let (pid, fd) = ((v >> 32) as i32, v as u32 as i32);
+            if pid == std::process::id() as i32 { return host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) } as i64); }
+            let pfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+            if pfd >= 0 {
+                let got = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pfd, fd, 0) } as i32;
+                unsafe { libc::close(pfd) };
+                if got >= 0 { return ok(got as u64); }
+            }
+            let path = std::ffi::CString::new(format!("/proc/{pid}/fd/{fd}")).unwrap();
+            let mut got = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+            if got < 0 { got = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) }; }
+            host(got as i64)
+        }
         // proc_info_extended_id(call, pid, flavor, flags, ext_id, arg, buffer, size): proc_info once the id matches. shortcut: the id is not checked against the pid
         545 => proc_info([a[0], a[1], a[2], a[5], a[6], a[7], 0, 0]),
         10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
