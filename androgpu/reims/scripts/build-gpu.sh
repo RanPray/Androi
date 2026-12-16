@@ -67,7 +67,7 @@ build_bundle() {
     local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
       -Wno-unused-parameter -I $COMPAT -I $SRC/src -I $RVG/crates/reims-vgpu-graphics/include"
     local OBJC="-fobjc-arc -Wno-unguarded-availability-new -Wno-deprecated-declarations \
-      -Wno-objc-protocol-method-implementation -include $COMPAT/RgfxIOSPrefix.h \
+      -Wno-objc-protocol-method-implementation -include $COMPAT/RgfxIOSPrefix.h -include $COMPAT/AndroiSDK26.h \
       -Wno-protocol -Wno-incomplete-implementation -Wno-objc-protocol-property-synthesis"
     local CORE="RgfxObjectModel RgfxCaps RgfxRingWriter RgfxSerializer RgfxEncoder RgfxWireLayout RgfxRegion
       RgfxReplyReader RgfxLibraryKey RgfxCompletionThread RgfxFunctionConstants RgfxBinaryArchiveFile
