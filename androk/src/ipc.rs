@@ -838,7 +838,7 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     if perm & 0x20000 == 0 {
         let at = offset & !0x3fff;
         unsafe {
-            std::ptr::copy_nonoverlapping(at as *const u8, (shm::BASE + off) as *mut u8, size as usize);
+            copy_readable(at, shm::BASE + off, size);
             // The owner keeps its own access: the entry's rights are for whoever maps it.
             let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
             if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
@@ -853,6 +853,17 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     r.body.extend(u32s(&[0, 1]));
     r.body.extend(size.to_le_bytes());
     r
+}
+
+/// Copies the pages of [from, from + size) that can be read: a file mapped past its end has pages
+/// that would raise SIGBUS (logd's log files), and those stay zero, as a read of them never comes.
+fn copy_readable(from: u64, to: u64, size: u64) {
+    for o in (0..size).step_by(0x4000) {
+        let n = (size - o).min(0x4000) as usize;
+        let local = libc::iovec { iov_base: (to + o) as *mut libc::c_void, iov_len: n };
+        let remote = libc::iovec { iov_base: (from + o) as *mut libc::c_void, iov_len: n };
+        unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+    }
 }
 
 /// mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
