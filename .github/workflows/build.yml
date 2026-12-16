@@ -290,7 +290,11 @@ jobs:
             echo "=== $cmd"
             # launchd bootstraps ~600 jobs before it answers xpcproxy: slow under --trace.
             t=20; [ "$cmd" = /sbin/launchd ] && t=90
+            # Guard: kill the guest before the runner runs out of memory (a dead runner loses every log).
+            ( while sleep 5; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
+            guard=$!
             timeout -s 38 $t androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
+            kill $guard; tail -n 4 mem.log; df -h . | tail -1
             echo "exit code: $?"; tail -n 5 stage3.out
             pkill -f 'androk/target/release/androk' || true # processes launchd spawned
             grep -a 'posix_spawn\|reboot\|wait4\|^\[[0-9]*\] exit\|abort\|crash\|androk 0\|missing' stage3.log | grep -v map_with_linking | head -80
