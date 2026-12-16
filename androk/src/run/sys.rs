@@ -582,6 +582,24 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         27 | 401 => msg(fd, a[1], a[2], false), // recvmsg
         28 | 402 => msg(fd, a[1], a[2], true),  // sendmsg
         98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
+        30 | 404 => { // accept, accept_nocancel: the peer's address in XNU's form
+            let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of_val(&ss) as u32;
+            let r = unsafe { libc::accept4(fd, &mut ss as *mut _ as _, &mut len, libc::SOCK_CLOEXEC) };
+            if r < 0 { return Err(host_err()); }
+            let s = unsafe { std::slice::from_raw_parts(&ss as *const _ as *const u8, len as usize) };
+            if len >= 2 { sockaddr_out(s, a[1], a[2])?; }
+            ok(r as u64)
+        }
+        31 | 32 => { // getpeername, getsockname
+            let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of_val(&ss) as u32;
+            let r = unsafe { if n == 31 { libc::getpeername(fd, &mut ss as *mut _ as _, &mut len) } else { libc::getsockname(fd, &mut ss as *mut _ as _, &mut len) } };
+            if r < 0 { return Err(host_err()); }
+            let s = unsafe { std::slice::from_raw_parts(&ss as *const _ as *const u8, len as usize) };
+            if len >= 2 { sockaddr_out(s, a[1], a[2])?; }
+            ok(0)
+        }
         104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         116 => {
             // gettimeofday(tv, tz, mach_time): 64-bit seconds and microseconds.

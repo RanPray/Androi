@@ -15,6 +15,8 @@ static PORT_OFFSET: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// This thread's port (the main thread keeps ipc::THREAD).
     static PORT: Cell<u32> = const { Cell::new(crate::ipc::THREAD) };
+    /// A workqueue thread's stack (from new_stack), freed when the thread ends.
+    static STACK: Cell<u64> = const { Cell::new(0) };
 }
 pub fn port() -> u32 { PORT.with(|p| p.get()) }
 
@@ -119,7 +121,7 @@ fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce
     let port = crate::ipc::thread_port();
     let me = pthread_of(base);
     let r = Regs { x: [me, port as u64, base + vm::PAGE, list, flags | TSD_BASE_SET, n], x18: me + TSD_OFFSET.load(Relaxed), sp, pc: WQ_START.load(Relaxed) };
-    spawn(r, port, init)
+    spawn(r, port, Box::new(move || { STACK.with(|s| s.set(base)); init() }))
 }
 
 fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
@@ -145,7 +147,11 @@ fn exit_thread() -> ! {
     if unsafe { libc::gettid() == libc::getpid() } {
         loop { unsafe { libc::pause() }; } // the main thread: exiting it would leave a zombie
     }
-    // shortcut: the host thread's own stack and thread-locals are not freed; fine while threads are few.
+    // Running on the signal stack now: the guest stack and the thread's port can go.
+    let base = STACK.with(|s| s.get());
+    if base != 0 { free_stack(base); }
+    crate::ipc::drop_thread_port(port());
+    // shortcut: the host thread's own stack and thread-locals are not freed; park workers when churn costs too much.
     unsafe { libc::syscall(libc::SYS_exit, 0) };
     unreachable!()
 }
