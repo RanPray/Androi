@@ -112,6 +112,10 @@ fn xattrs_of(p: &std::path::Path) -> Option<std::path::PathBuf> {
         d.is_dir().then(|| d.join(p.strip_prefix(up).unwrap()))
     })
 }
+/// Where a file's xattrs go: beside an existing tree, or a new one at the root.
+fn xattr_dir(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    xattrs_of(p).or_else(|| { let root = &fs().root; p.strip_prefix(root).ok().map(|r| root.join(".androk-xattr").join(r)) })
+}
 fn fd_path(fd: i32) -> Result<std::path::PathBuf, i32> { std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF) }
 
 /// getxattr: the value from `position`, or its size when `value` is null.
@@ -811,6 +815,112 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if r > 0 && a[3] != 0 { bytes(a[3], 144).fill(0); }
             host(r as i64)
         }
+        // A batch after iDroid's list: vectored I/O, poll/select, sockets, *at calls, xattr writes, ...
+        120 | 411 => host(unsafe { libc::readv(fd, a[1] as _, a[2] as i32) } as i64),
+        121 | 412 => host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64),
+        540 | 542 => host(unsafe { libc::preadv(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
+        541 | 543 => host(unsafe { libc::pwritev(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
+        230 | 417 => host(unsafe { libc::poll(a[0] as *mut libc::pollfd, a[1] as _, a[2] as i32) } as i64), // same bits below 0x40
+        93 | 407 => { // select: XNU's timeval is {i64 sec, i32 usec}
+            let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
+            let t = if a[4] == 0 { std::ptr::null_mut() } else {
+                unsafe { tv.tv_sec = *(a[4] as *const i64); tv.tv_usec = *((a[4] + 8) as *const i32) as i64; }
+                &mut tv as *mut libc::timeval
+            };
+            host(unsafe { libc::select(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, t) } as i64)
+        }
+        // pselect: shortcut: the signal mask is not applied, as no signals are delivered yet.
+        394 | 395 => host(unsafe { libc::pselect(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, a[4] as *const libc::timespec, std::ptr::null()) } as i64),
+        106 => host(unsafe { libc::listen(fd, a[1] as i32) } as i64),
+        134 => host(unsafe { libc::shutdown(fd, a[1] as i32) } as i64),
+        135 => {
+            let mut sv = [0i32; 2];
+            if unsafe { libc::socketpair(a[0] as i32, a[1] as i32, a[2] as i32, sv.as_mut_ptr()) } < 0 { return Err(host_err()); }
+            put(a[3], sv)?;
+            ok(0)
+        }
+        118 => { // getsockopt: SO_ERROR and SO_TYPE from the host; other options read zeroes
+            let (level, opt, val, lenp) = (a[1] as i32, a[2] as i32, a[3], a[4]);
+            if val == 0 || lenp == 0 { return ok(0); }
+            let cap = unsafe { *(lenp as *const u32) } as u64;
+            bytes(val, cap).fill(0);
+            if level == 0xffff && (opt == 0x1007 || opt == 0x1008) && cap >= 4 {
+                let (mut v, mut l) = (0i32, 4u32);
+                let o = if opt == 0x1007 { libc::SO_ERROR } else { libc::SO_TYPE };
+                if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, o, &mut v as *mut i32 as _, &mut l) } < 0 { return Err(host_err()); }
+                put(val, v)?;
+            }
+            ok(0)
+        }
+        131 => host(unsafe { libc::flock(fd, a[1] as i32) } as i64),
+        408 => bsd(95, a),  // fsync_nocancel
+        409 => bsd(98, a),  // connect_nocancel
+        348 => bsd(12, a),  // __pthread_chdir: shortcut: the whole process changes directory
+        349 => bsd(13, a),  // __pthread_fchdir
+        442 => bsd(6, a),   // guarded_close_np: guards are not kept
+        441 => bsd(5, [a[0], a[3], a[4], 0, 0, 0, 0, 0]),       // guarded_open_np(path, guard, guardflags, flags, mode)
+        485 => bsd(4, [a[0], a[2], a[3], 0, 0, 0, 0, 0]),       // guarded_write_np
+        486 => bsd(154, [a[0], a[2], a[3], a[4], 0, 0, 0, 0]),  // guarded_pwrite_np
+        487 => bsd(121, [a[0], a[2], a[3], 0, 0, 0, 0, 0]),     // guarded_writev_np
+        444 => ok(0), // change_fdguard_np
+        471 => { let (f, t) = (at(a[0], a[1], a[4] & 0x40 != 0)?, at(a[2], a[3], false)?); host(unsafe { libc::link(f.as_ptr(), t.as_ptr()) } as i64) }
+        467 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::chmod(p.as_ptr(), a[2] as u32) } as i64) }
+        466 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::access(p.as_ptr(), a[2] as i32 & 7) } as i64) }
+        468 | 34 | 35 => ok(0), // fchownat, chflags, fchflags: owners and flags are not kept
+        132 => { let p = path(a[0], true)?; host(unsafe { libc::mkfifo(p.as_ptr(), a[1] as u32) } as i64) }
+        488 => { // renameatx_np: RENAME_SWAP (2), RENAME_EXCL (4) as renameat2's EXCHANGE, NOREPLACE
+            let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?);
+            let fl = (if a[4] & 2 != 0 { 2 } else { 0 }) | (if a[4] & 4 != 0 { 1 } else { 0 });
+            host(unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), fl) })
+        }
+        462 | 517 => { // clonefileat, fclonefileat: a copy (CLONE_NOFOLLOW is 1)
+            let (from, to) = if n == 462 { (at(a[0], a[1], a[4] & 1 == 0)?, at(a[2], a[3], false)?) }
+                else { (std::ffi::CString::new(fd_path(fd)?.as_os_str().as_bytes()).map_err(|_| EINVAL)?, at(a[1], a[2], false)?) };
+            let (from, to) = (std::path::Path::new(std::ffi::OsStr::from_bytes(from.as_bytes())), std::path::Path::new(std::ffi::OsStr::from_bytes(to.as_bytes())));
+            if to.exists() { return Err(17); } // EEXIST
+            std::fs::copy(from, to).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(5)))?;
+            ok(0)
+        }
+        236 | 237 => { // setxattr, fsetxattr(.., value, size, position, options): into the side directory
+            let p = if n == 236 { fs().host(cstr(a[0])?, a[5] & 1 == 0)? } else { fd_path(fd)? };
+            let d = xattr_dir(&p).ok_or(ENOTSUP)?;
+            std::fs::create_dir_all(&d).map_err(|_| ENOTSUP)?;
+            let name = String::from_utf8_lossy(cstr(a[1])?).replace('/', "%2F");
+            std::fs::write(d.join(name), bytes(a[2], a[3])).map_err(|_| ENOTSUP)?;
+            ok(0)
+        }
+        238 | 239 => { // removexattr, fremovexattr(.., name, options)
+            let p = if n == 238 { fs().host(cstr(a[0])?, a[2] & 1 == 0)? } else { fd_path(fd)? };
+            let name = String::from_utf8_lossy(cstr(a[1])?).replace('/', "%2F");
+            std::fs::remove_file(xattrs_of(&p).ok_or(93)?.join(name)).map_err(|_| 93)?;
+            ok(0)
+        }
+        79 => { let (_, g) = ipc::creds(); if a[0] > 0 && a[1] != 0 { put(a[1], g)?; } ok(1) } // getgroups: one
+        80 | 243 | 285 | 354 | 358 | 203 | 204 | 250 | 482 | 178 | 179 | 180 | 100 => ok(0), // set*: kept nowhere; mlock, minherit; kdebug; getpriority 0
+        177 | 439 | 491 | 492 => Err(ENOTSUP), // kdebug_typefilter, kas_info, stackshots
+        52 => { if a[0] != 0 { put(a[0], 0u32)?; } ok(0) } // sigpending: none
+        53 => { if a[1] != 0 { bytes(a[1], 24).fill(0); put(a[1] + 16, 4u32)?; } ok(0) } // sigaltstack: SS_DISABLE
+        353 => { put(a[0], u32::MAX)?; ok(0) } // getauid: AU_DEFAUDITID
+        357 => { if a[0] != 0 { bytes(a[0], a[1]).fill(0); } ok(0) } // getaudit_addr
+        186 => { if a[1] != 0 { bytes(a[1], a[2]).fill(0); } ok(0) } // thread_selfcounts
+        49 => { if a[0] != 0 && a[1] >= 5 { bytes(a[0], 5).copy_from_slice(b"root\0"); } ok(0) } // getlogin
+        191 | 192 => ok(match a[1] { 1 => 32767, 2 | 4 => 255, 3 | 5 => 1024, 6 => 512, 7 | 8 => 1, _ => 0 }), // pathconf
+        65 => host(unsafe { libc::msync(a[0] as _, a[1] as usize, (a[2] & 3) as i32 | if a[2] & 0x10 != 0 { libc::MS_SYNC } else { 0 }) } as i64),
+        78 => { if a[2] != 0 { bytes(a[2], a[1].div_ceil(vm::PAGE)).fill(1); } ok(0) } // mincore: all resident
+        // psynch: pthread mutexes with waiters and condition variables (after iDroid's bsd.cpp).
+        301 => psynch_mutexwait(a[0]),
+        302 => psynch_mutexdrop(a[0]),
+        305 => { // cvwait(cv, lsgen, ugen, mutex, mugen, flags, sec, nsec): sleeps on U while it is ugen
+            let u = cv_useq(a[0]);
+            let ts = libc::timespec { tv_sec: a[6] as i64, tv_nsec: a[7] as i32 as i64 };
+            if a[3] != 0 { psynch_mutexdrop(a[3])?; } // the kernel hands a contended mutex on first
+            let r = unsafe { libc::syscall(libc::SYS_futex, u, libc::FUTEX_WAIT, a[2] as u32, if a[6] != 0 || a[7] != 0 { &ts as *const _ } else { std::ptr::null() }, 0, 0) };
+            if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ETIMEDOUT) { return Err(60); }
+            Err(4) // EINTR: libpthread takes it for a wakeup and settles the sequence words itself
+        }
+        // cvsignal and cvbroad wake every waiter: a spurious wakeup is allowed, a lost one is not.
+        303 | 304 => { unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) }; ok(0) }
+        312 => ok(0), // cvclrprepost
         117 => { if a[1] != 0 { bytes(a[1], 144).fill(0); } ok(0) } // getrusage: nothing counted
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
         _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
@@ -825,6 +935,40 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
 }
 
 /// ULF_NO_ERRNO (0x01000000): the error comes back as a negative value, not with the carry flag.
+/// A condition variable's U sequence word (its place depends on the cv's alignment bit).
+fn cv_useq(cv: u64) -> *mut u32 {
+    let bits = unsafe { ((cv + 12) as *const u32).read_unaligned() };
+    (cv + if (bits >> 29) & 1 != 0 { 24 } else { 32 }) as *mut u32
+}
+
+/// Grants a dropping thread hands to a waiter, per mutex address (this process's mutexes).
+static GRANTS: [(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU32); 256] = [const { (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU32::new(0)) }; 256];
+fn grant_slot(m: u64) -> Option<&'static std::sync::atomic::AtomicU32> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let start = (m >> 4) as usize % GRANTS.len();
+    for i in 0..GRANTS.len() {
+        let (addr, g) = &GRANTS[(start + i) % GRANTS.len()];
+        let cur = addr.load(SeqCst);
+        if cur == m || (cur == 0 && addr.compare_exchange(0, m, SeqCst, SeqCst).map_or_else(|v| v == m, |_| true)) { return Some(g); }
+    }
+    None
+}
+fn psynch_mutexwait(m: u64) -> R {
+    use std::sync::atomic::Ordering::SeqCst;
+    let g = grant_slot(m).ok_or(12)?;
+    loop {
+        let v = g.load(SeqCst);
+        if v > 0 { if g.compare_exchange(v, v - 1, SeqCst, SeqCst).is_ok() { return ok(0); } continue; }
+        unsafe { libc::syscall(libc::SYS_futex, g.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, 0, 0, 0, 0) };
+    }
+}
+fn psynch_mutexdrop(m: u64) -> R {
+    let g = grant_slot(m).ok_or(12)?;
+    g.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    unsafe { libc::syscall(libc::SYS_futex, g.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1, 0, 0, 0) };
+    ok(0)
+}
+
 fn ulock_result(op: u64, err: i32) -> R {
     if err == 0 { ok(0) } else if op & 0x0100_0000 != 0 { ok((-(err as i64)) as u64) } else { Err(err) }
 }
