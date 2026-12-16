@@ -172,6 +172,9 @@ jobs:
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
+          # iDroid's bundle uses the iOS 27 SDK's Metal (MTLForwardProgressUsage, minLOD): take the newest Xcode here.
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcrun --sdk iphoneos --show-sdk-version
           androgpu/bundle/build.sh && androaudio/build.sh
           git config --global user.name ci; git config --global user.email ci@localhost
           # iDroid's bundle: a failure leaves it out, not the drivers above.
