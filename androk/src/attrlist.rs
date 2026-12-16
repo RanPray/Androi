@@ -39,6 +39,21 @@ fn vtype(mode: u32) -> u32 {
     match mode & libc::S_IFMT { libc::S_IFREG => 1, libc::S_IFDIR => 2, libc::S_IFBLK => 3, libc::S_IFCHR => 4, libc::S_IFLNK => 5, libc::S_IFSOCK => 6, libc::S_IFIFO => 7, _ => 0 }
 }
 
+/// Inode to guest path, for fsgetpath (LaunchServices names files by fsid + inode).
+/// shortcut: only paths seen by getattrlist, cleared at 100k; upgrade to a host inode walk if lookups miss.
+static PATHS: std::sync::Mutex<Option<std::collections::HashMap<u64, Vec<u8>>>> = std::sync::Mutex::new(None);
+
+pub fn remember(ino: u64, guest: &[u8]) {
+    if guest.first() != Some(&b'/') { return; }
+    let mut g = PATHS.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    if m.len() > 100_000 { m.clear(); }
+    let p = if guest.len() > 1 && guest.ends_with(b"/") { &guest[..guest.len() - 1] } else { guest };
+    m.insert(ino, p.to_vec());
+}
+
+pub fn path_of(ino: u64) -> Option<Vec<u8>> { PATHS.lock().unwrap().as_ref()?.get(&ino).cloned() }
+
 /// `host` is the file on the host, `guest` its path as the guest names it. Err is an errno.
 pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, size: u64, opts: u64, follow: bool) -> Result<u64, i32> {
     let al = unsafe { std::slice::from_raw_parts(alist as *const u32, 6) };
@@ -46,6 +61,7 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
     let dir_only = guest.last() == Some(&b'/');
     let md = if follow || dir_only { std::fs::metadata(host) } else { std::fs::symlink_metadata(host) }.map_err(|e| crate::darwin::errno(e.raw_os_error().unwrap_or(2)))?;
     if dir_only && !md.is_dir() { return Err(20); } // ENOTDIR
+    remember(md.ino(), guest);
     let returned = common & 0x8000_0000 != 0;
     if !returned && (common & !CMN_KNOWN != 0 || dir & !DIR_KNOWN != 0 || file & !FILE_KNOWN != 0 || vol & !VOL_KNOWN != 0) { return Err(22); }
     let (rc, rv) = (common & CMN_KNOWN, vol & VOL_KNOWN);

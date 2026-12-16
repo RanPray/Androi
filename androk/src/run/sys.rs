@@ -1025,8 +1025,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             unsafe { libc::_exit(134) }
         }
         427 => {
-            // fsgetpath(buf, size, fsid, objid): not by inode yet.
-            Err(ENOTSUP)
+            // fsgetpath(buf, size, fsid, objid): inode looked up in paths getattrlist saw; root is 2.
+            let mut p = if a[3] == 2 { b"/".to_vec() } else { crate::attrlist::path_of(a[3]).ok_or(2)? };
+            p.push(0);
+            if p.len() as u64 > a[1] { return Err(63); } // ENAMETOOLONG
+            unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[0] as *mut u8, p.len()) };
+            ok(p.len() as u64)
         }
         // Sessions and ids: one process group per program, led by itself.
         147 | 81 | 151 | 310 => ok(pid() as u64), // setsid, getpgrp, getpgid, getsid
