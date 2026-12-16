@@ -560,7 +560,10 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Host | Kobj::HostPriv, 412) => {
             // host_get_special_port(node, which): 1 host, 2 host_priv, others as set (launchd sets them).
             let which = arg(msg, 1) as i32;
-            let name = match which { 1 => HOST, 2 => HOST_PRIV, w => name_in(me(), k().host_special.get(w as usize).copied().unwrap_or(0)) };
+            let name = match which {
+                1 => HOST, 2 => HOST_PRIV, 3 => kernel_port(Kobj::IoMain), // 3: HOST_IO_MAIN_PORT
+                w => { let id = k().host_special.get(w as usize).copied().unwrap_or(0); if id == 0 { log(&format!("androk: host special port {w} not set")); } name_in(me(), id) }
+            };
             Reply::port(name, PORT_SEND)
         }
         // task_info(flavor, count): zeroes of the asked size, with what dyld and libc read.
