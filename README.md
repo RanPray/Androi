@@ -29,11 +29,13 @@ once the kernel works. The phone's CPU runs iOS code directly: there is no CPU
 emulation and no virtual machine. A small kernel written in Rust, **androk**, will answer the system
 calls iOS makes, in the place of Apple's XNU kernel.
 
-> **Stage 2 in progress.** The app downloads the firmware (with Stop and Resume), decrypts and
-> unpacks it on the phone, and starts **androk**, which loads iOS programs and answers their system
-> calls. **iOS does not boot to a screen yet.** androk's first target is a single iOS command-line
-> program; the Home Screen is stage 4. Androi contains no Apple software: the app downloads the
-> firmware from Apple's servers, or you import your own copy.
+> **Version 1.0.0. iOS boots, but draws nothing yet.** The app downloads the firmware (with Stop
+> and Resume), decrypts and unpacks it on the phone, and starts **androk**. Under androk, launchd
+> starts about 360 iOS programs: the system daemons, backboardd, SpringBoard. backboardd opens the
+> display and starts its window server. **Nothing appears on screen yet**, because iOS draws only
+> with Metal, the GPU, and Androi's own GPU driver (**androgpu**) is at its start. Until then you
+> see the Androi boot screen. Androi contains no Apple software: the app downloads the firmware
+> from Apple's servers, or you import your own copy.
 
 <p align="center">
   <img src="docs/images/screens.png" alt="Androi screens: setup, device check, firmware, home, settings" width="100%">
@@ -54,18 +56,23 @@ calls iOS makes, in the place of Apple's XNU kernel.
 | [FAQ](docs/faq.md) | Emulator or not, root, App Store, iCloud, speed, battery, safety |
 | [Troubleshooting](docs/troubleshooting.md) | Share logs, a stopped download, failed preparation, a start that ends |
 | [Building](docs/building.md) | Build the APK and androk, screenshots, tests on arm64 Linux |
-| [Roadmap](docs/roadmap.md) | Stages 1 to 6 and what each needs |
+| [Roadmap](docs/roadmap.md) | Stages 1 to 8 and what each needs |
 
 ## Status
 
 | Stage | What | State |
 | --- | --- | --- |
 | 1 | Native app: Liquid Glass UI, setup, device check, firmware download and IPSW import, settings, Share logs | **done** |
-| 2 | Download with Stop and Resume; unpack the IPSW on the phone (AEA decryption, APFS, cryptexes); androk: Mach-O loader, seccomp traps, first system calls; boot screen; Share logs as a ZIP | **in progress**: preparation works (tested on a computer with the real IPSW); androk is tested on arm64 Linux in CI, not yet on a phone |
-| 3 | dyld and launchd: the first iOS processes | **started**: iOS command-line programs run to their end (`expr`, `cat`, `sed`, `mkdir`, `rm`); threads work; launchd starts as pid 1 and waits; next: events, processes |
-| 4 | SpringBoard: the Home Screen | planned |
-| 5 | Display, touch, sound; Metal through Vulkan | planned |
-| 6 | More firmware: other iOS versions, iPadOS | later |
+| 2 | Download with Stop and Resume; unpack the IPSW on the phone (AEA decryption, APFS, cryptexes); androk: Mach-O loader, seccomp traps, first system calls; boot screen; Share logs as a ZIP | **done** |
+| 3 | dyld and launchd: Mach messages between processes, `kevent`, `posix_spawn`, XPC | **done** (tested on arm64 Linux in CI) |
+| 4 | The daemons and SpringBoard: IOKit, notifyd, cfprefsd, MobileGestalt, runningboardd | **done** in CI: about 360 programs run, SpringBoard and backboardd stay running |
+| 5 | Display: IOSurface, the framebuffer (IOMobileFramebuffer), backboardd's window server | **in progress**: backboardd opens the display (828 x 1792) and starts its window server |
+| 6 | GPU: **androgpu**, Androi's own Metal driver for iOS, carried out on the phone's GPU with wgpu | **started**: iOS's Metal finds Androi's accelerator and loads the `AndroiGPU.bundle` driver |
+| 7 | Touch, keyboard, sound, sensors | planned |
+| 8 | More firmware: other iOS versions, iPadOS | later |
+
+androk has run in CI (arm64 Linux) so far. Version 1.0.0 is the first build to run it on phones:
+use **Share logs** after a start and send the ZIP, it shows how far iOS got.
 
 ## Requirements
 
@@ -216,6 +223,8 @@ Parts and works Androi includes or builds on:
 | AEA decryption (port of iDroid's `tools/fwprep/aea`, itself from blacktop/ipsw) | `rust/src/prep/aea.rs` | GPL-3.0 (iDroid); MIT, Copyright (c) 2018-2026 blacktop (`licenses/blacktop-ipsw-LICENSE.txt`) |
 | APFS reader (port of `reader.go` and decmpfs of go-apfs v1.0.34, with iDroid's fixes) | `rust/src/prep/apfs.rs` | Apache-2.0, blacktop/go-apfs (`licenses/go-apfs-LICENSE.txt`); GPL-3.0 (iDroid) |
 | LZBITMAP decoder (copied) and the PAC instruction rewrites (from pacstrip) | `rust/src/prep/lzbitmap.rs`, `androk/src/rewrite.rs` | MIT, Copyright (c) 2026 Moizes Sousa and the Bergamota contributors (`licenses/Bergamota-LICENSE.txt`) |
+| androk's Mach IPC, `kevent` and workloops (the event manager lane included), `ulock` waiter counts, port guards as contexts, IOKit registry and user clients, IOSurface (lock results, state page layout), `mach_vm_remap`, NECP and file locks: behaviour and layouts studied and ported | `androk/src/` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/` |
+| androgpu's accelerator service and device client sizes (IOGPU device info 0x218 bytes, configuration 0x40) | `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/gpu.cpp` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 
