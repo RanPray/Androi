@@ -136,7 +136,6 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     const IGNORE_ESTALE: u32 = 0x100;
     const INTERMEDIATE: u32 = 0x200;
     const END_OWNERSHIP: u32 = 0x20;
-    const DISCOVER_OWNER: u32 = 0x80;
     if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
     if e.ext[1] != 0 {
         let cur = unsafe { *(e.ext[1] as *const u64) };
@@ -148,7 +147,7 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     // the drain); its END_OWNERSHIP lets a parked request drive one again.
     if e.fflags & END_OWNERSHIP != 0 {
         if let Some(k) = list.iter_mut().find(|k| k.ev.filter == WORKLOOP && k.ev.ident == kq as u64 && k.ev.fflags & REQUEST != 0 && k.enabled) {
-            k.ev.fflags &= !DISCOVER_OWNER;
+            k.ev.ext[3] &= !0xffff_fffc;
             k.triggered = (k.ev.qos as u32 >> 8) & 0x3fff != 0;
             wake();
         }
@@ -170,7 +169,7 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
         k.ev = e;
         k.enabled = true;
         // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
-        let owned = e.fflags & DISCOVER_OWNER != 0 && e.ext[3] & 0xffff_fffc != 0;
+        let owned = e.ext[1] != 0 && e.ext[3] & 0xffff_fffc != 0;
         k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0 && !owned;
         return Ok(0);
     }
