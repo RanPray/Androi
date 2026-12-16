@@ -207,6 +207,11 @@ pub fn fileport_of(name: u32) -> Option<u64> {
     let _g = lock();
     match kobject(me(), name) { Some((Kobj::Fileport, d)) => Some(d as u64), _ => None }
 }
+/// pid_for_task: the host pid behind a task port.
+pub fn pid_of_task(name: u32) -> Option<i32> {
+    let _g = lock();
+    match kobject(me(), name) { Some((Kobj::Task, t)) => k().tasks.get(t as usize).filter(|t| t.used != 0).map(|t| t.pid), _ => None }
+}
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
 /// A thread's port goes with the thread: its name and the port are free again.
@@ -810,6 +815,8 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3215) if kdata == me() => Reply::ports(&[arg(msg, 0)], arg(msg, 1)),
         (Kobj::Task, 4813) => vm_remap(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
+        // kext_request: no kexts to load or list, as for a caller without the entitlement.
+        (Kobj::Host | Kobj::HostPriv, 425) => Reply::simple(46, &[]), // KERN_NOT_SUPPORTED
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
         _ => {
             log(&format!("androk: MIG {id} ({}) on {kind:?} port missing", crate::names::mig(id)));

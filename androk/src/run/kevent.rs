@@ -135,6 +135,8 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     const SYNC_WAKE: u32 = 0x8;
     const IGNORE_ESTALE: u32 = 0x100;
     const INTERMEDIATE: u32 = 0x200;
+    const END_OWNERSHIP: u32 = 0x20;
+    const DISCOVER_OWNER: u32 = 0x80;
     if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
     if e.ext[1] != 0 {
         let cur = unsafe { *(e.ext[1] as *const u64) };
@@ -142,6 +144,15 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     }
     let list = s.kqs.entry(kq).or_default();
     let at = list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == e.ident);
+    // XNU: no servicer thread while a thread owns the workloop (a dispatch_sync waiter that took
+    // the drain); its END_OWNERSHIP lets a parked request drive one again.
+    if e.fflags & END_OWNERSHIP != 0 {
+        if let Some(k) = list.iter_mut().find(|k| k.ev.filter == WORKLOOP && k.ev.ident == kq as u64 && k.ev.fflags & REQUEST != 0 && k.enabled) {
+            k.ev.fflags &= !DISCOVER_OWNER;
+            k.triggered = (k.ev.qos as u32 >> 8) & 0x3fff != 0;
+            wake();
+        }
+    }
     if e.fflags & (REQUEST | SYNC_WAKE | SYNC_WAIT) == 0 { return Ok(0); } // ownership updates
     if e.flags & EV_DELETE != 0 && e.fflags & SYNC_WAIT == 0 {
         return Ok(match at { Some(i) => { list.remove(i); wake(); 0 } None if e.fflags & SYNC_WAKE != 0 => 2, None => 0 });
@@ -158,7 +169,9 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     if e.fflags & REQUEST != 0 {
         k.ev = e;
         k.enabled = true;
-        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0; // no QoS: parked, drives no thread
+        // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
+        let owned = e.fflags & DISCOVER_OWNER != 0 && e.ext[3] & 0xffff_fffc != 0;
+        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0 && !owned;
         return Ok(0);
     }
     if e.fflags & SYNC_WAKE != 0 { k.triggered = true; wake(); return Ok(0); }
