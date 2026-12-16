@@ -203,7 +203,7 @@ fn statfs_out(st: &libc::statfs, out: u64) -> R {
 /// A socket address from XNU (len, family as bytes) to Linux (family as u16); unix paths go under the root.
 fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
     let d = bytes(a, len.max(2)).to_vec();
-    let fam = d[1] as u16;
+    let fam = if d[1] == 30 { 10 } else { d[1] as u16 }; // AF_INET6
     if fam == 1 {
         let end = d[2..].iter().position(|&c| c == 0).map_or(d.len(), |p| p + 2);
         let p = fs().host(&d[2..end], true)?;
@@ -220,7 +220,7 @@ fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
 fn sockaddr_out(s: &[u8], out: u64, lenp: u64) -> Result<(), i32> {
     if out == 0 || lenp == 0 { return Ok(()); }
     let fam = u16::from_le_bytes([s[0], s[1]]);
-    let mut v = vec![0u8, fam as u8];
+    let mut v = vec![0u8, if fam == 10 { 30 } else { fam as u8 }]; // AF_INET6
     if fam == 1 {
         let p = &s[2..s[2..].iter().position(|&c| c == 0).map_or(s.len(), |p| p + 2)];
         let root = fs().root.as_os_str().as_bytes();
@@ -364,6 +364,12 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             None => 15, // KERN_INVALID_NAME
         },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
+        88 => 46, // exclaves_ctl: KERN_NOT_SUPPORTED, as on a device without exclaves (the XR's A12)
+        40 => { // mach_port_get_attributes(task, name, flavor, info, *count): zeroes, as the MIG 3217 answer
+            let cap = unsafe { *(a[4] as *const u32) }.min(32);
+            unsafe { std::ptr::write_bytes(a[3] as *mut u32, 0, cap as usize) };
+            OK
+        }
         // shortcut: no notification is ever sent (same as the MIG 3213 stub); deliver dead-name and no-senders when a daemon needs them.
         77 => { if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } }; OK } // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
         43 => { // mach_generate_activity_id(task, count, *id)
@@ -599,6 +605,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             crate::attrlist::getattrlist(&hp, &g, a[i + 1], a[i + 2], a[i + 3], a[i + 4], follow).map(|v| (v, 0))
         }
         228 => { let hp = fd_path(fd)?; let g = fs().guest(&hp); crate::attrlist::getattrlist(&hp, &g, a[1], a[2], a[3], a[4], true).map(|v| (v, 0)) }
+        221 | 524 => { // setattrlist(path, alist, buf, size, opts), setattrlistat(fd, path, ...)
+            let i = if n == 524 { 1 } else { 0 };
+            let follow = a[i + 4] & 0x1 == 0; // FSOPT_NOFOLLOW
+            let h = if n == 524 { at(a[0], a[1], follow)? } else { path(a[0], follow)? };
+            crate::attrlist::setattrlist(std::path::Path::new(std::ffi::OsStr::from_bytes(h.as_bytes())), a[i + 1], a[i + 2], a[i + 3], follow).map(|v| (v, 0))
+        }
+        229 => { let hp = fd_path(fd)?; crate::attrlist::setattrlist(&hp, a[1], a[2], a[3], true).map(|v| (v, 0)) } // fsetattrlist
         461 => Err(ENOTSUP), // getattrlistbulk: libc falls back to readdir
         345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
@@ -653,7 +666,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             Ok((0, 0))
         }
         // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
-        97 => host(unsafe { libc::socket(a[0] as i32, a[1] as i32, a[2] as i32) } as i64),
+        97 => host(unsafe { libc::socket(if a[0] == 30 { libc::AF_INET6 } else { a[0] as i32 }, a[1] as i32, a[2] as i32) } as i64), // AF_INET6 is 30 on XNU
         347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => {
@@ -736,6 +749,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             unsafe { *(a[0] as *mut [u8; 16]) = u };
             Ok((0, 0))
         }
+        550 => Err(ENOTSUP), // map_with_linking_np: dyld maps and links each library itself instead
+        26 => if a[0] == 31 { ok(0) } else { Err(1) }, // ptrace: PT_DENY_ATTACH is accepted, as no debugger attaches (after iDroid)
         294 => { // shared_region_check_np: the cache's base; -1 means dyld is done with map_with_linking_np
             if a[0] == u64::MAX { return ok(0); }
             let b = super::cache::BASE.load(std::sync::atomic::Ordering::Relaxed);
@@ -1109,6 +1124,7 @@ fn proc_info(a: [u64; 8]) -> R {
 
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
+        63 => ok(4), // F_GETPROTECTIONCLASS: class D, no data protection (after iDroid)
         0 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD, arg as i32) } as i64),
         67 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, arg as i32) } as i64),
         1 => host(unsafe { libc::fcntl(fd, libc::F_GETFD) } as i64),
