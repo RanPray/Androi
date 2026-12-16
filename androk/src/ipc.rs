@@ -403,6 +403,9 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
 }
 
 /// The message as task t receives it: names of its own, out-of-line memory in its address space.
+/// A right as the receiver gets it: copy and make become move (as XNU's copyout).
+fn received_right(d: u8) -> u8 { match d { 16 => 16, 18 | 21 => 18, 0 => 0, _ => 17 } }
+
 fn localize(msg: &mut [u8], t: usize) {
     let v = name_in(t, u32_at(msg, 8));
     put32(msg, 8, v);
@@ -410,7 +413,7 @@ fn localize(msg: &mut [u8], t: usize) {
     put32(msg, 12, v);
     if u32_at(msg, 0) & COMPLEX == 0 { return; }
     descriptors(msg, |kind, d| match kind {
-        0 => { let id = u32_at(d, 0); put32(d, 0, name_in(t, id)); }
+        0 => { let id = u32_at(d, 0); put32(d, 0, name_in(t, id)); d[10] = received_right(d[10]); }
         1 | 3 => {
             let (b, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
             let at = if b != 0 { unsafe { MAP(size) }.inspect(|&at| unsafe { std::ptr::copy_nonoverlapping(b as *const u8, at as *mut u8, size as usize) }).unwrap_or(0) } else { 0 };
@@ -420,6 +423,7 @@ fn localize(msg: &mut [u8], t: usize) {
         2 => {
             let (b, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
             let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { unsafe { *(at as *mut u32).add(i) = name_in(t, *(b as *const u32).add(i)) } }).unwrap_or(0) } else { 0 };
+            d[10] = received_right(d[10]);
             shm::free(b as *mut u8);
             d[0..8].copy_from_slice(&at.to_le_bytes());
         }
