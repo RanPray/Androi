@@ -104,6 +104,43 @@ fn at(dirfd: u64, a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
 
+/// Extended attributes live beside the tree (prep writes them, as an Android file system keeps
+/// only small ones): `<root>/.androk-xattr/<path under root>/<name, '/' as %2F>`.
+fn xattrs_of(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    p.ancestors().skip(1).find_map(|up| {
+        let d = up.join(".androk-xattr");
+        d.is_dir().then(|| d.join(p.strip_prefix(up).unwrap()))
+    })
+}
+fn fd_path(fd: i32) -> Result<std::path::PathBuf, i32> { std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF) }
+
+/// getxattr: the value from `position`, or its size when `value` is null.
+fn getxattr(p: &std::path::Path, name: u64, value: u64, size: u64, position: u64) -> R {
+    let name = String::from_utf8_lossy(cstr(name)?).replace('/', "%2F");
+    let v = xattrs_of(p).and_then(|d| std::fs::read(d.join(name)).ok()).ok_or(93)?; // ENOATTR
+    let v = v.get(position as usize..).unwrap_or(&[]);
+    if value == 0 { return ok(v.len() as u64); }
+    if (size as usize) < v.len() { return Err(34); } // ERANGE
+    bytes(value, v.len() as u64).copy_from_slice(v);
+    ok(v.len() as u64)
+}
+
+/// listxattr: the names, each ending in NUL, or their size when `buf` is null.
+fn listxattr(p: &std::path::Path, buf: u64, size: u64) -> R {
+    let mut out = Vec::new();
+    if let Some(Ok(rd)) = xattrs_of(p).map(std::fs::read_dir) {
+        for e in rd.flatten() {
+            if !e.path().is_file() { continue; }
+            out.extend_from_slice(e.file_name().to_string_lossy().replace("%2F", "/").as_bytes());
+            out.push(0);
+        }
+    }
+    if buf == 0 { return ok(out.len() as u64); }
+    if (size as usize) < out.len() { return Err(34); }
+    bytes(buf, out.len() as u64).copy_from_slice(&out);
+    ok(out.len() as u64)
+}
+
 /// getdirentries64(fd, buf, size, basep): Linux getdents64 entries rewritten as XNU's direntry
 /// (ino, seekoff, reclen, namlen, type, name, 8-byte aligned).
 fn getdirentries(fd: i32, buf: u64, size: u64, basep: u64) -> R {
@@ -371,6 +408,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.optional.armv8_3_compnum", || i32v(hwcap(libc::HWCAP_FCMA))), ("hw.optional.amx_version", || i32v(0)),
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
+    ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
     ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
     ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
     ("security.mac.asp.willshutdown", || i32v(0)), ("security.mac.amfi.developer_mode_status", || i32v(1)),
@@ -724,6 +762,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::kill(target, darwin::signal(a[1])) } as i64)
         }
         244 => ok(super::proc::posix_spawn(a, |p| fs().host(p, true))?),
+        // Extended attributes; options bit 1 is XATTR_NOFOLLOW.
+        234 => getxattr(&fs().host(cstr(a[0])?, a[5] & 1 == 0)?, a[1], a[2], a[3], a[4]),
+        235 => getxattr(&fd_path(fd)?, a[1], a[2], a[3], a[4]),
+        240 => listxattr(&fs().host(cstr(a[0])?, a[3] & 1 == 0)?, a[1], a[2]),
+        241 => listxattr(&fd_path(fd)?, a[1], a[2]),
         7 | 400 => { // wait4(pid, status, options, rusage): the same status bits as Linux
             let r = unsafe { libc::wait4(a[0] as i32, a[1] as *mut i32, a[2] as i32, std::ptr::null_mut()) };
             if r > 0 && a[3] != 0 { bytes(a[3], 144).fill(0); }
@@ -815,5 +858,30 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
         }
         48 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures, F_CHECK_LV
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
+    }
+}
+
+#[cfg(test)]
+mod xattr_tests {
+    #[test]
+    fn sidecar_values_are_found_up_the_tree() {
+        let root = std::env::temp_dir().join(format!("androk-xa-{}", std::process::id()));
+        let file = root.join("System/a.plist");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"x").unwrap();
+        let side = root.join(".androk-xattr/System/a.plist");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(side.join("com.apple.cs.CodeDirectory"), b"cd").unwrap();
+        assert_eq!(super::xattrs_of(&file), Some(side.clone()));
+        let name = std::ffi::CString::new("com.apple.cs.CodeDirectory").unwrap();
+        assert_eq!(super::getxattr(&file, name.as_ptr() as u64, 0, 0, 0), Ok((2, 0)));
+        let mut buf = [0u8; 2];
+        assert_eq!(super::getxattr(&file, name.as_ptr() as u64, buf.as_mut_ptr() as u64, 2, 0), Ok((2, 0)));
+        assert_eq!(&buf, b"cd");
+        let other = std::ffi::CString::new("none").unwrap();
+        assert_eq!(super::getxattr(&file, other.as_ptr() as u64, 0, 0, 0), Err(93));
+        let mut names = [0u8; 64];
+        assert_eq!(super::listxattr(&file, names.as_mut_ptr() as u64, 64), Ok((27, 0)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
