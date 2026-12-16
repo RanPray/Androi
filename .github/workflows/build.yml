@@ -46,7 +46,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: iOS drivers for the app
         if: steps.drivers.outputs.cache-hit == 'true'
@@ -149,7 +149,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
           lookup-only: true
 
@@ -167,7 +167,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
@@ -275,7 +275,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: Install the iOS drivers (GPU, audio)
         if: steps.gpubundle.outputs.cache-hit == 'true'
