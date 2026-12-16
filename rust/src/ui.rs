@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -242,7 +242,8 @@ struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 /// Boot: the black screen of a start, with the logo animation, until iOS is there.
-pub enum Screen { Setup(u8), Main, Boot }
+/// Panel: the launcher shortcut's own Settings page, over a running iOS.
+pub enum Screen { Setup(u8), Main, Boot, Panel }
 
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
@@ -277,7 +278,7 @@ pub struct Ui {
     knob_lift: [Spring; 3],
     knob_hold: [f32; 3],
     prog: f32,
-    pub scroll: [Scroll; 4],
+    pub scroll: [Scroll; 5],
     hits: Vec<Hit>,
     touch: Option<Touch>,
     pub device: device::Info,
@@ -301,6 +302,7 @@ pub struct Ui {
 }
 
 const PAGE_SETUP: usize = 3;
+const PAGE_PANEL: usize = 4;
 
 impl Ui {
     pub fn new() -> Self {
@@ -328,7 +330,7 @@ impl Ui {
             dlg_scale: Fade::new(1.2),
             compact: Spring::ios(0.0, 0.8, 0.3),
             compact_drag: 0.0,
-            scroll: [Scroll::default(); 4],
+            scroll: [Scroll::default(); 5],
             hits: Vec::new(),
             touch: None,
             device: device::Info::default(),
@@ -394,6 +396,7 @@ impl Ui {
             Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
             Screen::Boot => { self.act(if crate::ios::running() { Action::Hide } else { Action::CloseBoot }); true }
+            Screen::Panel => { self.act(Action::ClosePanel); true }
             _ => false,
         }
     }
@@ -408,8 +411,7 @@ impl Ui {
         // The launcher's "Settings" shortcut: open the Settings tab, iOS keeps running.
         #[cfg(target_os = "android")]
         if crate::android::open_settings() {
-            if self.screen == Screen::Boot { self.act(Action::Hide); }
-            if matches!(self.screen, Screen::Main) { self.set_tab(2); }
+            self.open_panel();
         }
         #[cfg(target_os = "android")]
         if let Some((name, size, uri)) = crate::android::picked_ipsw() {
@@ -479,7 +481,7 @@ impl Ui {
 
     // ---------- Input ----------
 
-    fn page(&self) -> usize { if let Screen::Setup(_) = self.screen { PAGE_SETUP } else { self.tab } }
+    fn page(&self) -> usize { match self.screen { Screen::Setup(_) => PAGE_SETUP, Screen::Panel => PAGE_PANEL, _ => self.tab } }
 
     /// phase 0 down, 1 move, 2 up.
     pub fn touch(&mut self, id: u64, phase: u8, x: f32, y: f32) {
@@ -688,6 +690,7 @@ impl Ui {
                 crate::android::immersive(false, false);
                 self.nav(Screen::Main, self.tab, Nav::Fade);
             }
+            Action::ClosePanel => if crate::ios::running() { self.act(Action::Resume) } else { self.nav(Screen::Main, 0, Nav::Fade) },
             Action::Resume => {
                 #[cfg(target_os = "android")]
                 crate::android::immersive(true, self.toggles[0]);
@@ -761,7 +764,62 @@ impl Ui {
             Screen::Setup(n) => self.setup(d, n),
             Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
             Screen::Boot => self.boot(d),
+            Screen::Panel => self.panel(d),
         }
+    }
+
+    /// The launcher's "Settings": its own page, iOS kept running behind it.
+    pub fn open_panel(&mut self) {
+        #[cfg(target_os = "android")]
+        if self.screen == Screen::Boot { crate::android::immersive(false, false); }
+        self.scroll[PAGE_PANEL].y = 0.0;
+        self.nav(Screen::Panel, self.tab, Nav::Fade);
+    }
+
+    fn panel(&mut self, d: &mut Draw) {
+        let sy = self.scroll[PAGE_PANEL].y;
+        let (x, w) = (16.0, self.w - 32.0);
+        let mut y = self.top + 14.0 - sy;
+        d.logo(Layer::Scene, 24.0, y + 2.0, 22.0);
+        d.text(Layer::Scene, 54.0, y + 3.0, 15.0, FontW::Bold, rgba(MUTED, 1.0), "Androi");
+        let a = Action::ClosePanel;
+        let dw = d.measure(16.0, FontW::Bold, "Done") + 32.0;
+        pill(d, self.w - 16.0 - dw, y - 6.0, dw, 38.0, 19.0, 0x2C2C2E, self.pressed(a));
+        d.text(Layer::Over, self.w - 16.0 - dw + 16.0, y + 3.0, 16.0, FontW::Bold, rgba(GREEN, 1.0), "Done");
+        self.hit(self.w - 16.0 - dw, y - 6.0, dw, 38.0, a);
+        y += 40.0;
+        d.text(Layer::Scene, 24.0, y, 34.0, FontW::Black, rgba(INK, 1.0), "Settings");
+        y += 62.0;
+        // What runs now, and the way back to it.
+        let run = crate::ios::running();
+        let h = 168.0;
+        self.card(d, x, y, w, h);
+        d.rect(Layer::Over, x + 20.0, y + 27.0, 10.0, 10.0, 5.0, rgba(if run { GREEN } else { MUTED }, 1.0));
+        d.text(Layer::Over, x + 40.0, y + 20.0, 19.0, FontW::Bold, rgba(INK, 1.0), if run { "iOS is running" } else { "iOS is off" });
+        let gpu = crate::ios::driver().map_or("phone driver".into(), |d| d.0);
+        d.text(Layer::Over, x + 20.0, y + 52.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), &format!("iPhone XR · iOS 18.7.2 · GPU: {gpu}"));
+        let by = y + 96.0;
+        let buttons: Vec<(Action, &str, u32)> = if run { vec![(Action::Resume, "Return to iOS", INK), (Action::CloseBoot, "Stop iOS", RED)] } else { vec![(Action::Start, "Start iOS", INK)] };
+        let bw = (w - 40.0 - 12.0 * (buttons.len() as f32 - 1.0)) / buttons.len() as f32;
+        for (i, (a, t, c)) in buttons.into_iter().enumerate() {
+            let bx = x + 20.0 + i as f32 * (bw + 12.0);
+            pill(d, bx, by, bw, 52.0, 26.0, 0x2C2C2E, self.pressed(a));
+            let tw = d.measure(16.0, FontW::Bold, t);
+            d.text(Layer::Over, bx + (bw - tw) / 2.0, by + 16.0, 16.0, FontW::Bold, rgba(c, 1.0), t);
+            self.hit(bx, by, bw, 52.0, a);
+        }
+        y += h + 26.0;
+        let mut gpu = vec![Row::Value("cpu", "Phone driver", crate::ios::driver().map_or("System".into(), |d| d.0), Action::ImportDriver)];
+        if crate::ios::driver().is_some() { gpu.push(Row::Danger("trash-2", "Remove driver", Action::RemoveDriver)); }
+        y = self.group(d, x, y, w, "GPU", &gpu);
+        let toggles: Vec<Row> = TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))).collect();
+        y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        y = self.group(d, x, y, w, "HELP", &[
+            Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
+            Row::Value("github", "Source code", "GitHub".into(), Action::Source),
+        ]);
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", env!("CARGO_PKG_VERSION")));
+        self.end_page(PAGE_PANEL, y + 30.0 + sy);
     }
 
     /// The page being left, drawn without taking taps.
