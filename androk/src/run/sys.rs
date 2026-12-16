@@ -335,6 +335,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             unsafe { *(a[1] as *mut u64) = at };
             OK
         }
+        // purgable_control(task, addr, control, *state): memory is never purged, so every region stays nonvolatile (0)
+        11 => { if a[3] != 0 { unsafe { *(a[3] as *mut i32) = 0 } }; OK }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
         16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
@@ -361,8 +363,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         // timer's generation; a sleeping arm whose generation is gone does nothing.
         91 => new_port(),
         92 | 94 => { timer_gen(a[0] as u32); OK }
-        93 => {
-            let (name, deadline) = (a[0] as u32, a[1]);
+        93 | 95 => { // mk_timer_arm(name, deadline), mk_timer_arm_leeway(name, flags, deadline, leeway): leeway ignored
+            let (name, deadline) = (a[0] as u32, if n == 95 { a[2] } else { a[1] });
             let g = timer_gen(name);
             std::thread::spawn(move || {
                 let now = super::commpage::absolute_time();
@@ -372,6 +374,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             OK
         }
         22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member
+        20 => if ipc::set_member(a[1] as u32, a[2] as u32, a[2] != 0) { OK } else { 15 }, // move_member(task, member, after): 0 = out of every set
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
             None => 15, // KERN_INVALID_NAME
@@ -501,9 +504,12 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
 }
 
 fn answer(v: Option<Vec<u8>>, old: u64, oldlen: u64) -> R {
-    let v = v.ok_or(ENOENT)?;
+    let mut v = v.ok_or(ENOENT)?;
     if oldlen != 0 {
         let cap = unsafe { *(oldlen as *const u64) };
+        // XNU hands a 64-bit number to a 4-byte buffer when it fits (sysctl_io_number):
+        // without it notifyd sizes its shared memory from garbage and maps 4 GB.
+        if old != 0 && cap == 4 && v.len() == 8 && u64::from_le_bytes(v[..].try_into().unwrap()) <= u32::MAX as u64 { v.truncate(4); }
         if old != 0 {
             if cap < v.len() as u64 { return Err(12); } // ENOMEM
             bytes(old, v.len() as u64).copy_from_slice(&v);
@@ -525,6 +531,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon { lf |= libc::MAP_ANONYMOUS; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
+    if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     if !anon && prot & 4 != 0 {
         // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
         // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
@@ -565,6 +572,33 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
         336 => proc_info(a),
+        // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
+        // The sender keeps a duplicate open (any number: F_DUPFD past RLIMIT_NOFILE is EINVAL); the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
+        // shortcut: the duplicate stays open until the sender exits (no port-gone hook yet).
+        430 => {
+            let d = unsafe { libc::fcntl(a[0] as i32, libc::F_DUPFD_CLOEXEC, 0) };
+            if d < 0 { return Err(super::host_err()); }
+            let name = ipc::fileport((std::process::id() as u64) << 32 | d as u64);
+            unsafe { *(a[1] as *mut u32) = name };
+            ok(0)
+        }
+        431 => {
+            let v = ipc::fileport_of(a[0] as u32).ok_or(EINVAL)?;
+            let (pid, fd) = ((v >> 32) as i32, v as u32 as i32);
+            if pid == std::process::id() as i32 { return host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) } as i64); }
+            let pfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+            if pfd >= 0 {
+                let got = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pfd, fd, 0) } as i32;
+                unsafe { libc::close(pfd) };
+                if got >= 0 { return ok(got as u64); }
+            }
+            let path = std::ffi::CString::new(format!("/proc/{pid}/fd/{fd}")).unwrap();
+            let mut got = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+            if got < 0 { got = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) }; }
+            host(got as i64)
+        }
+        // proc_info_extended_id(call, pid, flavor, flags, ext_id, arg, buffer, size): proc_info once the id matches. shortcut: the id is not checked against the pid
+        545 => proc_info([a[0], a[1], a[2], a[5], a[6], a[7], 0, 0]),
         10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
         // unlinkat: AT_REMOVEDIR 0x80, AT_REMOVEDIR_DATALESS 0x100 (what rm uses).
         472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
@@ -597,6 +631,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(n as u64)
         }
         474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        282 => { if a[3] as i32 == -1 { return ok(0) } let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[3] as u32 & 0o7777) } as i64) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
         15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
         16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
@@ -687,7 +722,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
+        5 | 398 if cstr(a[0])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
+        463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
@@ -700,9 +737,17 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[1] & 0x4000_0000 != 0 && a[2] != 0 && len != 0 { bytes(a[2], len).fill(0); }
             ok(0)
         }
-        322 => { // iopolicysys(cmd, {scope, type, policy}): GET answers the default policy 0
+        322 => { // iopolicysys(cmd, {scope, type, policy}): SET is remembered per type, GET answers it (default 0)
+            // MATERIALIZE_DATALESS_FILES (3) reads OFF (1) until set, as in XNU.
+            static POL: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
             if a[1] == 0 { return Err(EFAULT); }
-            if a[0] == 1 { bytes(a[1] + 8, 4).copy_from_slice(&0u32.to_le_bytes()); }
+            let ty = u32::from_le_bytes(bytes(a[1] + 4, 4).try_into().unwrap());
+            let mut p = POL.lock().unwrap();
+            match a[0] {
+                0 => { let v = u32::from_le_bytes(bytes(a[1] + 8, 4).try_into().unwrap()); p.retain(|e| e.0 != ty); p.push((ty, v)); }
+                1 => { let v = p.iter().find(|e| e.0 == ty).map_or(if ty == 3 { 1 } else { 0 }, |e| e.1); bytes(a[1] + 8, 4).copy_from_slice(&v.to_le_bytes()); }
+                _ => {}
+            }
             ok(0)
         }
         268..=273 | 420 => posix_sem(n, a),
@@ -728,7 +773,17 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         73 => ok(vm::release(a[0], vm::round(a[1])) as u64),
         74 => host(unsafe { libc::mprotect(a[0] as _, vm::round(a[1]) as usize, a[2] as i32 & 7) } as i64),
-        75 => ok(0), // madvise
+        // madvise: MADV_ZERO (11) promises zeroed pages, which androk does not make, so it fails and malloc clears them itself (after iDroid); other advice is a hint
+        75 => match a[2] {
+            11 => Err(ENOTSUP),
+            // MADV_FREE (5), MADV_FREE_REUSABLE (7): malloc gives freed pages back; Linux MADV_FREE is the same promise (after iDroid)
+            5 | 7 => {
+                let (lo, hi) = ((a[0] + 4095) & !4095, (a[0] + a[1]) & !4095);
+                if lo < hi { unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
+                ok(0)
+            }
+            _ => ok(0),
+        },
         46 | 48 | 329 | 331 => { if n == 48 || n == 329 { let _ = put(a[2], 0u32); } ok(0) } // signals: nothing is delivered yet
         92 | 406 => fcntl(fd, a[1] as i32, a[2]),
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
@@ -763,6 +818,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             unsafe { *(a[0] as *mut [u8; 16]) = u };
             Ok((0, 0))
         }
+        // kqueue_workloop_ctl(cmd, options, params, size): workloops are made on first use by kevent_id, so create (1) and destroy (2) only check their arguments (after iDroid)
+        530 => if a[3] < 16 || a[2] == 0 || !(1..=2).contains(&a[0]) { Err(EINVAL) } else { ok(0) },
         550 => Err(ENOTSUP), // map_with_linking_np: dyld maps and links each library itself instead
         26 => if a[0] == 31 { ok(0) } else { Err(1) }, // ptrace: PT_DENY_ATTACH is accepted, as no debugger attaches (after iDroid)
         294 => { // shared_region_check_np: the cache's base; -1 means dyld is done with map_with_linking_np
@@ -1161,6 +1218,7 @@ fn proc_info(a: [u64; 8]) -> R {
         }
         (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
         (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
+        (2, 30) => out(&2u32.to_le_bytes()), // PROC_PIDPLATFORMINFO: PLATFORM_IOS (after iDroid)
         (2, 20) => { let mut b = [0u8; 40]; b[0] = 1; b[8] = 2; out(&b) } // PROC_PIDCOALITIONINFO: resource and jetsam coalitions (after iDroid)
         (5, _) | (8, _) => ok(0), // setcontrol (thread name, ...), dirtycontrol: nothing kept
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }

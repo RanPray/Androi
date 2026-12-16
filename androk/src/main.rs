@@ -12,6 +12,9 @@ mod shm;
 mod codesign;
 mod iokit;
 mod iosurface;
+mod panel;
+mod audio;
+mod gpu;
 mod names;
 mod path;
 mod attrlist;
@@ -103,6 +106,12 @@ fn main() {
     };
     #[cfg(target_arch = "aarch64")]
     {
+        // ANDROI_SYSTEM_ENV ("NAME=value;..."): added to every program's environment where it has
+        // no value of that name (iDroid's --system-env), so launchd's daemons get it too.
+        for e in std::env::var("ANDROI_SYSTEM_ENV").unwrap_or_default().split(';').filter(|e| e.contains('=')) {
+            let name = &e[..=e.find('=').unwrap()];
+            if !env.iter().any(|v: &String| v.starts_with(name)) { env.push(e.to_string()); }
+        }
         let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task });
         if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
