@@ -138,7 +138,10 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     k.tasks[t].special = k.tasks[me()].special;
     k.tasks[t].registered = k.tasks[me()].registered;
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
-    for &(which, name) in ports { if (0..16).contains(&which) { k.tasks[t].special[which as usize] = id_of(me(), name); } }
+    for &(which, name) in ports {
+        let id = id_of(me(), name);
+        match which { 0..=15 => k.tasks[t].special[which as usize] = id, 100..=102 => k.tasks[t].registered[which as usize - 100] = id, _ => {} }
+    }
     Some(t as i32)
 }
 
