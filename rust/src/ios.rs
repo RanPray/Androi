@@ -87,8 +87,11 @@ pub fn boot(androk: PathBuf) {
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
         // Without iDroid's Metal driver in the root, the GPU host has no one to serve.
-        let gpu = if root.join("System/Library/Extensions/reims-graphics.bundle").exists() { start_gpu(&androk) } else { line("no Metal driver for iOS in this build"); None };
-        if gpu.is_none() {
+        let cpu = cpu_chosen();
+        let gpu = if cpu { line("renderer: CPU, chosen in Settings"); None }
+            else if root.join("System/Library/Extensions/reims-graphics.bundle").exists() { start_gpu(&androk) }
+            else { line("no Metal driver for iOS in this build"); None };
+        if gpu.is_none() && !cpu {
             // No accelerator then: CoreAnimation falls back to its CPU renderer (SWContext), as on Bergamota.
             line("GPU not used: iOS draws on the CPU");
             CPU_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -163,6 +166,10 @@ static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// Starts the GPU's host (androgpu/reims: gpu-host, beside androk among the app's native
 /// libraries) and waits for its socket, which it opens once it has a device. None: no host in
 /// this build, or no GPU it takes; iOS then boots without Metal. Its log is gpu-host.log.
+/// The user chose the CPU renderer in Settings (file data/renderer): no GPU host, no notice.
+pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
+pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
+
 /// The phone driver imported in Settings (data/driver, Turnip and others): (name, library).
 pub fn driver() -> Option<(String, String)> {
     let t = std::fs::read_to_string(crate::data_dir().join("driver/driver.txt")).ok()?;
