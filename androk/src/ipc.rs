@@ -222,6 +222,40 @@ fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
 }
 fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name_in(me(), id) }
 
+/// A port whose receive right is gone: sends to it fail.
+const DEAD: i32 = -2;
+
+/// The receive right `name` is destroyed (mach_port_destruct, mod_refs -1 on the receive right): its
+/// queued messages go, the send-once reply right of each gets MACH_NOTIFY_SEND_ONCE (as XNU's
+/// ipc_kmsg_destroy, which wakes a client waiting for a reply that will not come), and later sends
+/// fail with MACH_SEND_INVALID_DEST.
+/// shortcut: rights carried by the dropped messages are not released, and no dead-name or
+/// port-destroyed notifications are sent; add them when a daemon waits for one.
+pub fn destroy_receive(name: u32) {
+    let _g = lock();
+    let id = id_of(me(), name);
+    if id == 0 { return; }
+    let p = &mut k().ports[id as usize];
+    if p.kobj != Kobj::None || p.set != 0 { return; }
+    let mut at = p.head;
+    (p.head, p.tail, p.count, p.recv_task) = (0, 0, 0, DEAD);
+    let mut replies = Vec::new();
+    while at != 0 {
+        let next = unsafe { (*(at as *const MsgS)).next };
+        let h = unsafe { std::slice::from_raw_parts((at + 16) as *const u32, 6) };
+        if h[0] & 0x1f == PORT_SEND_ONCE && h[2] != 0 { replies.push(h[2]); }
+        shm::free(at as *mut u8);
+        at = next;
+    }
+    for r in replies {
+        // mach_send_once_notification_t: the header (to the send-once right) and the NDR record.
+        let h = [PORT_SEND_ONCE << 8, 32, 0, r, 0, 71];
+        let mut m = bytemuck(&h).to_vec();
+        m.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+        enqueue_from(r, m, -1);
+    }
+}
+
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 
@@ -372,6 +406,7 @@ fn send(m: &Msg) -> u64 {
         return SEND_INVALID_DEST;
     }
     let p = &k().ports[dest as usize];
+    if p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
     if p.kobj != Kobj::None {
         let (kind, kdata) = (p.kobj, p.kdata as usize);
         let reply = serve(kind, kdata, bits, local, id, &msg);
@@ -892,6 +927,16 @@ mod tests {
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 16, 4), (RCV_TOO_LARGE, 36));
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 128, 4), (0, 36));
         assert_eq!(out[5], 78);
+
+        // A destroyed receive right: the queued message's send-once reply gets MACH_NOTIFY_SEND_ONCE,
+        // and a later send fails.
+        let (dead, reply) = (recv_port(), recv_port());
+        buf[..7].copy_from_slice(&[19 | 21 << 8, 28, dead, reply, 0, 79, 0]); // COPY_SEND, MAKE_SEND_ONCE reply
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
+        destroy_receive(dead);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, reply as u64, 0, 0, 0]), 0);
+        assert_eq!((out[3], out[5]), (reply, 71));
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), SEND_INVALID_DEST);
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
