@@ -1177,6 +1177,30 @@ fn ok_fd(fd: i32) -> R { ok(fd as u64) }
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
         63 => ok(4), // F_GETPROTECTIONCLASS: class D, no data protection (after iDroid)
+        95 | 96 => ok(0), // F_SETCONFINED, F_GETCONFINED: the descriptor stays in this process anyway
+        // Record locks: F_GETLK, F_SETLK, F_SETLKW, F_SETLKWTIMEOUT and their open-file (OFD)
+        // forms, with XNU's struct flock (start, len, pid, type, whence) and lock types.
+        7..=10 | 90..=93 => {
+            let d = bytes(arg, 24);
+            let (start, len) = (i64::from_le_bytes(d[0..8].try_into().unwrap()), i64::from_le_bytes(d[8..16].try_into().unwrap()));
+            let (ty, whence) = (i16::from_le_bytes([d[20], d[21]]), i16::from_le_bytes([d[22], d[23]]));
+            let mut fl: libc::flock = unsafe { std::mem::zeroed() };
+            fl.l_type = match ty { 1 => libc::F_RDLCK, 3 => libc::F_WRLCK, _ => libc::F_UNLCK } as i16;
+            (fl.l_whence, fl.l_start, fl.l_len) = (whence, start as _, len as _);
+            // shortcut: the timeout forms (10, 93) wait without a limit
+            let lc = match cmd { 7 => libc::F_GETLK, 92 => libc::F_OFD_GETLK, 8 => libc::F_SETLK, 90 => libc::F_OFD_SETLK, 9 | 10 => libc::F_SETLKW, _ => libc::F_OFD_SETLKW };
+            if unsafe { libc::fcntl(fd, lc, &mut fl) } < 0 { return Err(host_err()); }
+            if lc == libc::F_GETLK || lc == libc::F_OFD_GETLK {
+                let ty = match fl.l_type as i32 { libc::F_RDLCK => 1i16, libc::F_WRLCK => 3, _ => 2 };
+                let d = bytes(arg, 24);
+                d[0..8].copy_from_slice(&(fl.l_start as i64).to_le_bytes());
+                d[8..16].copy_from_slice(&(fl.l_len as i64).to_le_bytes());
+                d[16..20].copy_from_slice(&fl.l_pid.to_le_bytes());
+                d[20..22].copy_from_slice(&ty.to_le_bytes());
+                d[22..24].copy_from_slice(&fl.l_whence.to_le_bytes());
+            }
+            ok(0)
+        }
         0 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD, arg as i32) } as i64),
         67 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, arg as i32) } as i64),
         1 => host(unsafe { libc::fcntl(fd, libc::F_GETFD) } as i64),
