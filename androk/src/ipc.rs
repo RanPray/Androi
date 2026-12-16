@@ -648,7 +648,11 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
         (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) }
         // semaphore_create(policy, value): the semaphore traps need no state with one thread.
-        (Kobj::Task, 3418) => Reply::port(kernel_port(Kobj::Semaphore), PORT_SEND),
+        (Kobj::Task, 3418) => { // semaphore_create(policy, value): the count lives in the port's seq word
+            let name = kernel_port(Kobj::Semaphore);
+            k().ports[id_of(me(), name) as usize].seq.store(arg(msg, 1), Relaxed);
+            Reply::port(name, PORT_SEND)
+        }
         (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
         (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
@@ -815,21 +819,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persona_find_and_info() {
-        init(None);
-        let mut ids = [0u32; 4];
-        let mut n = 4u64;
-        let mut info = [0u8; 348];
-        info[8..12].copy_from_slice(&6i32.to_le_bytes());
-        assert_eq!(persona(&[9, 0, info.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Ok(0));
-        assert_eq!((n, ids[0]), (1, 1001)); // the system proxy
-        let id = 1000u32;
-        assert_eq!(persona(&[5, 0, info.as_mut_ptr() as u64, &id as *const u32 as u64, 0, 0]), Ok(0));
-        assert_eq!(&info[344..348], &501u32.to_le_bytes());
-        assert_eq!(persona(&[4, 0, 0, 0, 0, 0]), Err(3));
-    }
-
-    #[test]
     fn host_info_round_trip() {
         init(None);
         let reply = recv_port();
@@ -867,6 +856,28 @@ mod tests {
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 16, 4), (RCV_TOO_LARGE, 36));
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 128, 4), (0, 36));
         assert_eq!(out[5], 78);
+
+        // Semaphores: a signal lets one wait through; an empty one times out.
+        let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
+        assert_eq!(sem_wait(sem, Some(std::time::Duration::from_millis(10))), 49);
+        let t = std::thread::spawn(move || sem_wait(sem, Some(std::time::Duration::from_secs(5))));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(sem_signal(sem, false), 0);
+        assert_eq!(t.join().unwrap(), 0);
+        assert_eq!(sem_signal(sem, true), 0); // nobody waits: nothing banked
+        assert_eq!(sem_wait(sem, Some(std::time::Duration::ZERO)), 49);
+
+        // Personas: the system proxy by type, the mobile user's by id; no process is in one.
+        let mut ids = [0u32; 4];
+        let mut n = 4u64;
+        let mut info = [0u8; 348];
+        info[8..12].copy_from_slice(&6i32.to_le_bytes());
+        assert_eq!(persona(&[9, 0, info.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Ok(0));
+        assert_eq!((n, ids[0]), (1, 1001)); // the system proxy
+        let id = 1000u32;
+        assert_eq!(persona(&[5, 0, info.as_mut_ptr() as u64, &id as *const u32 as u64, 0, 0]), Ok(0));
+        assert_eq!(&info[344..348], &501u32.to_le_bytes());
+        assert_eq!(persona(&[4, 0, 0, 0, 0, 0]), Err(3));
     }
 }
 
@@ -936,5 +947,34 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             Ok(0)
         }
         op => { log(&format!("androk: persona op {op} missing")); Err(45) }
+    }
+}
+
+/// A semaphore's count and its number of waiters (the port's seq and count words, in shared memory).
+fn sem(name: u32) -> Option<(&'static AtomicU32, &'static AtomicU32)> {
+    let id = { let _g = lock(); id_of(me(), name) };
+    let p = &mut k().ports[id as usize];
+    (id != 0 && p.kobj == Kobj::Semaphore).then(|| (unsafe { &*(&p.seq as *const AtomicU32) }, unsafe { AtomicU32::from_ptr(&mut p.count) }))
+}
+
+/// semaphore_signal (all: semaphore_signal_all, which wakes only those waiting).
+pub fn sem_signal(name: u32, all: bool) -> u64 {
+    let Some((c, w)) = sem(name) else { return 4 };
+    let n = if all { w.load(Acquire) } else { 1 };
+    if n > 0 { c.fetch_add(n, Release); shm::wake_all(c); }
+    0
+}
+
+/// semaphore_wait / timedwait: KERN_OPERATION_TIMED_OUT (49) when the time runs out.
+pub fn sem_wait(name: u32, timeout: Option<std::time::Duration>) -> u64 {
+    let Some((c, w)) = sem(name) else { return 4 };
+    let end = timeout.map(|t| std::time::Instant::now() + t);
+    loop {
+        let v = c.load(Acquire);
+        if v > 0 { if c.compare_exchange(v, v - 1, AcqRel, Relaxed).is_ok() { return 0 } continue }
+        let left = match end { Some(e) => { let n = std::time::Instant::now(); if n >= e { return 49 } Some(e - n) } None => None };
+        w.fetch_add(1, AcqRel);
+        shm::wait(c, 0, left);
+        w.fetch_sub(1, AcqRel);
     }
 }
