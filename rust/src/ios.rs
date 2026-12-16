@@ -81,12 +81,15 @@ pub fn boot(androk: PathBuf) {
         install_drivers(&root);
         disable_daemons(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
-        let tz = root.join("private/var/db/timezone");
-        if tz.is_dir() {
-            line("timezone links reset");
-            let _ = std::fs::remove_dir_all(&tz);
-            let _ = std::fs::create_dir_all(&tz);
-            let _ = std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", tz.join("localtime"));
+        // Both places: on some phones /var is a real folder, not iOS's link to private/var.
+        let var_link = std::fs::symlink_metadata(root.join("var")).is_ok_and(|m| m.file_type().is_symlink());
+        line(&format!("timezone links reset (/var is {})", if var_link { "a link" } else { "a folder" }));
+        for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
+            if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
+                let _ = std::fs::remove_dir_all(&tz);
+                let _ = std::fs::create_dir_all(&tz);
+                let _ = std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", tz.join("localtime"));
+            }
         }
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
