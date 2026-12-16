@@ -48,7 +48,7 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32 }
+struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
@@ -207,6 +207,9 @@ fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 
+/// mach_port_construct's context: the receiver reads it back in the trailer.
+pub fn new_port_ctx(ctx: u64) -> u32 { let _g = lock(); let n = recv_port(); let id = id_of(me(), n); k().ports[id as usize].ctx = ctx; n }
+
 /// host_create_mach_voucher's recipes {key, command, previous voucher, content size; content}.
 /// Of a voucher's attributes only the bank attribute's persona is kept (libdispatch asks the
 /// adopted voucher for it); a voucher without one is the null voucher (0). After iDroid's mach.cpp.
@@ -335,6 +338,11 @@ fn send(m: &Msg) -> u64 {
         let p = &k().ports[pid.min(MAXP - 1)];
         let task = if p.recv_task >= 0 { k().tasks[p.recv_task as usize].pid } else { 0 };
         log(&format!("send id {id} ({}) to {remote:#x} (port {pid}, set {}, receiver pid {task}), reply {local:#x}, {} bytes", crate::names::mig(id), p.set, m.send_size));
+        if p.kobj == Kobj::None {
+            let n = m.send_size.min(128) as usize;
+            let b = unsafe { std::slice::from_raw_parts(m.buf as *const u8, n) };
+            log(&format!("  bits {bits:#x} body {}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+        }
     }
     let size = m.send_size.max(24);
     if size % 4 != 0 { return SEND_INVALID_HEADER; }
@@ -355,7 +363,8 @@ fn send(m: &Msg) -> u64 {
     // Received header: remote = the sender's reply port, local = this port.
     let (rd, ld) = (bits & 0x1f, (bits >> 8) & 0x1f);
     let as_rcv = |d: u32| match d { 18 | 21 => PORT_SEND_ONCE, 0 => 0, _ => PORT_SEND };
-    let h = [(bits & !0x1f1f) | as_rcv(rd) | (as_rcv(ld) << 8), size, local, remote, 0, id];
+    // No voucher travels with the message, so its disposition bits go too.
+    let h = [(bits & !0x1f1f1f) | as_rcv(rd) | (as_rcv(ld) << 8), size, local, remote, 0, id];
     msg[..24].copy_from_slice(bytemuck(&h));
     enqueue(dest, globalize(msg));
     0
@@ -474,10 +483,11 @@ fn receive(m: &Msg, id: u32) -> u64 {
     };
     let mut tr = [0u32; 17];
     tr[1] = tsize;
-    tr[3] = uid;
-    tr[4] = gid;
     // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion.
-    tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, pid]);
+    tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, 1]);
+    let ctx = k().ports[id as usize].ctx;
+    tr[13] = ctx as u32;
+    tr[14] = (ctx >> 32) as u32;
     out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
     0
 }
@@ -636,9 +646,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // shortcut: mach_vm_deallocate leaves the pages mapped (the address space is large).
         (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // deallocate, inherit, behavior_set
         (Kobj::Task, 4815 | 4816) => Reply::simple(1, &[]), // mach_vm_region(_recurse): KERN_INVALID_ADDRESS, no regions told
-        (Kobj::Task, 3420 | 3407 | 3408 | 3229 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port context, attributes
+        (Kobj::Task, 3229) => { // mach_port_set_context(name, context)
+            let id = id_of(kdata, arg(msg, 0));
+            if id != 0 { k().ports[id as usize].ctx = msg.get(36..44).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())); }
+            Reply::simple(0, &[])
+        }
+        (Kobj::Task, 3420 | 3407 | 3408 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port attributes
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
-        (Kobj::Task, 3228) => Reply::simple(0, &0u64.to_le_bytes()), // mach_port_get_context
+        (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context
         (Kobj::Thread, 3605 | 3606 | 3616 | 3617) => Reply::simple(0, &[]), // thread suspend, resume, policy, policy_set
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
