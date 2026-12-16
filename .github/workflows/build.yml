@@ -160,6 +160,12 @@ jobs:
             iosroot
           key: ${{ steps.fw.outputs.cache-primary-key }}
 
+      - name: Check the iOS files
+        run: |
+          ls -la iosroot/usr/libexec/tzinit iosroot/usr/lib/dyld || true
+          ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | head -5 || true
+          du -sh iosroot ramdisk
+
       - name: Run /bin/expr 6 '*' 7 under androk
         run: |
           set +e
