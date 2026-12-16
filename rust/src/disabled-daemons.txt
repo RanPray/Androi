@@ -22,7 +22,6 @@ com.apple.iomfb_bics_daemon
 com.apple.iomfb_fdr_loader
 com.apple.mtmergeprops
 com.apple.batterytrapd
-com.apple.peakpowermanagerd
 com.apple.accessoryupdaterd
 com.apple.driverkitd
 com.apple.appleh13camerad

@@ -82,4 +82,13 @@ mod tests {
         m.extend(sb);
         assert_eq!(super::parse(&m).unwrap().ident, b"com.x");
     }
+
+    #[test]
+    fn reads_lsrebuild_entitlements() {
+        let f = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../rust/guest/lsrebuild")).unwrap();
+        let s = super::parse(&f).unwrap();
+        assert_eq!(s.ident, b"com.androi.lsrebuild");
+        assert!(s.ents.windows(40).any(|w| w == b"com.apple.lsapplicationworkspace.rebuild"));
+        assert_eq!(&s.der[..4], &[0xfa, 0xde, 0x71, 0x72]);
+    }
 }

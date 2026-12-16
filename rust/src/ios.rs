@@ -119,7 +119,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "SpringBoard,/lsd,installd").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "SpringBoard,/lsd,installd,peakpower").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
@@ -180,8 +180,13 @@ fn disable_daemons(root: &std::path::Path) {
     if !ok { prep_log("disabled daemons: not written"); }
 }
 
+/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices at each boot.
+/// launchd has no job of its own for it, so it takes peakpowermanagerd's place: a one-shot root
+/// job that runs at load and that Androi has no use for.
+const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));
+
 fn install_drivers(root: &std::path::Path) {
-    for (rel, bytes) in DRIVERS {
+    for (rel, bytes) in DRIVERS.iter().chain([&LSREBUILD]) {
         let p = root.join(rel);
         if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
         let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();
