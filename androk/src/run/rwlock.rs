@@ -179,9 +179,9 @@ mod tests {
     #[test]
     fn writer_waits_for_unlock() {
         // A writer at sequence 0x100 waits; the holder's unlock (L = 0x200, U = 0x100) grants it.
-        let t = std::thread::spawn(|| lock(1, &[0x1000, 0x100 | L_K | L_E, 0, 0x100, 0]));
+        let t = std::thread::spawn(|| lock(1, &[0x1000, (0x100 | L_K | L_E) as u64, 0, 0x100, 0]));
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let b = unlock(&[0x1000, 0x200 | L_K | L_E | L_W, 0x100, 0x100, 0]);
+        let b = unlock(&[0x1000, (0x200 | L_K | L_E | L_W) as u64, 0x100, 0x100, 0]);
         assert_eq!(t.join().unwrap() as u32 & (L_K | L_E), L_K | L_E);
         assert_ne!(b, 0);
     }
