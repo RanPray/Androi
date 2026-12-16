@@ -79,6 +79,7 @@ pub fn boot(androk: PathBuf) {
         let _ = std::fs::remove_file(&log);
         let root = dir().join("root");
         install_drivers(&root);
+        disable_daemons(&root);
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
         std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
@@ -128,6 +129,18 @@ pub fn boot(androk: PathBuf) {
 include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
 
 /// Puts the iOS drivers this app carries into the root, as on a phone that has them.
+/// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
+/// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
+/// shortcut: labels the system disabled itself are replaced; merge them if one matters.
+fn disable_daemons(root: &std::path::Path) {
+    let labels: String = include_str!("disabled-daemons.txt").lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| format!("<key>{l}</key><true/>")).collect();
+    let dir = root.join("private/var/db/com.apple.xpc.launchd");
+    let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join("disabled.plist"), format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>{labels}</dict></plist>\n")).is_ok();
+    if !ok { prep_log("disabled daemons: not written"); }
+}
+
 fn install_drivers(root: &std::path::Path) {
     for (rel, bytes) in DRIVERS {
         let p = root.join(rel);
