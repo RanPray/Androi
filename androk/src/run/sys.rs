@@ -762,6 +762,19 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::kill(target, darwin::signal(a[1])) } as i64)
         }
         244 => ok(super::proc::posix_spawn(a, |p| fs().host(p, true))?),
+        // Coalitions (after iDroid's bsd_misc.cpp): create hands out ids; nothing is accounted.
+        458 => {
+            // Unique across processes: the pid above a per-process count.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+            if a[0] == 1 && a[1] != 0 { put(a[1], (std::process::id() as u64) << 20 | NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))?; }
+            ok(0)
+        }
+        459 => { // coalition_info: names and efficiency are not kept; resource usage reads zeroes
+            if a[0] == 1 && a[2] != 0 && a[3] != 0 { let n = unsafe { *(a[3] as *const u64) }.min(360); bytes(a[2], n).fill(0); }
+            ok(0)
+        }
+        460 => ok(0), // coalition_ledger
+        105 => ok(0), // setsockopt: shortcut: options are not passed to the host socket yet
         // Extended attributes; options bit 1 is XATTR_NOFOLLOW.
         234 => getxattr(&fs().host(cstr(a[0])?, a[5] & 1 == 0)?, a[1], a[2], a[3], a[4]),
         235 => getxattr(&fd_path(fd)?, a[1], a[2], a[3], a[4]),
@@ -858,7 +871,7 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             ok(0)
         }
         48 | 59 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures (F_ADDSIGS ...), F_CHECK_LV
-        45 | 51 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_BARRIERFSYNC, F_SPECULATIVE_READ
+        45 | 51 | 64 | 85 | 101 => ok(0), // F_SETPROTECTIONCLASS (64): no classes // F_RDAHEAD, F_FULLFSYNC, F_BARRIERFSYNC, F_SPECULATIVE_READ
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
 }
