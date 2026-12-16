@@ -46,22 +46,40 @@ pub fn wait(word: &AtomicU32, expect: u32, timeout: Option<std::time::Duration>)
 }
 pub fn wake_all(word: &AtomicU32) { futex(word, libc::FUTEX_WAKE, i32::MAX as u32, None); }
 
-/// A lock for every process: 0 free, 1 held, 2 held with waiters.
 /// shortcut: a process that dies holding it blocks the others; take it back from a dead owner (iDroid
 /// stores the owner's tid) when daemons start being killed.
 #[repr(C)]
+/// A lock every guest process shares: the owner's host thread id, with WAITERS set when someone
+/// sleeps on it. A process can end while one of its threads holds it (exit from another thread);
+/// a waiter that finds the owner gone takes the lock over instead of waiting forever.
 pub struct Lock(AtomicU32);
+const WAITERS: u32 = 1 << 31;
 impl Lock {
     pub fn lock(&self) -> Guard<'_> {
-        if self.0.compare_exchange(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.swap(2, Acquire) != 0 { futex(&self.0, libc::FUTEX_WAIT, 2, None); }
+        let me = unsafe { libc::gettid() } as u32;
+        let mut cur = match self.0.compare_exchange(0, me, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => c };
+        loop {
+            if cur == 0 {
+                match self.0.compare_exchange(0, me | WAITERS, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => { cur = c; continue; } }
+            }
+            if cur & WAITERS == 0 {
+                if let Err(c) = self.0.compare_exchange(cur, cur | WAITERS, Relaxed, Relaxed) { cur = c; continue; }
+                cur |= WAITERS;
+            }
+            let timed_out = !wait(&self.0, cur, Some(std::time::Duration::from_millis(200)));
+            let now = self.0.load(Relaxed);
+            let owner = (now & !WAITERS) as i32;
+            // shortcut: a thread id reused by a new thread in that time is taken as alive.
+            if timed_out && now == cur && owner != 0 && unsafe { libc::kill(owner, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                if self.0.compare_exchange(now, me | WAITERS, Acquire, Relaxed).is_ok() { return Guard(self); }
+            }
+            cur = self.0.load(Relaxed);
         }
-        Guard(self)
     }
 }
 pub struct Guard<'a>(&'a Lock);
 impl Drop for Guard<'_> {
-    fn drop(&mut self) { if self.0 .0.swap(0, Release) == 2 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); } }
+    fn drop(&mut self) { if self.0 .0.swap(0, Release) & WAITERS != 0 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); } }
 }
 
 /// The arena's first page: the allocator. Blocks are powers of two from 32 bytes, with a 16-byte
@@ -134,5 +152,15 @@ mod tests {
         let b = super::alloc(90).unwrap();
         assert_eq!(a, b);
         assert_eq!(unsafe { *b }, 0);
+    }
+
+    #[test]
+    fn a_dead_owner_s_lock_is_taken_over() {
+        // Held by a thread id no thread has: taken over after one wait, then free again.
+        let l = super::Lock(std::sync::atomic::AtomicU32::new(0x3fff_fff0));
+        let t = std::time::Instant::now();
+        drop(l.lock());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(l.0.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }
