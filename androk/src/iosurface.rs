@@ -1,0 +1,363 @@
+//! IOSurface, as IOSurface.framework sees IOSurfaceRootUserClient. After iDroid's
+//! kernel/iosurface.cpp (GPL-3.0), reduced: a surface is one block of the shared arena, at the
+//! same address in every process, so nothing is mapped per process. The block is a 16 KiB state
+//! page every client reads (seed, use count, ...), then the pixels. The table sits in the arena.
+
+use crate::iokit::V;
+use crate::shm;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+
+pub const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
+pub const NO_MEMORY: i32 = 0xe00002bdu32 as i32;
+pub const NOT_FOUND: i32 = 0xe00002f0u32 as i32;
+pub const UNSUPPORTED: i32 = 0xe00002c7u32 as i32;
+
+const MAX: usize = 1024;
+const STATE: u64 = 0x4000;
+// State page offsets, from IOSurface.framework's accessors.
+const ST_REGISTRY_ID: u64 = 0x0;
+const ST_SEED: u64 = 0xc;
+const ST_USE: u64 = 0x18;
+const ST_ATTACH_SEED: u64 = 0x20;
+const ST_ATTACH_SIZE: u64 = 0x28;
+const ST_DISPLAYABLE: u64 = 0x2d;
+const ST_BULK: u64 = 0x34;
+const BULK: usize = 0x84;
+const STATE2: u64 = 0x2000;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Plane { pub w: u64, pub h: u64, pub base: u64, pub offset: u64, pub bpr: u64, pub size: u64, pub bpe: u16, pub ew: u8, pub eh: u8, pub has_base: bool }
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[repr(C)]
+pub struct Props { pub w: u64, pub h: u64, pub bpr: u64, pub alloc: u64, pub offset: u64, pub fmt: u32, pub nplanes: u32, pub cache: u32, pub bpe: u16, pub ew: u8, pub eh: u8, pub planes: [Plane; 4] }
+
+#[repr(C)]
+struct Surf { id: u32, refs: i32, off: u64, len: u64, kv: u64, p: Props }
+
+#[repr(C)]
+pub struct Table { lock: shm::Lock, next: u32, s: [Surf; MAX] }
+
+fn table() -> &'static mut Table { crate::ipc::surfaces() }
+
+fn n(d: &V, k: &str) -> u64 { match d.get(k) { Some(V::Num(v, _)) => *v, _ => 0 } }
+
+/// The layout properties of a creation dictionary.
+pub fn props(d: &V) -> Props {
+    let mut p = Props {
+        w: n(d, "IOSurfaceWidth"), h: n(d, "IOSurfaceHeight"), bpr: n(d, "IOSurfaceBytesPerRow"), offset: n(d, "IOSurfaceOffset"),
+        alloc: n(d, "IOSurfaceAllocSize"), fmt: n(d, "IOSurfacePixelFormat") as u32, cache: n(d, "IOSurfaceCacheMode") as u32,
+        bpe: n(d, "IOSurfaceBytesPerElement") as u16, ew: n(d, "IOSurfaceElementWidth") as u8, eh: n(d, "IOSurfaceElementHeight") as u8,
+        ..Props::default()
+    };
+    if let Some(V::Arr(pl)) = d.get("IOSurfacePlaneInfo") {
+        for q in pl.iter().take(4) {
+            let base = q.get("IOSurfacePlaneBase");
+            p.planes[p.nplanes as usize] = Plane {
+                w: n(q, "IOSurfacePlaneWidth"), h: n(q, "IOSurfacePlaneHeight"), base: n(q, "IOSurfacePlaneBase"), has_base: matches!(base, Some(V::Num(..))),
+                offset: n(q, "IOSurfacePlaneOffset"), bpr: n(q, "IOSurfacePlaneBytesPerRow"), size: n(q, "IOSurfacePlaneSize"),
+                bpe: n(q, "IOSurfacePlaneBytesPerElement") as u16, ew: n(q, "IOSurfacePlaneElementWidth") as u8, eh: n(q, "IOSurfacePlaneElementHeight") as u8,
+            };
+            p.nplanes += 1;
+        }
+    }
+    p
+}
+
+fn align(v: u64, a: u64) -> u64 { v.div_ceil(a) * a }
+
+/// Rows of elements: a stride left out is the row's bytes rounded up to 64; a size left out is
+/// lead + full rows. Returns the extent full rows take, or None when the numbers do not hold.
+fn rows(w: u64, h: u64, ew: u64, eh: u64, bytes: u64, known: bool, lead: u64, stride: &mut u64, size: &mut u64) -> Option<u64> {
+    let (cols, nrows) = (w.div_ceil(ew), h.div_ceil(eh));
+    let mut row = cols.checked_mul(bytes)?;
+    if *stride == 0 { *stride = align(row, 64); } else if !known { row = *stride; } else if nrows > 0 && *stride < row { return None; }
+    let extent = nrows.checked_mul(*stride)?;
+    if *size == 0 { *size = lead.checked_add(extent)?; return Some(extent); }
+    let min = if nrows > 0 { (nrows - 1) * *stride + row } else { 0 };
+    (lead <= *size && min <= *size - lead).then_some(extent)
+}
+
+/// Works out strides, plane offsets and the size the creator left out. False for a layout
+/// that does not hold. shortcut: no compressed ('&') formats, no host GPU row alignment.
+pub fn layout(p: &mut Props) -> bool {
+    if p.fmt >> 24 == b'&' as u32 { return false; }
+    if p.fmt == 0 && p.bpe == 0 && p.nplanes == 0 && p.alloc == 0 { p.fmt = 0x4247_5241; } // BGRA
+    if p.ew == 0 { p.ew = 1; }
+    if p.eh == 0 { p.eh = 1; }
+    let biplanar = matches!(p.fmt, 0x3432_3076 | 0x3432_3066 | 0x7834_3230 | 0x7866_3230); // 420v 420f x420 xf20
+    if biplanar && p.nplanes == 0 {
+        let ten = p.fmt >> 24 == b'x' as u32;
+        p.nplanes = 2;
+        p.planes[0] = Plane { w: p.w, h: p.h, bpe: if ten { 2 } else { 1 }, ew: 1, eh: 1, ..Plane::default() };
+        p.planes[1] = Plane { w: p.w.div_ceil(2), h: p.h.div_ceil(2), bpe: if ten { 4 } else { 2 }, ew: 1, eh: 1, ..Plane::default() };
+    }
+    if p.nplanes > 4 { return false; }
+    let mut backed = 0;
+    if p.nplanes > 0 {
+        p.offset = 0;
+        let mut at = 0u64;
+        for i in 0..p.nplanes as usize {
+            let pl = &mut p.planes[i];
+            if pl.ew == 0 { pl.ew = 1; }
+            if pl.eh == 0 { pl.eh = 1; }
+            let known = pl.bpe != 0;
+            if pl.bpe == 0 { pl.bpe = 1; }
+            if pl.has_base {
+                if pl.offset == 0 { pl.offset = pl.base; }
+                if pl.base > pl.offset { return false; }
+            } else {
+                if pl.offset == 0 && i > 0 { pl.offset = align(at, 64); }
+                pl.base = pl.offset;
+            }
+            let Some(extent) = rows(pl.w, pl.h, pl.ew as u64, pl.eh as u64, pl.bpe as u64, known, pl.offset - pl.base, &mut pl.bpr, &mut pl.size) else { return false };
+            if pl.base + pl.size > 1 << 31 || pl.offset + extent > 1 << 31 { return false; }
+            at = at.max(pl.base + pl.size);
+            backed = backed.max((pl.base + pl.size).max(pl.offset + extent));
+        }
+        if p.alloc == 0 { p.alloc = at; }
+        if p.alloc < at { return false; }
+        if p.bpr == 0 { p.bpr = p.planes[0].bpr; }
+        if p.bpe == 0 { p.bpe = p.planes[0].bpe; }
+    } else {
+        let mut known = true;
+        if p.bpe == 0 {
+            p.bpe = match p.fmt {
+                0x4c30_3038 | 0x4130_3038 => 1,                // L008 A008
+                0x4c30_3068 | 0x4c30_3136 | 0x3243_3038 => 2,  // L00h L016 2C08
+                0x3243_3066 | 0x5247_6841 => 8,                // 2C0f RGhA
+                0x5247_6641 => 16,                             // RGfA
+                0x4247_5241 | 0x5247_4241 | 0x7733_3072 => 4,  // BGRA RGBA w30r
+                _ => { known = false; 4 }
+            };
+        }
+        let Some(extent) = rows(p.w, p.h, p.ew as u64, p.eh as u64, p.bpe as u64, known, p.offset, &mut p.bpr, &mut p.alloc) else { return false };
+        if p.offset + extent > 1 << 31 { return false; }
+        backed = extent + p.offset;
+    }
+    if p.alloc != 0 && p.alloc < backed { p.alloc = backed; }
+    if p.alloc == 0 { p.alloc = 0x4000; }
+    if p.alloc > 1 << 31 { return false; }
+    p.alloc = align(p.alloc, 0x4000);
+    true
+}
+
+fn find(t: &mut Table, id: u32) -> Option<&mut Surf> { if id == 0 { return None; } t.s.iter_mut().find(|s| s.id == id) }
+fn addr(s: &Surf) -> u64 { shm::BASE + s.off }
+fn word(s: &Surf, at: u64) -> &'static AtomicU32 { unsafe { &*((addr(s) + at) as *const AtomicU32) } }
+
+/// The create/lookup reply ("lock result"): 0x88 bytes, then 0x98 a plane (at least one).
+fn reply(s: &Surf) -> Vec<u8> {
+    let p = &s.p;
+    let mut b = vec![0u8; 0x88 + p.nplanes.max(1) as usize * 0x98];
+    let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+    let a = addr(s);
+    put(0x00, &(a + STATE).to_le_bytes());
+    put(0x08, &a.to_le_bytes());
+    put(0x10, &(a + STATE2).to_le_bytes());
+    put(0x18, &s.id.to_le_bytes());
+    put(0x20, &p.alloc.to_le_bytes());
+    put(0x28, &p.w.to_le_bytes());
+    put(0x30, &p.h.to_le_bytes());
+    put(0x38, &p.bpr.to_le_bytes());
+    put(0x40, &p.offset.to_le_bytes());
+    put(0x48, &p.fmt.to_le_bytes());
+    put(0x58, &p.nplanes.to_le_bytes());
+    put(0x60, &p.bpe.to_le_bytes());
+    put(0x62, &[p.ew, p.eh]);
+    put(0x64, &p.cache.to_le_bytes());
+    put(0x78, &(0x1_0000_1000 + s.id as u64).to_le_bytes());
+    for (i, pl) in p.planes.iter().take(p.nplanes as usize).enumerate() {
+        let o = 0x88 + i * 0x98;
+        for (j, v) in [pl.w, pl.h, pl.base, pl.offset, pl.bpr, pl.size].iter().enumerate() { put(o + j * 8, &v.to_le_bytes()); }
+        put(o + 0x30, &pl.bpe.to_le_bytes());
+        put(o + 0x32, &[pl.ew, pl.eh]);
+    }
+    b
+}
+
+/// A new surface of layout p (already laid out): its lock result.
+pub fn create(p: Props) -> Result<Vec<u8>, i32> {
+    let _g = table().lock.lock();
+    let t = table();
+    let len = STATE + p.alloc;
+    // A freed block of the same size first (id 0, len kept); shortcut: other sizes are never given back to the arena.
+    let slot = match t.s.iter().position(|s| s.id == 0 && s.len == len) { Some(i) => i, None => t.s.iter().position(|s| s.id == 0 && s.len == 0).ok_or(NO_MEMORY)? };
+    if t.s[slot].len == 0 {
+        t.s[slot].off = shm::alloc_pages(len).ok_or(NO_MEMORY)?;
+        t.s[slot].len = len;
+    } else {
+        unsafe { std::ptr::write_bytes((shm::BASE + t.s[slot].off) as *mut u8, 0, len as usize) };
+    }
+    t.next = t.next.wrapping_add(1).max(1);
+    let s = &mut t.s[slot];
+    (s.id, s.refs, s.kv, s.p) = (t.next, 1, 0, p);
+    unsafe { *((addr(s) + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((addr(s) + ST_DISPLAYABLE) as *mut u8) = 1; }
+    word(s, ST_SEED).store(1, Relaxed);
+    Ok(reply(s))
+}
+
+/// Another reference to surface id: its lock result.
+pub fn lookup(id: u32) -> Result<Vec<u8>, i32> {
+    let _g = table().lock.lock();
+    let t = table();
+    let s = find(t, id).ok_or(NOT_FOUND)?;
+    s.refs += 1;
+    Ok(reply(s))
+}
+
+/// Holds a reference for a Mach port made for the surface.
+pub fn retain(id: u32) -> bool { let _g = table().lock.lock(); let t = table(); find(t, id).map(|s| s.refs += 1).is_some() }
+
+/// Lets go of one reference; the last frees the surface (its block stays for one of the same size).
+pub fn release(id: u32) -> bool {
+    let _g = table().lock.lock();
+    let t = table();
+    let Some(s) = find(t, id) else { return false };
+    s.refs -= 1;
+    if s.refs <= 0 {
+        if s.kv != 0 { shm::free(s.kv as *mut u8); }
+        (s.id, s.kv) = (0, 0);
+    }
+    true
+}
+
+/// Its layout and pixels' address, for the display (None: no such surface).
+pub fn pixels(id: u32) -> Option<(Props, u64)> { let _g = table().lock.lock(); let t = table(); find(t, id).map(|s| (s.p, addr(s) + STATE)) }
+
+/// The surface's values: a dictionary in one arena block (u32 length, then OSSerializeBinary).
+fn values(s: &Surf) -> Vec<(String, V)> {
+    if s.kv == 0 { return vec![]; }
+    let n = unsafe { *(s.kv as *const u32) } as usize;
+    let b = unsafe { std::slice::from_raw_parts((s.kv + 4) as *const u8, n) };
+    match crate::iokit::unserialize(b) { Some(V::Dict(d)) => d, _ => vec![] }
+}
+
+fn store(s: &mut Surf, d: Vec<(String, V)>) -> Result<(), i32> {
+    let b = crate::iokit::serialize(&V::Dict(d));
+    let p = shm::alloc(b.len() + 4).ok_or(NO_MEMORY)?;
+    unsafe { *(p as *mut u32) = b.len() as u32; std::ptr::copy_nonoverlapping(b.as_ptr(), p.add(4), b.len()); }
+    if s.kv != 0 { shm::free(s.kv as *mut u8); }
+    s.kv = p as u64;
+    word(s, ST_ATTACH_SIZE).store(b.len() as u32, Relaxed);
+    Ok(())
+}
+
+fn key_of(b: &[u8]) -> String { String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned() }
+
+/// A user-client method other than create (selector 0); its struct output.
+pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Result<Vec<u8>, i32> {
+    let id_in = |b: &[u8]| b.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    match sel {
+        4 => lookup(*scalars.first().ok_or(BAD_ARGUMENT)? as u32),
+        13 => { // limits: alignment masks, max bytes per row, width, height; version 1 at 0x22
+            let mut b = vec![0u8; 40];
+            b[0..8].copy_from_slice(&[63, 0, 0, 0, 63, 0, 0, 0]);
+            for (i, v) in [16384u64 * 16, 16384, 16384].iter().enumerate() { b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes()); }
+            b[0x22] = 1;
+            Ok(b)
+        }
+        34 => lookup(crate::ipc::surface_of_port(*scalars.first().ok_or(BAD_ARGUMENT)? as u32).ok_or(BAD_ARGUMENT)?),
+        35 => {
+            let id = *scalars.first().ok_or(BAD_ARGUMENT)? as u32;
+            if !retain(id) { return Err(NOT_FOUND); }
+            if let Some(o) = oscal.first_mut() { *o = crate::ipc::surface_port(id) as u64; }
+            Ok(vec![])
+        }
+        9 => { // set_value(id, pad, flags, OSSerializeBinary [value, key] or {key: value, ...}) -> seed
+            let v = inb.get(12..).and_then(crate::iokit::unserialize).ok_or(BAD_ARGUMENT)?;
+            let ups: Vec<(String, V)> = match v {
+                V::Arr(a) if a.len() == 2 => match &a[1] { V::Str(k) => vec![(k.clone(), a[0].clone())], _ => return Err(BAD_ARGUMENT) },
+                V::Dict(d) => d,
+                V::Arr(a) if a.len() == 1 => match a.into_iter().next() { Some(V::Dict(d)) => d, _ => return Err(BAD_ARGUMENT) },
+                _ => return Err(BAD_ARGUMENT),
+            };
+            let _g = table().lock.lock();
+            let t = table();
+            let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
+            let mut d = values(s);
+            for (k, v) in ups { match d.iter_mut().find(|(n, _)| *n == k) { Some(e) => e.1 = v, None => d.push((k, v)) } }
+            store(s, d)?;
+            let seed = (word(s, ST_ATTACH_SEED).load(Relaxed) | 1) + 2;
+            word(s, ST_ATTACH_SEED).store(seed, Relaxed);
+            Ok(seed.to_le_bytes().to_vec())
+        }
+        10 | 11 => { // get_value / remove_value(id, pad, flags, key)
+            let key = key_of(inb.get(12..).ok_or(BAD_ARGUMENT)?);
+            let _g = table().lock.lock();
+            let t = table();
+            let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
+            let mut d = values(s);
+            if sel == 11 {
+                d.retain(|(n, _)| *n != key);
+                store(s, d)?;
+                let seed = (word(s, ST_ATTACH_SEED).load(Relaxed) | 1) + 2;
+                word(s, ST_ATTACH_SEED).store(seed, Relaxed);
+                return Ok(seed.to_le_bytes().to_vec());
+            }
+            let v = if key.is_empty() { Some(V::Dict(d)) } else { d.into_iter().find(|(n, _)| *n == key).map(|e| e.1) };
+            let Some(v) = v else { return Ok(vec![]) };
+            let seed = word(s, ST_ATTACH_SEED).load(Relaxed).max(3);
+            let mut b = [seed, seed, 0].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+            b.extend(crate::iokit::serialize(&v));
+            Ok(b)
+        }
+        27 => { // set bulk attachments (id, pad, mask at 8?, then the attachments)
+            // shortcut: all of them at once, not per the changed mask iDroid honours
+            if inb.len() < 0xa0 { return Err(BAD_ARGUMENT); }
+            let _g = table().lock.lock();
+            let t = table();
+            let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
+            let from = &inb[inb.len() - BULK..];
+            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (addr(s) + ST_BULK) as *mut u8, BULK) };
+            Ok(vec![])
+        }
+        5 | 12 | 17..=22 | 24 | 31 | 33 | 43 | 44 | 50 | 52 | 54 => Ok(vec![]),
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+/// iokit_user_client_trap on IOSurfaceRoot: index, then its arguments.
+pub fn trap(index: u32, p: &[u64]) -> i32 {
+    let id = p[0] as u32;
+    let t = table();
+    match index {
+        0 | 1 => { // the global use count up or down
+            let _g = table().lock.lock();
+            let Some(s) = find(t, id) else { return NOT_FOUND };
+            let n = unsafe { &*((addr(s) + ST_USE) as *const AtomicU64) };
+            if index == 0 { n.fetch_add(1, AcqRel); } else { let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); }
+            0
+        }
+        2 | 3 => { // lock / unlock (id, options, seed*): a writer's unlock changes the seed
+            let _g = table().lock.lock();
+            let Some(s) = find(t, id) else { return NOT_FOUND };
+            let w = word(s, ST_SEED);
+            let seed = if index == 3 && p[1] & 1 == 0 { w.fetch_add(1, AcqRel) + 1 } else { w.load(Acquire) };
+            if p[2] != 0 { unsafe { *(p[2] as *mut u32) = seed }; }
+            0
+        }
+        4 => { let _g = table().lock.lock(); if find(t, id).is_some() { 0 } else { NOT_FOUND } }
+        5 => if release(id) { 0 } else { NOT_FOUND },
+        8 | 9 => 0, // remove bridged values / bulk attachments
+        _ => UNSUPPORTED,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bgra_layout() {
+        let mut p = Props { w: 828, h: 1792, fmt: 0x4247_5241, ..Props::default() };
+        assert!(layout(&mut p));
+        assert_eq!((p.bpe, p.bpr), (4, 3328)); // 828 * 4 = 3312, rounded up to 64
+        assert_eq!(p.alloc, align(3328 * 1792, 0x4000));
+        let mut y = Props { w: 100, h: 50, fmt: 0x3432_3076, ..Props::default() };
+        assert!(layout(&mut y));
+        assert_eq!(y.nplanes, 2);
+        assert_eq!(y.planes[1].offset, align(128 * 50, 64));
+    }
+}

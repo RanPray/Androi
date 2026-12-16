@@ -42,6 +42,9 @@ pub fn alloc(size: u64, align: u64) -> Option<u64> {
     }
 }
 
+/// Moves allocations above `end` (the shared region's end).
+pub fn above(end: u64) { NEXT.fetch_max(round(end), Ordering::Relaxed); }
+
 /// Gives a range back to the reservation (inaccessible, no memory behind it).
 pub fn release(a: u64, len: u64) -> i32 {
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };

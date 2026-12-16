@@ -98,6 +98,19 @@ pub fn im4p_payload(head: &[u8]) -> Result<(u64, u64)> {
     unreachable!()
 }
 
+/// The payload of an IM4P (LZFSE-compressed or plain), such as the DeviceTree.
+pub fn im4p_decode(b: &[u8]) -> Result<Vec<u8>> {
+    let (at, len) = im4p_payload(b)?;
+    let p = b.get(at as usize..(at + len) as usize).ok_or_else(|| bad("IM4P: truncated"))?;
+    if !p.starts_with(b"bvx") { return Ok(p.to_vec()); }
+    let mut out = Vec::new();
+    lzfse_rust::decode_bytes(p, &mut out).map_err(|e| bad(format!("LZFSE: {e:?}")))?;
+    Ok(out)
+}
+
+/// Where androk reads the phone's DeviceTree (the IOKit registry's IODeviceTree plane).
+pub const DEVICETREE: &str = "usr/standalone/androi/DeviceTree.bin";
+
 /// Opens an APFS image: a raw image, or one wrapped in IM4P (the restore ramdisk).
 pub fn open_image(path: &Path) -> Result<apfs::Reader> {
     let f = File::open(path)?;
@@ -166,9 +179,13 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
         let mut r = open_image(&img)?;
         let total = r.files;
         r.extract(d, &skip, &mut |n, _| bar.set(Step::System, n, total))?;
-        boot_dirs(d)
+        data(d)
     })?;
     fs::remove_file(&img)?;
+    let dt = tmp.join("devicetree.im4p");
+    unpack(f, zip::find(&m, "Firmware/all_flash/DeviceTree.n841ap.im4p")?, &dt, &mut |_, _| {})?;
+    fs::create_dir_all(root.join(DEVICETREE).parent().unwrap())?;
+    fs::write(root.join(DEVICETREE), im4p_decode(&fs::read(&dt)?)?)?;
 
     // /System/Cryptexes/OS and /App are links into the preboot volume, as on an iPhone.
     let cryptexes = root.join("private/preboot/Cryptexes");
@@ -183,6 +200,45 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     unpack(f, zip::find(&m, APP_OS)?, &img, &mut |_, _| {})?;
     replace(&cryptexes.join("App"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
     fs::remove_file(&img)
+}
+
+/// What a restore leaves in the Data volume, so the first boot finds a set-up phone. After
+/// iDroid's tools/fwprep/data.go (GPL-3.0), reduced.
+pub fn data(root: &Path) -> Result<()> {
+    boot_dirs(root)?;
+    // The xART gigalocker the SEP makes at restore, named after the platform UUID (gethostuuid).
+    fs::create_dir_all(root.join("private/xarts"))?;
+    fs::write(root.join("private/xarts/6B0E3C9A-0841-4F2A-9C11-A1984A000001.gl"), [])?;
+    let v = root.join("private/var");
+    for d in ["tmp", "vm", "boot", "containers/Shared/SystemGroup", "containers/Data/System", "containers/Bundle/Application",
+        "mobile/Library/Preferences", "mobile/Library/Caches", "mobile/Media", "root/Library/Preferences", "root/Library/Caches",
+        "db/timezone", "run/lockdown", "logs/CrashReporter", "installd/Library/Caches", "keybags", "Managed Preferences/mobile"] {
+        fs::create_dir_all(v.join(d))?;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(v.join("tmp"), fs::Permissions::from_mode(0o1777))?;
+    fs::set_permissions(v.join("keybags"), fs::Permissions::from_mode(0o700))?;
+    let lt = v.join("db/timezone/localtime");
+    let _ = fs::remove_file(&lt);
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", lt)?;
+    // usermanagerd: persona manifest version 1, no users yet (a first boot after erase install).
+    let persona = v.join("keybags/persona.kb");
+    if !persona.exists() {
+        plist(&persona, "<key>UsePersonaManifestVersion</key><integer>1</integer><key>UsePersonaGenerationID</key><integer>1</integer><key>UserPersonaDictionary</key><dict/>")?;
+    }
+    // Setup Assistant has run, so SpringBoard goes to the Home Screen.
+    plist(&v.join("mobile/Library/Preferences/com.apple.purplebuddy.plist"), "<key>SetupDone</key><true/><key>SetupFinishedAllSteps</key><true/>\
+<key>SetupState</key><string>SetupUsingAssistant</string><key>SetupVersion</key><integer>11</integer><key>ForceNoBuddy</key><true/>\
+<key>setupMigratorVersion</key><integer>13</integer><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")?;
+    // No lock screen (Android has its own), plain clock; an 8-bit framebuffer (BGRA).
+    let managed = v.join("Managed Preferences/mobile");
+    plist(&managed.join("com.apple.springboard.plist"), "<key>SBDontLockEver</key><true/><key>SBDisallowGlassTime</key><true/>")?;
+    plist(&managed.join(".GlobalPreferences.plist"), "<key>CAEnableDeepFramebuffer</key><false/>")
+}
+
+/// An XML property list holding one dictionary with these entries.
+fn plist(path: &Path, entries: &str) -> Result<()> {
+    fs::write(path, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>{entries}</dict></plist>\n"))
 }
 
 /// Folders iOS makes at boot and the images do not ship.

@@ -8,8 +8,13 @@
 mod darwin;
 mod macho;
 mod ipc;
+mod shm;
+mod codesign;
+mod iokit;
+mod iosurface;
 mod names;
 mod path;
+mod attrlist;
 mod rewrite;
 #[cfg(target_arch = "aarch64")]
 mod run;
@@ -69,6 +74,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut root = None;
     let (mut trace, mut log, mut env, mut rest) = (false, None, Vec::new(), Vec::new());
+    let (mut shm, mut task): (Option<i32>, Option<i32>) = (None, None);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -76,6 +82,9 @@ fn main() {
             "--log" => { log = args.get(i + 1).cloned(); i += 1; }
             "-e" => { if let Some(e) = args.get(i + 1) { env.push(e.clone()); } i += 1; }
             "--trace" => trace = true,
+            // A process androk spawned: the shared kernel memory it inherits, and its task there.
+            "--shm" => { shm = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
+            "--task" => { task = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
             "--selftest" => {
                 let dir = std::env::temp_dir().join(format!("androk-selftest-{}", std::process::id()));
                 let _ = std::fs::create_dir_all(dir.join("bin"));
@@ -94,8 +103,8 @@ fn main() {
     };
     #[cfg(target_arch = "aarch64")]
     {
-        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env });
-        if let Err(e) = r { eprintln!("androk: {e}"); std::process::exit(1); }
+        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task });
+        if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
     #[cfg(not(target_arch = "aarch64"))]
     {

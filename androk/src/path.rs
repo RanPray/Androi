@@ -15,6 +15,7 @@ impl Fs {
     pub fn host(&self, guest: &[u8], follow: bool) -> Result<PathBuf, i32> {
         if guest.is_empty() { return Err(crate::darwin::ENOENT); }
         let g = String::from_utf8_lossy(guest);
+        if crate::ipc::TRACE.load(std::sync::atomic::Ordering::Relaxed) { unsafe { crate::ipc::LOG(&format!("path {g}")) }; }
         if HOST.contains(&g.as_ref()) { return Ok(PathBuf::from(g.as_ref())); }
         let full = if g.starts_with('/') { g.into_owned() } else { format!("{}/{g}", self.cwd) };
         let mut todo: Vec<Vec<u8>> = split(full.as_bytes());

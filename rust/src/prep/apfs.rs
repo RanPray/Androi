@@ -297,18 +297,24 @@ impl Reader {
         Err(bad(format!("inode {id} is not a link")))
     }
 
-    /// Writes the file's contents to `out` and returns its permission bits.
-    pub fn copy_file(&mut self, id: u64, out: &mut impl Write) -> Result<u32> {
+    /// Writes the file's contents to `out`; returns its permission bits and its own extended
+    /// attributes (not those APFS stores the file with).
+    pub fn copy_file(&mut self, id: u64, out: &mut impl Write) -> Result<(u32, Vec<(String, Vec<u8>)>)> {
         let recs = self.records(id, false)?;
         let inode = recs.iter().find(|r| r.kind() == T_INODE).map(|r| r.val.clone()).ok_or_else(|| bad("file without inode"))?;
         if inode.len() < 92 { return Err(bad("short inode")); }
         let mode = le16(&inode[80..]) as u32 & 0o7777;
         let xa = Self::xattrs(&recs)?;
+        let mut own = Vec::new();
+        for (name, fl, d) in &xa {
+            if matches!(name.as_str(), "com.apple.decmpfs" | "com.apple.ResourceFork" | "com.apple.fs.symlink") { continue; }
+            own.push((name.clone(), self.xattr_value(*fl, d, 16 << 20)?));
+        }
         if let Some((_, fl, d)) = xa.iter().find(|x| x.0 == "com.apple.decmpfs") {
             let header = self.xattr_value(*fl, d, 64 << 20)?;
             let fork = xa.iter().find(|x| x.0 == "com.apple.ResourceFork").map(|x| (x.1, x.2.clone()));
             self.decompress(&header, fork, out)?;
-            return Ok(mode);
+            return Ok((mode, own));
         }
         let size = dstream_size(&inode)?;
         let private = le64(&inode[8..]);
@@ -324,7 +330,7 @@ impl Reader {
             out.write_all(&buf[..n])?;
             off += n as u64;
         }
-        Ok(mode)
+        Ok((mode, own))
     }
 
     fn decompress(&mut self, h: &[u8], fork: Option<(u16, Vec<u8>)>, out: &mut impl Write) -> Result<()> {
@@ -399,10 +405,17 @@ impl Reader {
                             if fs::hard_link(first, &target).is_ok() { continue; }
                         }
                         let mut f = std::io::BufWriter::with_capacity(1 << 20, fs::File::create(&target)?);
-                        let mode = self.copy_file(child, &mut f).map_err(|e| bad(format!("{path}: {e}")))?;
+                        let (mode, attrs) = self.copy_file(child, &mut f).map_err(|e| bad(format!("{path}: {e}")))?;
                         let f = f.into_inner().map_err(|e| e.into_error())?;
                         bytes += f.metadata()?.len();
                         fs::set_permissions(&target, fs::Permissions::from_mode(mode))?;
+                        // Extended attributes (code signatures of data files, ...) beside the tree,
+                        // where androk reads them: an Android file system keeps only small ones.
+                        for (name, value) in attrs {
+                            let at = dest.join(XATTR_DIR).join(&path).join(name.replace('/', "%2F"));
+                            fs::create_dir_all(at.parent().unwrap())?;
+                            fs::write(at, value)?;
+                        }
                         // A copy of a hard link is not a new file: `files` stays within the volume's count.
                         if again.is_none() {
                             seen.insert(child, target);
@@ -418,6 +431,9 @@ impl Reader {
         Ok(())
     }
 }
+
+/// Where a volume's extended attributes are kept: `<volume>/.androk-xattr/<file's path>/<name>`.
+pub const XATTR_DIR: &str = ".androk-xattr";
 
 fn dstream_size(inode: &[u8]) -> Result<u64> {
     let mut size = le64(&inode[84..]);

@@ -74,8 +74,27 @@ jobs:
   # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in
   # self-test first, then a real iOS 18 program from the restore ramdisk (fetched from Apple,
   # never stored or uploaded: only androk's log is kept).
+  # androgpu's Metal driver for iOS: built with Xcode, cached by its sources' hash.
+  gpu-bundle:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: androgpu/bundle/out
+          key: androgpu-bundle-${{ hashFiles('androgpu/bundle/**', '!androgpu/bundle/out/**') }}
+      - name: Build AndroiGPU.bundle
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: androgpu/bundle/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AndroiGPU-bundle
+          path: androgpu/bundle/out
+
   androk:
     runs-on: ubuntu-24.04-arm
+    needs: gpu-bundle
     steps:
       - uses: actions/checkout@v4
 
@@ -100,7 +119,25 @@ jobs:
           androk/target/release/androk --selftest 2>&1 | tee selftest.log
           echo "exit code: ${PIPESTATUS[0]}" | tee -a selftest.log
 
+      - name: Free disk space
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+
+      # The firmware extracted once, kept between runs: a new key only when the extraction code
+      # (or the firmware) changes. The download and unpacking take most of a run otherwise.
+      - name: Cached iOS files
+        id: fw
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ios-22H124-lite-${{ hashFiles('rust/src/prep/**', 'rust/src/main.rs', 'rust/Cargo.lock', 'tools/fetch-member.py') }}
+
       - name: Restore ramdisk from Apple
+        if: steps.fw.outputs.cache-hit != 'true'
         run: |
           python3 tools/fetch-member.py "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw" 043-81325-026.dmg ramdisk.dmg
           sudo apt-get install -y --no-install-recommends libvulkan1 > /dev/null || true
@@ -109,6 +146,54 @@ jobs:
           mkdir -p ramdisk/private/tmp ramdisk/private/var/tmp ramdisk/private/var/run
           ln -s private/tmp ramdisk/tmp
           rm ramdisk.dmg
+
+      - name: Restore the iOS root from Apple (lite)
+        if: steps.fw.outputs.cache-hit != 'true'
+        run: |
+          U="https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw"
+          D=rust/target/release/androi-desktop
+          python3 tools/fetch-member.py "$U" 043-81469-025.dmg.aea os.aea
+          $D --aea os.aea os.dmg && rm os.aea
+          $D --apfs os.dmg --lite iosroot 2>&1 | tail -1
+          rm os.dmg
+          df -h / | tail -1
+          python3 tools/fetch-member.py "$U" 043-82189-026.dmg.aea sys.aea
+          $D --aea sys.aea sys.dmg && rm sys.aea
+          mkdir -p iosroot/private/preboot/Cryptexes
+          $D --apfs sys.dmg iosroot/private/preboot/Cryptexes/OS 2>&1 | tail -1
+          rm sys.dmg
+          $D --data iosroot
+          python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.n841ap.im4p dt.im4p
+          mkdir -p iosroot/usr/standalone/androi
+          $D --im4p dt.im4p iosroot/usr/standalone/androi/DeviceTree.bin && rm dt.im4p
+          chmod -R u+rX ramdisk iosroot # a few firmware files are mode 000: tar must read them
+          df -h / | tail -1
+
+      # Saved now, before the boot below writes into the tree.
+      - name: Save iOS files to the cache
+        if: steps.fw.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ${{ steps.fw.outputs.cache-primary-key }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: AndroiGPU-bundle
+          path: gpubundle
+      - name: Install androgpu's Metal driver
+        run: |
+          mkdir -p iosroot/System/Library/Extensions
+          cp -R gpubundle/AndroiGPU.bundle iosroot/System/Library/Extensions/
+          ls -la iosroot/System/Library/Extensions/AndroiGPU.bundle
+
+      - name: Check the iOS files
+        run: |
+          ls -la iosroot/usr/libexec/tzinit iosroot/usr/lib/dyld || true
+          ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | head -5 || true
+          du -sh iosroot ramdisk
 
       - name: Run /bin/expr 6 '*' 7 under androk
         run: |
@@ -126,6 +211,23 @@ jobs:
             echo "exit code: $?" >> more.out
           done
           cat more.out
+          # Stage 3: launchd (pid 1 of the ramdisk) and a daemon, with a trace tail each.
+          for cmd in "/sbin/launchd" "/usr/sbin/syslogd"; do
+            root=ramdisk; [ "$cmd" = /sbin/launchd ] && [ -d iosroot ] && root=iosroot
+            echo "=== $cmd"
+            # launchd bootstraps ~600 jobs before it answers xpcproxy: slow under --trace.
+            t=20; [ "$cmd" = /sbin/launchd ] && t=90
+            timeout -s 38 $t androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
+            echo "exit code: $?"; tail -n 5 stage3.out
+            pkill -f 'androk/target/release/androk' || true # processes launchd spawned
+            grep -a 'posix_spawn\|reboot\|wait4\|^\[[0-9]*\] exit\|abort\|crash\|androk 0\|missing' stage3.log | grep -v map_with_linking | head -80
+            grep -v 'gettimeofday\|map_with_linking\|mprotect\|_vm_\|vm_map\|vm_protect\|^open\|^close\|^fstat\|^read\|^pread\|^lseek\|^sysctl\|^access' stage3.log | tail -n 120
+            grep 'missing' stage3.log | sort | uniq -c | sort -rn | head -30
+            grep -A1 'androk: thread ' stage3.log | head -40
+            grep -a 'datagram:' stage3.log | cut -c1-400 | awk '!s[$0]++' | head -150
+            mv stage3.out "stage3-$(basename ${cmd%% *}).out"
+            mv stage3.log "stage3-$(basename ${cmd%% *}).log"
+          done
           grep -v '^androk 0' more.log | sort | uniq -c | sort -rn | head -40
           rm -rf ramdisk
 
@@ -135,8 +237,10 @@ jobs:
           name: androk-logs
           path: |
             selftest.log
+            stage3-*.out
             more.out
             more.log
             expr.out
             androk.log
+            stage3-*.log
 
