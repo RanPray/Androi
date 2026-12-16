@@ -924,6 +924,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
             answer(v, a[2], a[3])
         }
+        274 if &bytes(a[0], a[1])[..] == b"kern.grade_cputype" => {
+            // new = (cputype, cpusubtype); old = how well this CPU runs it, 0 = not at all.
+            // An arm64e device runs arm64e best, then plain arm64; nothing else.
+            if a[5] < 8 { return Err(22); }
+            let (ty, sub) = unsafe { (*(a[4] as *const u32), *((a[4] + 4) as *const u32) & 0xff) };
+            answer(Some(i32v(if ty != 0x0100_000c { 0 } else { match sub { 2 => 3, 0 | 1 => 2, _ => 0 } })), a[2], a[3])
+        }
         274 => answer(sysctl_name(&bytes(a[0], a[1])[..]).or_else(|| { log(&format!("androk: sysctl {} unknown", String::from_utf8_lossy(bytes(a[0], a[1])))); None }), a[2], a[3]),
         142 => { // gethostuuid(uuid, timeout): IOPlatformUUID's bytes (iokit.rs)
             let u: [u8; 16] = [0x6B, 0x0E, 0x3C, 0x9A, 0x08, 0x41, 0x4F, 0x2A, 0x9C, 0x11, 0xA1, 0x98, 0x4A, 0x00, 0x00, 0x01];
