@@ -269,12 +269,13 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
             let (r, used) = crate::ipc::receive_into(e.ident as u32, at, cap.min(u32::MAX as u64) as u32, e.fflags as u64);
             if r == 0x1000_4003 { i += 1; continue; } // taken by someone else meanwhile
             // As XNU: ext[1] is the message's own size; libdispatch finds the trailer right after it.
-            let size = if r == 0 { unsafe { *((at + 4) as *const u32) } } else { 0 };
+            // MACH_RCV_TOO_LARGE: ext[1] the size needed, data the port (MACH_RCV_LARGE_IDENTITY).
+            let size = match r { 0 => unsafe { *((at + 4) as *const u32) }, 0x1000_4004 => used, _ => 0 };
             e.ext[0] = if r == 0 { at } else { 0 };
             e.ext[1] = size as u64;
             e.fflags = r as u32;
-            e.data = 0;
-            if at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
+            e.data = if r == 0x1000_4004 { e.ident as i64 } else { 0 };
+            if r == 0 && at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
         }
         let id = list[i].id;
         out.push((e, id));
