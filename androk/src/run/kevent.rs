@@ -212,6 +212,12 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
 }
 
 /// Whether the knote has something, and its event (data filled in).
+/// The event manager lane of the workqueue (after iDroid's kevent.cpp): XNU hands knotes whose
+/// qos has _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG to a thread with WQ_FLAG_THREAD_EVENT_MANAGER, and
+/// only that thread programs libdispatch's timers.
+const MGR: i64 = -2;
+fn is_manager(k: &Knote) -> bool { k.ev.qos & 0x0200_0000 != 0 }
+
 fn ready(k: &Knote, now: Instant) -> Option<Ev> {
     if !k.enabled || k.inflight { return None; }
     let mut e = k.ev;
@@ -271,9 +277,13 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
 fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, workq: bool) -> Vec<(Ev, u64)> {
     let now = Instant::now();
     let mut out = Vec::new();
+    // MGR: the workqueue's event manager knotes (qos with the manager flag), for the manager thread only.
+    let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
+    let kq = if kq == MGR { -1 } else { kq };
     let Some(list) = s.kqs.get_mut(&kq) else { return out };
     let mut i = 0;
     while i < list.len() && out.len() < max {
+        if lane.is_some_and(|m| is_manager(&list[i]) != m) { i += 1; continue; }
         let Some(mut e) = ready(&list[i], now) else { i += 1; continue };
         if e.filter == MACHPORT && e.fflags & 0x2 != 0 { // MACH_RCV_MSG
             let (at, cap) = if e.ext[0] != 0 { (e.ext[0], e.ext[1]) } else { (*buf, *left) };
@@ -381,11 +391,13 @@ fn poller() {
         let now = Instant::now();
         let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
         kqs.push(-1);
+        if !s.serving.contains(&MGR) { kqs.push(MGR); }
         // Every queue with something ready gets its turn: one whose events vanish before they are
         // collected must not keep the others (the workqueue's among them) waiting.
         let mut started = false;
         for kq in kqs {
-            if !s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())) { continue; }
+            let (real, lane) = match kq { MGR => (-1, Some(true)), -1 => (-1, Some(false)), k => (k, None) };
+            if !s.kqs.get(&real).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some())) { continue; }
             let Some((stack, list, data)) = thread::kevent_stack() else { break };
             let (mut buf, mut left) = (data, list - 16 - data);
             let got = collect(s, kq, 16, &mut buf, &mut left, true);
@@ -396,7 +408,10 @@ fn poller() {
                 let ids: Vec<(i64, u64)> = got.iter().map(|(_, id)| (kq, *id)).collect();
                 let n = got.len() as u64;
                 let mut flags = 0x0008_0000; // KEVENT
-                if kq != -1 {
+                if kq == MGR {
+                    flags |= 0x0010_0000; // EVENT_MANAGER: one at a time
+                    s.serving.insert(kq);
+                } else if kq != -1 {
                     flags |= 0x0040_0000; // WORKLOOP: the workloop's id sits just before the list
                     unsafe { *((list - 8) as *mut i64) = kq };
                     s.serving.insert(kq);
@@ -431,7 +446,7 @@ pub fn returned(changes: u64, n: u64) {
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
     let kq = LOOP.with(|l| l.replace(0));
-    let kq = if kq == 0 { -1 } else { s.serving.remove(&kq); kq };
+    let kq = match kq { 0 => -1, MGR => { s.serving.remove(&MGR); -1 } k => { s.serving.remove(&k); k } };
     for i in 0..n.min(64) {
         let e = read(374, changes + i * 72);
         if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
