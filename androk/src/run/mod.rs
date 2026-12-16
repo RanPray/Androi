@@ -23,6 +23,8 @@ pub fn host_err() -> i32 { crate::darwin::errno(std::io::Error::last_os_error().
 /// The log androk writes, away from the guest's descriptors.
 pub static mut LOG_FD: i32 = 2;
 pub static mut TRACE: bool = false;
+/// os_log lines (stderr) of this process go to the log, without the syscall trace.
+pub static mut OSLOG: bool = false;
 
 pub fn log(s: &str) {
     // Every guest process writes to the same log: each line says whose it is.
@@ -269,6 +271,8 @@ pub fn run(o: Options) -> Result<(), String> {
         // ANDROK_TRACE_FOR=a,b: trace only the processes whose program path holds one of them (a phone's log stays small).
         let t = o.trace || std::env::var("ANDROK_TRACE_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         TRACE = t;
+        // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
+        OSLOG = t || std::env::var("ANDROK_OSLOG_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::ipc::TRACE.store(t, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
@@ -326,7 +330,7 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
     let mut env = o.env.clone();
-    if unsafe { TRACE } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
+    if unsafe { OSLOG } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
     let sp = stack(&exe, &o.argv, &env)?;
     handlers();
     seccomp()?;
