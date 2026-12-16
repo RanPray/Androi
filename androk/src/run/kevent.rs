@@ -277,6 +277,8 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
             e.fflags = r as u32;
             e.data = if r == 0x1000_4004 { e.ident as i64 } else { 0 };
             if r == 0 && at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
+        } else if e.filter == MACHPORT {
+            e.fflags = 0; // no receive asked (a peek): fflags is the receive's result, so none
         }
         let id = list[i].id;
         out.push((e, id));
