@@ -262,6 +262,13 @@ pub fn new_port() -> u32 { let _g = lock(); recv_port() }
 /// mach_port_construct's context: the receiver reads it back in the trailer.
 pub fn new_port_ctx(ctx: u64) -> u32 { let _g = lock(); let n = recv_port(); let id = id_of(me(), n); k().ports[id as usize].ctx = ctx; n }
 
+/// mach_port_guard / unguard: XNU keeps the guard as the port's context, which the trailer hands back.
+pub fn set_ctx(name: u32, ctx: u64) {
+    let _g = lock();
+    let id = id_of(me(), name);
+    if id != 0 { k().ports[id as usize].ctx = ctx; }
+}
+
 /// host_create_mach_voucher's recipes {key, command, previous voucher, content size; content}.
 /// Of a voucher's attributes only the bank attribute's persona is kept (libdispatch asks the
 /// adopted voucher for it); a voucher without one is the null voucher (0). After iDroid's mach.cpp.
