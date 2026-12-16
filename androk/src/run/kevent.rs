@@ -376,6 +376,19 @@ fn poller() {
     }
 }
 
+/// The timeout dump: every knote, and for Mach ports what their queue holds.
+pub fn dump() {
+    let Ok(g) = STATE.try_lock() else { return log("androk: kevent state is locked") };
+    let Some(s) = g.as_ref() else { return };
+    for (kq, list) in &s.kqs {
+        for k in list {
+            let port = if k.ev.filter == MACHPORT { format!(" port {:?}", crate::ipc::peek(k.ev.ident as u32)) } else { String::new() };
+            log(&format!("androk: knote kq {kq:#x} ident {:#x} filter {} flags {:#x} enabled {} inflight {}{port}", k.ev.ident, k.ev.filter, k.ev.flags, k.enabled, k.inflight));
+        }
+    }
+    log(&format!("androk: kevent serving {:?}, loops {:?}, poller {}", s.serving, s.loops, s.poller));
+}
+
 /// A kevent thread returns (WQOPS_THREAD_KEVENT_RETURN): its changes, then its knotes are free again.
 pub fn returned(changes: u64, n: u64) {
     let mut g = state();

@@ -212,6 +212,7 @@ extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     let (pc, lr, fp, x16) = sys::LAST.with(|c| c.get());
     if pc != 0 && !vm::inside(m.pc, 4) { log(&format!("androk:   guest call {} at pc {pc:#x} lr {lr:#x}{}", x16 as i64, frames(fp))); }
     if sig == 38 {
+        kevent::dump();
         let me = unsafe { libc::gettid() };
         for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
             let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
