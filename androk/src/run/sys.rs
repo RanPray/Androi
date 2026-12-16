@@ -413,7 +413,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             OK
         }
         // shortcut: no notification is ever sent (same as the MIG 3213 stub); deliver dead-name and no-senders when a daemon needs them.
-        77 => { if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } }; OK } // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
+        77 => { if a[2] == 69 { ipc::notify_destroyed(a[1] as u32, a[4] as u32) }; if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } }; OK } // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
         43 => { // mach_generate_activity_id(task, count, *id)
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let n = (a[1] as u32).max(1) as u64;

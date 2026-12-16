@@ -48,7 +48,7 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64 }
+struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
@@ -76,7 +76,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0;
+            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
             return k.next_port;
         }
     }
@@ -261,6 +261,15 @@ pub fn destroy_receive(name: u32) {
     if id == 0 { return; }
     let p = &mut k().ports[id as usize];
     if p.kobj != Kobj::None || p.set != 0 { return; }
+    if p.pd != 0 {
+        // MACH_NOTIFY_PORT_DESTROYED: the receive right and its queue go to the notify port's
+        // receiver (launchd takes back a service port this way), not to death.
+        let to = std::mem::take(&mut p.pd);
+        p.recv_task = k().ports[to as usize].recv_task;
+        let h = [PORT_SEND_ONCE << 8 | COMPLEX, 40, 0, to, 0, 69, 1, id, 0, 16 << 16];
+        enqueue_from(to, bytemuck(&h).to_vec(), -1);
+        return;
+    }
     let mut at = p.head;
     (p.head, p.tail, p.count, p.recv_task) = (0, 0, 0, DEAD);
     let mut replies = Vec::new();
@@ -278,6 +287,13 @@ pub fn destroy_receive(name: u32) {
         m.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
         enqueue_from(r, m, -1);
     }
+}
+
+/// mach_port_request_notification(MACH_NOTIFY_PORT_DESTROYED): `notify` names a send-once right.
+pub fn notify_destroyed(name: u32, notify: u32) {
+    let _g = lock();
+    let (id, to) = (id_of(me(), name), id_of(me(), notify));
+    if id != 0 { k().ports[id as usize].pd = to; }
 }
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
@@ -1062,6 +1078,15 @@ mod tests {
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, reply as u64, 0, 0, 0]), 0);
         assert_eq!((out[3], out[5]), (reply, 71));
         assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), SEND_INVALID_DEST);
+
+        // MACH_NOTIFY_PORT_DESTROYED: the receive right goes to the notify port instead.
+        let (svc, back) = (recv_port(), recv_port());
+        notify_destroyed(svc, back);
+        destroy_receive(svc);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, back as u64, 0, 0, 0]), 0);
+        assert_eq!((out[5], out[7] != 0), (69, true));
+        buf[..7].copy_from_slice(&[19, 28, svc, 0, 0, 80, 0]);
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
