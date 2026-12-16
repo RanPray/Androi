@@ -76,6 +76,21 @@ type R = Result<(u64, u64), i32>;
 fn ok(v: u64) -> R { Ok((v, 0)) }
 fn host(r: i64) -> R { if r < 0 { Err(host_err()) } else { ok(r as u64) } }
 
+/// A change to a folder's entries, as root: iOS daemons run as root and ignore permission bits,
+/// androk runs as the app's user. On EACCES the parents get the owner's rwx, then one retry.
+fn as_root(paths: &[&std::ffi::CStr], f: impl Fn() -> i64) -> R {
+    let r = f();
+    if r >= 0 || host_err() != 13 { return host(r); }
+    for p in paths {
+        let b = p.to_bytes();
+        let Some(i) = b.iter().rposition(|&c| c == b'/') else { continue };
+        let Ok(dir) = std::ffi::CString::new(&b[..i.max(1)]) else { continue };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::stat(dir.as_ptr(), &mut st) } == 0 { unsafe { libc::chmod(dir.as_ptr(), (st.st_mode & 0o7777) | 0o700) }; }
+    }
+    host(f())
+}
+
 fn cstr<'a>(a: u64) -> Result<&'a [u8], i32> {
     if a == 0 { return Err(EFAULT); }
     Ok(unsafe { CStr::from_ptr(a as *const libc::c_char) }.to_bytes())
@@ -610,9 +625,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         // proc_info_extended_id(call, pid, flavor, flags, ext_id, arg, buffer, size): proc_info once the id matches. shortcut: the id is not checked against the pid
         545 => proc_info([a[0], a[1], a[2], a[5], a[6], a[7], 0, 0]),
-        10 => { let p = path(a[0], false)?; host(unsafe { libc::unlink(p.as_ptr()) } as i64) }
+        10 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::unlink(p.as_ptr()) } as i64) }
         // unlinkat: AT_REMOVEDIR 0x80, AT_REMOVEDIR_DATALESS 0x100 (what rm uses).
-        472 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
+        472 => { let p = at(a[0], a[1], false)?; as_root(&[&p], || unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
         12 => {
             let p = fs().host(cstr(a[0])?, true)?;
             if !p.is_dir() { return Err(ENOENT); }
@@ -626,13 +641,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             fs().cwd = String::from_utf8_lossy(&g).into_owned();
             ok(0)
         }
-        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
-        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); host(unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
-        136 => { let p = path(a[0], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[1] as u32) } as i64) }
-        475 => { let p = at(a[0], a[1], false)?; host(unsafe { libc::mkdir(p.as_ptr(), a[2] as u32) } as i64) }
-        137 => { let p = path(a[0], false)?; host(unsafe { libc::rmdir(p.as_ptr()) } as i64) }
+        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        136 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::mkdir(p.as_ptr(), a[1] as u32) } as i64) }
+        475 => { let p = at(a[0], a[1], false)?; as_root(&[&p], || unsafe { libc::mkdir(p.as_ptr(), a[2] as u32) } as i64) }
+        137 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::rmdir(p.as_ptr()) } as i64) }
         // symlink(target, path): the target is kept as the guest wrote it (resolved under the root on use).
-        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
         473 => {
             let p = at(a[0], a[1], false)?;
             let t = std::fs::read_link(std::ffi::OsStr::from_bytes(p.as_bytes())).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
@@ -641,7 +656,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             bytes(a[2], n as u64).copy_from_slice(&t[..n]);
             ok(n as u64)
         }
-        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
         282 => { if a[3] as i32 == -1 { return ok(0) } let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[3] as u32 & 0o7777) } as i64) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
         15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
@@ -770,7 +785,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let dir = fs().root.join("private/var/run/shm");
             let _ = std::fs::create_dir_all(&dir);
             let p = std::ffi::CString::new(dir.join(std::ffi::OsStr::from_bytes(&name)).as_os_str().as_bytes()).map_err(|_| EINVAL)?;
-            if n == 267 { return host(unsafe { libc::unlink(p.as_ptr()) } as i64); }
+            if n == 267 { return as_root(&[&p], || unsafe { libc::unlink(p.as_ptr()) } as i64); }
             host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[2] as u32) } as i64)
         }
         24 | 25 => ok(crate::ipc::creds().0 as u64), // getuid, geteuid
