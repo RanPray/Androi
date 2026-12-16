@@ -112,7 +112,9 @@ pub fn free_stack(base: u64) { vm::release(base, stack_size()); }
 pub fn start_kevent(base: u64, list: u64, n: u64, kind: u64, init: Box<dyn FnOnce() + Send>) {
     // Default QoS (4), NEWSPI | PRIO_QOS, KEVENT and maybe WORKLOOP; the stack starts below the message area.
     let sp = (list - (32 << 10)) & !15;
-    if start(base, 0x0004_0000 | 0x0000_4000 | 4 | kind, list, n, sp, init).is_err() { log("androk: kevent thread failed"); }
+    // The event manager carries no QoS.
+    let qos = if kind & 0x0010_0000 != 0 { 0 } else { 0x0000_4000 | 4 };
+    if start(base, 0x0004_0000 | qos | kind, list, n, sp, init).is_err() { log("androk: kevent thread failed"); }
 }
 
 fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
