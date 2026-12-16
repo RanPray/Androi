@@ -600,6 +600,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(n as u64)
         }
         474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; host(unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        282 => { if a[3] as i32 == -1 { return ok(0) } let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[3] as u32 & 0o7777) } as i64) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
         15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
         16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
@@ -731,7 +732,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         73 => ok(vm::release(a[0], vm::round(a[1])) as u64),
         74 => host(unsafe { libc::mprotect(a[0] as _, vm::round(a[1]) as usize, a[2] as i32 & 7) } as i64),
-        75 => ok(0), // madvise
+        // madvise: MADV_ZERO (11) promises zeroed pages, which androk does not make, so it fails and malloc clears them itself (after iDroid); other advice is a hint
+        75 => if a[2] == 11 { Err(ENOTSUP) } else { ok(0) },
         46 | 48 | 329 | 331 => { if n == 48 || n == 329 { let _ = put(a[2], 0u32); } ok(0) } // signals: nothing is delivered yet
         92 | 406 => fcntl(fd, a[1] as i32, a[2]),
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
