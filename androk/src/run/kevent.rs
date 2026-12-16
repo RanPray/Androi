@@ -172,6 +172,11 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
     let at = list.iter().position(same);
     if e.flags & EV_DELETE != 0 {
+        // XNU KN_DEFERDELETE: a disabled EV_DISPATCH2 knote has its event out with the owner,
+        // so a plain delete answers EINPROGRESS and the owner's EV_DELETE|EV_ENABLE drops it.
+        if let Some(i) = at {
+            if e.flags & 0x184 == 0x180 && !list[i].enabled && e.filter != WORKLOOP { return 36; }
+        }
         return match at { Some(i) => { list.remove(i); 0 } None => 2 };
     }
     let i = match (at, e.flags & EV_ADD != 0) {

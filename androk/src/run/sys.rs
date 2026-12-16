@@ -797,6 +797,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             }
         }
         483 => Err(1), // csrctl: EPERM
+        // NECP: an eventfd stands in for the descriptor; ADD hands out a random client id.
+        // shortcut: no client results or network-change events, port iDroid's bsd_net.cpp NECP when a daemon needs them
+        501 => host(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as i64),
+        502 => match a[1] {
+            1 if a[3] == 16 => { unsafe { libc::getrandom(a[2] as _, 16, 0) }; ok(0) }
+            _ => Err(ENOENT),
+        },
         500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
         // ulock_wait(op, addr, value, timeout_us) / ulock_wait2(op, addr, value, timeout_ns): a futex on the low 32 bits
         515 | 544 => {
