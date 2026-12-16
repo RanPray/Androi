@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -393,13 +393,19 @@ impl Ui {
         match self.screen {
             Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
-            Screen::Boot => { self.act(Action::CloseBoot); true }
+            Screen::Boot => { self.act(if crate::ios::running() { Action::Hide } else { Action::CloseBoot }); true }
             _ => false,
         }
     }
 
     /// Window focus: the file picker may have returned an IPSW.
     pub fn focus(&mut self) {
+        // The launcher's "Settings" shortcut: open the Settings tab, iOS keeps running.
+        #[cfg(target_os = "android")]
+        if crate::android::open_settings() {
+            if self.screen == Screen::Boot { self.act(Action::Hide); }
+            if matches!(self.screen, Screen::Main) { self.set_tab(2); }
+        }
         #[cfg(target_os = "android")]
         if let Some((name, size, uri)) = crate::android::picked_ipsw() {
             let ok = firmware::matches(&name, size);
@@ -658,6 +664,17 @@ impl Ui {
                     None => { self.toast("androk is missing from this build"); return; }
                 }
                 self.boot_t = 0.0;
+                #[cfg(target_os = "android")]
+                crate::android::immersive(true, self.toggles[0]);
+                self.nav(Screen::Boot, self.tab, Nav::Fade);
+            }
+            // Back to the app while iOS keeps running (settings, Share logs), as iDroid does.
+            Action::Hide => {
+                #[cfg(target_os = "android")]
+                crate::android::immersive(false, false);
+                self.nav(Screen::Main, self.tab, Nav::Fade);
+            }
+            Action::Resume => {
                 #[cfg(target_os = "android")]
                 crate::android::immersive(true, self.toggles[0]);
                 self.nav(Screen::Boot, self.tab, Nav::Fade);
@@ -1133,6 +1150,17 @@ impl Ui {
         d.rect(Layer::Over, px + 92.0, y + 110.0, 8.0, 8.0, 4.0, rgba(kc, 1.0));
         d.text(Layer::Over, px + 106.0, y + 105.0, 14.0, FontW::Bold, rgba(kc, 1.0), kt);
         let by = y + 176.0;
+        if crate::ios::running() {
+            // iOS runs behind the app: go back to it, or stop it.
+            let bw = (w - 52.0) / 2.0;
+            for (i, (a, t)) in [(Action::Resume, "Return to iOS"), (Action::CloseBoot, "Stop iOS")].into_iter().enumerate() {
+                let bx = x + 20.0 + i as f32 * (bw + 12.0);
+                pill(d, bx, by, bw, 52.0, 26.0, 0x2C2C2E, self.pressed(a));
+                let tw = d.measure(16.0, FontW::Bold, t);
+                d.text(Layer::Over, bx + (bw - tw) / 2.0, by + 16.0, 16.0, FontW::Bold, rgba(if i == 0 { INK } else { RED }, 1.0), t);
+                self.hit(bx, by, bw, 52.0, a);
+            }
+        } else {
         let a = Action::Start;
         let p = self.pressed(a);
         pill(d, x + 20.0, by, w - 40.0, 52.0, 26.0, 0x2C2C2E, p);
@@ -1140,6 +1168,7 @@ impl Ui {
         d.icon(Layer::Over, "play", x + w / 2.0 - 52.0, by + 15.0, 20.0, rgba(INK, ka));
         d.text(Layer::Over, x + w / 2.0 - 24.0, by + 15.0, 17.0, FontW::Bold, rgba(INK, ka), "Start iOS");
         self.hit(x + 20.0, by, w - 40.0, 52.0, a);
+        }
         y += h + 26.0;
         d.text(Layer::Scene, 28.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), "FIRMWARE");
         y = self.firmware_card(d, y + 24.0, x, w) + 26.0;

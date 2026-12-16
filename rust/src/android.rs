@@ -88,6 +88,8 @@ pub fn picked_ipsw() -> Option<(String, u64, String)> {
     let mut it = s.splitn(3, '\t');
     Some((it.next()?.to_string(), it.next()?.parse::<i64>().ok()?.max(0) as u64, it.next()?.to_string()))
 }
+/// The launcher shortcut asked for Settings since the last call.
+pub fn open_settings() -> bool { get_s(jni_str!("openSettings")).is_some() }
 pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }
 /// A small HTTPS GET through Java (Rust has no HTTP client here): the firmware's key.
 pub fn fetch(url: &str) -> std::io::Result<Vec<u8>> {

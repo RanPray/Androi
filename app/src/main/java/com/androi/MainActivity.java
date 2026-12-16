@@ -106,6 +106,23 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    private volatile boolean settings;
+
+    @Override
+    protected void onCreate(android.os.Bundle b) { super.onCreate(b); takeShortcut(getIntent()); }
+
+    @Override
+    protected void onNewIntent(Intent i) { super.onNewIntent(i); takeShortcut(i); }
+
+    private void takeShortcut(Intent i) { if (i != null && "com.androi.SETTINGS".equals(i.getAction())) settings = true; }
+
+    /** "1" once after the launcher's Settings shortcut opened the app, else null. */
+    public String openSettings() {
+        if (!settings) return null;
+        settings = false;
+        return "1";
+    }
+
     /** "name\tsize\turi" of the file picked since the last call, or null. */
     public String pickedIpsw() {
         String p = picked;

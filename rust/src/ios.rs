@@ -189,6 +189,8 @@ fn stop_gpu() { if let Some(mut c) = GPU.lock().unwrap().take() { let _ = c.kill
 
 /// androk's process group while it runs.
 static CHILD: Mutex<Option<i32>> = Mutex::new(None);
+/// androk is running: the app UI can be shown while iOS keeps going.
+pub fn running() -> bool { CHILD.lock().unwrap().is_some() }
 
 /// Ends iOS: every androk process of the boot (launchd's children are in its process group).
 /// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites

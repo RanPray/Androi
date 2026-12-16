@@ -105,6 +105,8 @@ pub struct Renderer {
     targets: Option<Targets>,
     /// iOS's newest frame and its bind group, shown by `present` in place of the UI.
     screen: Option<(Tex, wgpu::BindGroup)>,
+    /// The app UI is shown over a running iOS: present it, not the iOS frame.
+    pub hide_screen: bool,
     bufs: [Option<(wgpu::Buffer, u64)>; 7],
 }
 
@@ -213,7 +215,7 @@ impl Renderer {
         Renderer {
             device, queue, sampler, globals, u_down, u_h, u_v, u_present, atlas_tex,
             glass_bgl, blit_bgl, shape_bg, shape_pipe, glass_pipe, blur_pipe, copy_pipe, down_pipe,
-            blit_shader, blit_layout, present_pipe: None, targets: None, screen: None, bufs: Default::default(),
+            blit_shader, blit_layout, present_pipe: None, targets: None, screen: None, hide_screen: false, bufs: Default::default(),
         }
     }
 
@@ -445,7 +447,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             p.set_pipeline(&self.present_pipe.as_ref().unwrap().1);
-            p.set_bind_group(0, self.screen.as_ref().map_or(&t.bg_present, |s| &s.1), &[]);
+            p.set_bind_group(0, self.screen.as_ref().filter(|_| !self.hide_screen).map_or(&t.bg_present, |s| &s.1), &[]);
             p.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);

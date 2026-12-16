@@ -120,6 +120,7 @@ impl App {
         r.render(&f, &mut self.atlas, g.config.width, g.config.height, s);
         // Once iOS presents, its frames fill the screen in place of the boot screen.
         if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
+        r.hide_screen = self.ui.screen != ui::Screen::Boot;
         let view = frame.texture.create_view(&Default::default());
         r.present(&view, g.config.format);
         g.window.pre_present_notify();
