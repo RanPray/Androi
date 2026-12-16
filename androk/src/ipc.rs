@@ -183,6 +183,17 @@ pub fn init_pid() -> i32 { k().init_pid }
 
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
+/// A thread's port goes with the thread: its name and the port are free again.
+pub fn drop_thread_port(name: u32) {
+    let _g = lock();
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i < 6 || i >= MAXN { return; } // the task's fixed names stay
+    let k = k();
+    let id = k.tasks[me()].names[i] as usize;
+    if id == 0 || !matches!(k.ports[id].kobj, Kobj::Thread) { return; }
+    k.tasks[me()].names[i] = 0;
+    k.ports[id].used = 0;
+}
 
 fn kernel_port_with(kind: Kobj, data: u64) -> u32 { let id = new_id(kind, data, -1); name_in(me(), id) }
 /// The kernel object a name of task t stands for.
