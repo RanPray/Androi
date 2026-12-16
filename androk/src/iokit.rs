@@ -245,6 +245,12 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
             dict(&[("IOClass", st("IOMobileFramebufferShim")), ("IOProviderClass", st("AppleARMIODevice")), ("IOUserClientClass", st("IOMobileFramebufferUserClient")),
                 ("IOMFBDisplayExternal", V::Bool(false)), ("IOMFBNumLayers", num(1))]), Some(d));
     }
+    // The GPU: Metal finds its driver bundle (androgpu) by these keys on an IOAcceleratorES service.
+    // shortcut: no user client yet; the trace shows what Metal asks of it next.
+    let res = b.nodes.iter().position(|n| n.cls == "IOResources");
+    b.add("AndroiAccelerator", "AndroiAccelerator", &["AndroiAccelerator", "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("AndroiAccelerator")), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
+            ("MetalPluginName", st("AndroiGPU")), ("MetalPluginClassName", st("AndroiMetalDevice"))]), res);
     b.nodes
 }
 
