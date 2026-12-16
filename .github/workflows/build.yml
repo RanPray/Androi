@@ -45,7 +45,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: iOS drivers for the app
         if: steps.drivers.outputs.cache-hit == 'true'
@@ -62,7 +62,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: androgpu/reims/build/gpu/host
-          key: gpu-host-${{ hashFiles('androgpu/reims/**') }}
+          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host into the app
         run: |
           H=androgpu/reims/build/gpu/host
@@ -122,7 +122,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: androgpu/reims/build/gpu/host
-          key: gpu-host-${{ hashFiles('androgpu/reims/**') }}
+          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host (reims-vgpu, metal2vulkan, gpu-host)
         if: steps.gpuhost.outputs.cache-hit != 'true'
         run: |
@@ -145,7 +145,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
@@ -250,7 +250,7 @@ jobs:
             androgpu/bundle/out
             androaudio/out
             androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/**') }}
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
           enableCrossOsArchive: true
       - name: Install the iOS drivers (GPU, audio)
         if: steps.gpubundle.outputs.cache-hit == 'true'
