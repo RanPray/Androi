@@ -266,8 +266,8 @@ pub fn run(o: Options) -> Result<(), String> {
     // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
     std::panic::set_hook(Box::new(|i| log(&format!("androk: panic: {i}"))));
     unsafe {
-        // ANDROK_TRACE_FOR=name: trace only the processes whose program path holds it (a phone's log stays small).
-        let t = o.trace || std::env::var("ANDROK_TRACE_FOR").is_ok_and(|n| !n.is_empty() && o.argv.first().is_some_and(|p| p.contains(&n)));
+        // ANDROK_TRACE_FOR=a,b: trace only the processes whose program path holds one of them (a phone's log stays small).
+        let t = o.trace || std::env::var("ANDROK_TRACE_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         TRACE = t;
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::ipc::TRACE.store(t, std::sync::atomic::Ordering::Relaxed);

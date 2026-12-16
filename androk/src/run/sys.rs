@@ -848,7 +848,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             }
             if let [0x7fff, i] = *mib { return answer(SYSCTLS.get(i as usize).map(|(_, f)| f()), a[2], a[3]); }
             // KERN_PROC_PID: a kinfo_proc, or nothing for a pid with no process.
-            let v = if let [1, 14, 1, p] = *mib { Some(kinfo_proc(p as u32)) } else { sysctl_mib(mib) };
+            // NET_RT_IFLIST(2): no interfaces to list (mDNSResponder asks for them).
+            let v = if let [1, 14, 1, p] = *mib { Some(kinfo_proc(p as u32)) } else if let [4, 17, 0, _, 3 | 6, _] = *mib { Some(vec![]) } else { sysctl_mib(mib) };
             if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
             answer(v, a[2], a[3])
         }
