@@ -118,7 +118,6 @@ build_bundle() {
     codesign --force --sign - "$B"
     echo "built $B (wire $WIRE)"
     # Androi: the watch's and the Mac's bundles are left out.
-    echo "built $M/reims-graphics.bundle"
 }
 
 build_host() {
