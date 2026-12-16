@@ -15,10 +15,21 @@ static PORT_OFFSET: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// This thread's port (the main thread keeps ipc::THREAD).
     static PORT: Cell<u32> = const { Cell::new(crate::ipc::THREAD) };
+    /// A workqueue thread's memory base (0 for other threads): it parks there when it returns.
+    static BASE: Cell<u64> = const { Cell::new(0) };
 }
+
+/// Work for a parked workqueue thread: flags, event list, count, stack pointer, and what to set up first.
+struct Job { flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce() + Send> }
+type Slot = std::sync::mpsc::Sender<Job>;
+/// Parked workqueue threads, by memory base, and those handed out but not started yet.
+static IDLE: std::sync::Mutex<Vec<(u64, Slot)>> = std::sync::Mutex::new(Vec::new());
+static TAKEN: std::sync::Mutex<Vec<(u64, Slot)>> = std::sync::Mutex::new(Vec::new());
 pub fn port() -> u32 { PORT.with(|p| p.get()) }
 
 const TSD_BASE_SET: u64 = 0x0020_0000;
+/// WQ_FLAG_THREAD_REUSE: libpthread keeps the pthread_t it set up the first time.
+const REUSE: u64 = 0x0002_0000;
 const WQ_STACK: u64 = 512 << 10;
 const PTHREAD_T_OFFSET: u64 = 12 << 10;
 
@@ -64,9 +75,8 @@ pub fn workq(a: [u64; 8]) -> Result<u64, i32> {
             Ok(0)
         }
         // THREAD_RETURN, KEVENT_RETURN, WORKLOOP_RETURN: the worker is done.
-        // shortcut: the host thread ends instead of parking for the next request; park when thread churn costs too much.
-        0x40 | 0x100 => { super::kevent::returned(a[1], a[2]); exit_thread() }
-        0x04 => exit_thread(),
+        0x40 | 0x100 => { super::kevent::returned(a[1], a[2]); park() }
+        0x04 => park(),
         0x10 | 0x80 | 0x400 => Ok(0), // NEWSPISUPP, SET_EVENT_MANAGER_PRIORITY, SETUP_DISPATCH
         0x200 => Ok(0),              // SHOULD_NARROW: no
         op => { log(&format!("androk: workq_kernreturn op {op:#x} missing")); Err(45) }
@@ -86,6 +96,8 @@ fn stack_size() -> u64 { vm::round(WQ_STACK + vm::PAGE + PTHREAD_T_OFFSET + PTHR
 
 /// A workqueue thread's memory: guard page, stack, then its pthread_t. Returns the base.
 fn new_stack() -> Option<u64> {
+    // A parked thread comes with its memory: start() hands it the work.
+    if let Some(t) = IDLE.lock().unwrap().pop() { let b = t.0; TAKEN.lock().unwrap().push(t); return Some(b); }
     let base = vm::alloc(stack_size(), vm::PAGE)?;
     let p = unsafe { libc::mmap(base as _, stack_size() as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if p == libc::MAP_FAILED { return None; }
@@ -106,7 +118,10 @@ pub fn kevent_stack() -> Option<(u64, u64, u64)> {
     let list = pthread_of(base) - 16 * 72;
     Some((base, list, list - (32 << 10)))
 }
-pub fn free_stack(base: u64) { vm::release(base, stack_size()); }
+pub fn free_stack(base: u64) {
+    let t = { let mut k = TAKEN.lock().unwrap(); k.iter().position(|t| t.0 == base).map(|i| k.swap_remove(i)) };
+    match t { Some(t) => IDLE.lock().unwrap().push(t), None => { vm::release(base, stack_size()); } }
+}
 
 /// Starts a kevent thread with n events at list; its stack begins below the message area.
 pub fn start_kevent(base: u64, list: u64, n: u64, kind: u64, init: Box<dyn FnOnce() + Send>) {
@@ -118,6 +133,11 @@ pub fn start_kevent(base: u64, list: u64, n: u64, kind: u64, init: Box<dyn FnOnc
 }
 
 fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
+    let t = { let mut k = TAKEN.lock().unwrap(); k.iter().position(|t| t.0 == base).map(|i| k.swap_remove(i)) };
+    if let Some((_, tx)) = t {
+        if tx.send(Job { flags, list, n, sp, init }).is_ok() { return Ok(()); }
+        return Err(35); // the parked thread is gone: shortcut, its memory is not taken back
+    }
     let port = crate::ipc::thread_port();
     let me = pthread_of(base);
     let r = Regs { x: [me, port as u64, base + vm::PAGE, list, flags | TSD_BASE_SET, n], x18: me + TSD_OFFSET.load(Relaxed), sp, pc: WQ_START.load(Relaxed) };
@@ -127,8 +147,11 @@ fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce
 fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
     // The guest's TSD holds its own thread port, as XNU writes it.
     unsafe { *((r.x18 + PORT_OFFSET.load(Relaxed)) as *mut u32) = port };
+    let base = r.x[2].wrapping_sub(vm::PAGE);
+    let wq = r.pc == WQ_START.load(Relaxed);
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
+        if wq { BASE.with(|b| b.set(base)); }
         init();
         // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
         unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
@@ -141,6 +164,27 @@ fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> 
 pub fn terminate(a: [u64; 8]) -> Result<u64, i32> {
     if a[0] != 0 && a[1] != 0 { vm::release(a[0], vm::round(a[1])); }
     exit_thread()
+}
+
+/// A returning workqueue thread waits for more work (as XNU parks it), and ends after a minute without any.
+fn park() -> ! {
+    let base = BASE.with(|b| b.get());
+    if base == 0 { exit_thread() }
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    IDLE.lock().unwrap().push((base, tx));
+    let job = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(j) => j,
+        Err(_) => {
+            let mine = { let mut i = IDLE.lock().unwrap(); i.iter().position(|t| t.0 == base).map(|k| i.swap_remove(k)) };
+            if mine.is_some() { exit_thread() }
+            match rx.recv() { Ok(j) => j, Err(_) => exit_thread() } // handed out just now
+        }
+    };
+    (job.init)();
+    let me = pthread_of(base);
+    let r = Regs { x: [me, port() as u64, base + vm::PAGE, job.list, job.flags | TSD_BASE_SET | REUSE, job.n], x18: me + TSD_OFFSET.load(Relaxed), sp: job.sp, pc: WQ_START.load(Relaxed) };
+    // We are inside the SIGSYS handler: let the next trapped call in.
+    unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()); enter(&r) }
 }
 
 fn exit_thread() -> ! {
