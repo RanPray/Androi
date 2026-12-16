@@ -737,7 +737,16 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         73 => ok(vm::release(a[0], vm::round(a[1])) as u64),
         74 => host(unsafe { libc::mprotect(a[0] as _, vm::round(a[1]) as usize, a[2] as i32 & 7) } as i64),
         // madvise: MADV_ZERO (11) promises zeroed pages, which androk does not make, so it fails and malloc clears them itself (after iDroid); other advice is a hint
-        75 => if a[2] == 11 { Err(ENOTSUP) } else { ok(0) },
+        75 => match a[2] {
+            11 => Err(ENOTSUP),
+            // MADV_FREE (5), MADV_FREE_REUSABLE (7): malloc gives freed pages back; Linux MADV_FREE is the same promise (after iDroid)
+            5 | 7 => {
+                let (lo, hi) = ((a[0] + 4095) & !4095, (a[0] + a[1]) & !4095);
+                if lo < hi { unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
+                ok(0)
+            }
+            _ => ok(0),
+        },
         46 | 48 | 329 | 331 => { if n == 48 || n == 329 { let _ = put(a[2], 0u32); } ok(0) } // signals: nothing is delivered yet
         92 | 406 => fcntl(fd, a[1] as i32, a[2]),
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
