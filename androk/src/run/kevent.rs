@@ -344,8 +344,12 @@ fn poller() {
         let now = Instant::now();
         let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
         kqs.push(-1);
-        let wanted = kqs.into_iter().find(|kq| s.kqs.get(kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())));
-        if let Some((kq, (stack, list, data))) = wanted.and_then(|kq| Some((kq, thread::kevent_stack()?))) {
+        // Every queue with something ready gets its turn: one whose events vanish before they are
+        // collected must not keep the others (the workqueue's among them) waiting.
+        let mut started = false;
+        for kq in kqs {
+            if !s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some())) { continue; }
+            let Some((stack, list, data)) = thread::kevent_stack() else { break };
             let (mut buf, mut left) = (data, list - 16 - data);
             let got = collect(s, kq, 16, &mut buf, &mut left, true);
             if got.is_empty() {
@@ -360,14 +364,14 @@ fn poller() {
                     unsafe { *((list - 8) as *mut i64) = kq };
                     s.serving.insert(kq);
                 }
-                drop(g);
                 thread::start_kevent(stack, list, n, flags, Box::new(move || {
                     MINE.with(|m| *m.borrow_mut() = ids);
                     LOOP.with(|l| l.set(if kq == -1 { 0 } else { kq }));
                 }));
-                continue;
+                started = true;
             }
         }
+        if started { continue; }
         let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
     }
 }
