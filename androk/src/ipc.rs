@@ -792,6 +792,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
+        (Kobj::Task, 4807) => { // mach_vm_copy(src, size, dst): this task's own memory only (after iDroid)
+            let d = data_of(msg);
+            let (src, size, dst) = (get64(d, 0), get64(d, 8), get64(d, 16));
+            if kdata != me() || src == 0 || dst == 0 { Reply::simple(1, &[]) } // KERN_INVALID_ADDRESS
+            else { unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, size as usize) }; Reply::simple(0, &[]) }
+        }
+        // mach_port_extract_right(name, msgt_name): the right goes back in the reply, as a message would carry it (after iDroid)
+        (Kobj::Task, 3215) if kdata == me() => Reply::ports(&[arg(msg, 0)], arg(msg, 1)),
         (Kobj::Task, 4813) => vm_remap(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
