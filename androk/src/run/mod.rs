@@ -4,6 +4,11 @@
 
 mod commpage;
 mod sys;
+mod thread;
+mod kevent;
+mod proc;
+mod cache;
+
 mod vm;
 
 use crate::macho;
@@ -19,12 +24,13 @@ pub static mut LOG_FD: i32 = 2;
 pub static mut TRACE: bool = false;
 
 pub fn log(s: &str) {
-    let mut line = s.to_string();
+    // Every guest process writes to the same log: each line says whose it is.
+    let mut line = format!("[{}] {s}", unsafe { libc::getpid() });
     line.push('\n');
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }
 
-pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String> }
+pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32> }
 
 struct Loaded { mh: u64, entry: u64, end: u64 }
 
@@ -158,15 +164,9 @@ extern "C" fn on_sigsys(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     sys::call(&mut uc.uc_mcontext);
 }
 
-/// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
-extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
-    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
-    let m = &uc.uc_mcontext;
-    let addr = unsafe { (*info).si_addr() } as u64;
-    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
-    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
-    let mut fp = m.regs[29];
-    s += "\nframes:";
+/// The guest's return addresses along its frame-pointer chain.
+pub fn frames(mut fp: u64) -> String {
+    let mut s = String::from("\nframes:");
     for _ in 0..24 {
         if fp & 7 != 0 || !vm::inside(fp, 16) { break; }
         let (next, lr) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
@@ -175,6 +175,17 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         if next <= fp { break; }
         fp = next;
     }
+    s
+}
+
+/// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
+extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
+    let m = &uc.uc_mcontext;
+    let addr = unsafe { (*info).si_addr() } as u64;
+    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
+    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
+    s += &frames(m.regs[29]);
     log(&s);
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
@@ -183,11 +194,44 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     }
 }
 
-fn handlers() {
+/// Each host thread answers its guest's system calls on a stack of its own.
+pub fn altstack() {
     unsafe {
         let size = 256 << 10;
         let st = libc::stack_t { ss_sp: libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
         libc::sigaltstack(&st, std::ptr::null_mut());
+    }
+}
+
+/// Signal 38 (the CI's timeout sends it) makes every thread log where its guest is: 39 to the others.
+extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
+    let m = &uc.uc_mcontext;
+    log(&format!("androk: thread {} at pc {:#x} lr {:#x} x16 {:#x}{}", unsafe { libc::gettid() }, m.pc, m.regs[30], m.regs[16], frames(m.regs[29])));
+    // In androk's own code (a call that waits): where the guest made that call.
+    let (pc, lr, fp, x16) = sys::LAST.with(|c| c.get());
+    if pc != 0 && !vm::inside(m.pc, 4) { log(&format!("androk:   guest call {} at pc {pc:#x} lr {lr:#x}{}", x16 as i64, frames(fp))); }
+    if sig == 38 {
+        kevent::dump();
+        let me = unsafe { libc::gettid() };
+        for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
+            if tid != me && tid != 0 { unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 39) }; }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        unsafe { libc::_exit(124) };
+    }
+}
+
+fn handlers() {
+    altstack();
+    unsafe {
+        for sig in [38, 39] {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_dump as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
         for (sig, f) in [(libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = f;
@@ -218,8 +262,12 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
+    // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
+    std::panic::set_hook(Box::new(|i| log(&format!("androk: panic: {i}"))));
     unsafe {
         TRACE = o.trace;
+        crate::ipc::LOG = log; // before any path is opened: path traces go through it
+        crate::ipc::TRACE.store(o.trace, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
             let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;
             LOG_FD = libc::fcntl(f.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 900);
@@ -234,12 +282,17 @@ pub fn run(o: Options) -> Result<(), String> {
     log(&format!("androk {}: {} (LSE {lse}, PAC {pac})", env!("CARGO_PKG_VERSION"), o.argv.join(" ")));
     vm::reserve()?;
     commpage::install(lse)?;
+    // The shared cache first: it takes fixed addresses, and allocations go above it.
+    let end = cache::map(&fs.root, pac)?;
+    let _ = crate::iokit::DEVICETREE.set(fs.root.join("usr/standalone/androi/DeviceTree.bin"));
+    if end != 0 { vm::above(end); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
     if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }
     let (lo, hi) = eimg.span(vm::LO);
     let slide = if eimg.flags & macho::MH_PIE != 0 { vm::PAGE * (1 + (std::process::id() as u64 % 1024)) } else { 0 };
     let _ = (lo, hi);
     let exe = map(&ef, &eimg, slide, pac)?;
+    log(&format!("androk: {} at {:#x} (slide {slide:#x})", o.argv[0], exe.mh));
     let mut entry = exe.entry;
     if let Some(dl) = &eimg.dylinker {
         let (df, dimg) = open_image(&fs, dl)?;
@@ -251,8 +304,15 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     let _ = exe.end;
     sys::init(fs, o.argv[0].clone());
+    crate::shm::init(o.shm)?;
+    crate::ipc::init(o.task);
+    if crate::ipc::task() < 0 { return Err("no Mach task".into()); }
+    crate::ipc::set_task(crate::ipc::task(), unsafe { libc::getpid() }, &o.argv[0]);
+    if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
+    unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
-        crate::ipc::LOG = log;
+        crate::ipc::ON_QUEUE = kevent::wake;
+        crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::MAP = |size| {
             let size = vm::round(size);
             let at = vm::alloc(size, vm::PAGE)?;
@@ -260,7 +320,10 @@ pub fn run(o: Options) -> Result<(), String> {
             (p != libc::MAP_FAILED).then_some(at)
         };
     }
-    let sp = stack(&exe, &o.argv, &o.env)?;
+    // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
+    let mut env = o.env.clone();
+    if o.trace && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
+    let sp = stack(&exe, &o.argv, &env)?;
     handlers();
     seccomp()?;
     let _ = std::io::stdout().flush();

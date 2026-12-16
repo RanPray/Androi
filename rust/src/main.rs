@@ -27,9 +27,44 @@ fn main() {
         eprintln!("{r:?}");
         std::process::exit(r.is_err() as i32);
     }
+    // `--aea in.aea out.dmg` decrypts one AEA member copied out of the IPSW (CI).
+    if let Some(src) = arg(&args, "--aea") {
+        use androi::prep::aea;
+        let r = (|| -> std::io::Result<u64> {
+            let f = std::fs::File::open(&src)?;
+            let a = aea::Archive { f: &f, base: 0, size: f.metadata()?.len() };
+            let md = aea::metadata(&a)?;
+            let url = aea::key_url(&md).ok_or_else(|| std::io::Error::other("AEA: no key URL"))?;
+            let o = std::process::Command::new("curl").args(["-fsSL", &url]).output()?;
+            if !o.status.success() { return Err(std::io::Error::other("curl failed for the AEA key")); }
+            let sym = aea::key(&md, &o.stdout)?;
+            let mut w = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(args.last().unwrap())?);
+            aea::decrypt(&a, &sym, &mut w, &mut |_, _| {})
+        })();
+        eprintln!("{r:?}");
+        std::process::exit(r.is_err() as i32);
+    }
+    if let Some(root) = arg(&args, "--data") {
+        // --data root: what a restore leaves in the Data volume (CI).
+        let r = androi::prep::data(root.as_ref());
+        eprintln!("{r:?}");
+        std::process::exit(r.is_err() as i32);
+    }
+    if let Some(src) = arg(&args, "--im4p") {
+        // --im4p in.im4p out: the decoded payload (CI: the DeviceTree for androk).
+        let r = std::fs::read(&src).and_then(|b| androi::prep::im4p_decode(&b)).and_then(|d| std::fs::write(args.last().unwrap(), d));
+        eprintln!("{r:?}");
+        std::process::exit(r.is_err() as i32);
+    }
     if let Some(img) = arg(&args, "--apfs") {
         let t = std::time::Instant::now();
-        let r = androi::prep::open_image(img.as_ref()).and_then(|mut r| r.extract(args.last().unwrap().as_ref(), &|_| false, &mut |n, b| eprint!("\r{n} files {} MB", b >> 20)));
+        // --lite (CI): leaves out apps and data the boot does not read yet, to fit the runner's disk.
+        const HEAVY: [&str; 10] = ["Applications", "System/Library/LinguisticData", "System/Library/PreinstalledAssetsV2",
+            "System/Library/Health", "System/Library/NanoTimeKit", "System/Library/Assistant", "System/Library/OnBoardingBundles",
+            "System/Library/AccessibilityBundles", "System/Library/PreferenceBundles", "System/Library/ExtensionKit"];
+        let lite = args.iter().any(|a| a == "--lite");
+        let skip = |p: &str| lite && HEAVY.contains(&p);
+        let r = androi::prep::open_image(img.as_ref()).and_then(|mut r| r.extract(args.last().unwrap().as_ref(), &skip, &mut |n, b| eprint!("\r{n} files {} MB", b >> 20)));
         eprintln!("\n{r:?} in {:?}", t.elapsed());
         std::process::exit(r.is_err() as i32);
     }
@@ -78,7 +113,7 @@ fn shot(args: &[String], out: &str) {
         Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, frac: 0.41, left: Some(272) }),
         Some(m @ "boot") => {
             u.screen = ui::Screen::Boot;
-            for l in ["$ androk --selftest", "androk 0.1.0: /bin/hello (LSE true, PAC true)"] { androi::ios::line(l); }
+            for l in ["$ androk --selftest", "androk 1.0.0: /bin/hello (LSE true, PAC true)"] { androi::ios::line(l); }
             androi::ios::set(androi::ios::Phase::Booting);
             let _ = m;
         }

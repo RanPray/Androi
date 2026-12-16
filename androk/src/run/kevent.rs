@@ -1,0 +1,476 @@
+//! kqueue and kevent: file descriptors, timers, Mach ports and user events. A wait polls (shortcut:
+//! a 5 ms tick for fds and timers; Mach messages and kevent changes wake it at once). Events on the
+//! workqueue's queue (kq -1) go to new kevent threads, as XNU hands them to _pthread_wqthread.
+//! After iDroid's ikernel kevent.cpp (GPL-3.0), much reduced.
+
+use super::{commpage, log, thread};
+use std::collections::HashMap;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const EV_ADD: u16 = 0x1;
+const EV_DELETE: u16 = 0x2;
+const EV_ENABLE: u16 = 0x4;
+const EV_DISABLE: u16 = 0x8;
+const EV_ONESHOT: u16 = 0x10;
+const EV_CLEAR: u16 = 0x20;
+const EV_RECEIPT: u16 = 0x40;
+const EV_DISPATCH: u16 = 0x80;
+const EV_UDATA_SPECIFIC: u16 = 0x100;
+/// Asked for at registration ("tell me if the port vanishes"); set in an event only when it did.
+const EV_VANISHED: u16 = 0x200;
+const EV_ERROR: u16 = 0x4000;
+
+const READ: i16 = -1;
+const WRITE: i16 = -2;
+const TIMER: i16 = -7;
+const MACHPORT: i16 = -8;
+const USER: i16 = -10;
+const WORKLOOP: i16 = -17;
+const PROC: i16 = -5;
+const NOTE_EXIT: u32 = 0x8000_0000;
+const NOTE_EXEC: u32 = 0x2000_0000;
+const EV_EOF: u16 = 0x8000;
+
+const IMMEDIATE: u64 = 0x1;
+const ERROR_EVENTS: u64 = 0x2;
+const WORKQ: u64 = 0x20;
+
+/// One event as the guest writes and reads it (the three layouts share these fields).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Ev { ident: u64, filter: i16, flags: u16, fflags: u32, data: i64, udata: u64, qos: i32, ext: [u64; 4] }
+
+struct Knote {
+    ev: Ev,
+    id: u64,
+    enabled: bool,
+    inflight: bool, // handed to a kevent thread that has not returned yet
+    triggered: bool,
+    deadline: Option<Instant>,
+    period: Option<Duration>,
+    exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
+}
+
+#[derive(Default)]
+struct State {
+    kqs: HashMap<i64, Vec<Knote>>,
+    next: u64,
+    poller: bool,
+    /// Workloops (kevent_id) and the ones a thread serves now: one thread each, as XNU.
+    loops: std::collections::HashSet<i64>,
+    serving: std::collections::HashSet<i64>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static WAKE: Condvar = Condvar::new();
+fn state() -> MutexGuard<'static, Option<State>> { STATE.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// A message was queued, or a knote changed: waiters look again.
+pub fn wake() { WAKE.notify_all(); }
+
+thread_local! {
+    /// The knotes this kevent thread was started with.
+    static MINE: std::cell::RefCell<Vec<(i64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The workloop this thread serves (0 for none).
+    static LOOP: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn layout(n: u64) -> u64 { match n { 363 => 32, 369 => 64, _ => 72 } }
+
+fn read(n: u64, at: u64) -> Ev {
+    let p = |o: u64| at + o;
+    unsafe {
+        let mut e = Ev { ident: *(p(0) as *const u64), filter: *(p(8) as *const i16), flags: *(p(10) as *const u16), ..Default::default() };
+        match n {
+            363 => { e.fflags = *(p(12) as *const u32); e.data = *(p(16) as *const i64); e.udata = *(p(24) as *const u64); }
+            369 => { e.fflags = *(p(12) as *const u32); e.data = *(p(16) as *const i64); e.udata = *(p(24) as *const u64); e.ext[0] = *(p(32) as *const u64); e.ext[1] = *(p(40) as *const u64); }
+            _ => {
+                e.qos = *(p(12) as *const i32); e.udata = *(p(16) as *const u64); e.fflags = *(p(24) as *const u32);
+                e.data = *(p(32) as *const i64);
+                for i in 0..4 { e.ext[i] = *(p(40 + 8 * i as u64) as *const u64); }
+            }
+        }
+        e
+    }
+}
+
+fn write(n: u64, at: u64, e: &Ev) {
+    let p = |o: u64| at + o;
+    unsafe {
+        std::ptr::write_bytes(at as *mut u8, 0, layout(n) as usize);
+        *(p(0) as *mut u64) = e.ident; *(p(8) as *mut i16) = e.filter; *(p(10) as *mut u16) = e.flags;
+        match n {
+            363 => { *(p(12) as *mut u32) = e.fflags; *(p(16) as *mut i64) = e.data; *(p(24) as *mut u64) = e.udata; }
+            369 => { *(p(12) as *mut u32) = e.fflags; *(p(16) as *mut i64) = e.data; *(p(24) as *mut u64) = e.udata; *(p(32) as *mut u64) = e.ext[0]; *(p(40) as *mut u64) = e.ext[1]; }
+            _ => {
+                *(p(12) as *mut i32) = e.qos; *(p(16) as *mut u64) = e.udata; *(p(24) as *mut u32) = e.fflags;
+                *(p(32) as *mut i64) = e.data;
+                for i in 0..4 { *(p(40 + 8 * i as u64) as *mut u64) = e.ext[i]; }
+            }
+        }
+    }
+}
+
+fn ns_now() -> u64 { commpage::absolute_time() * 125 / 3 }
+
+/// When a timer fires next: (deadline, period). NOTE_ABSOLUTE deadlines past 10^18 ns are wall-clock time.
+fn timer(e: &Ev) -> (Option<Instant>, Option<Duration>) {
+    let f = e.fflags;
+    let unit = |v: u64| if f & 0x100 != 0 { v * 125 / 3 } else if f & 1 != 0 { v * 1_000_000_000 } else if f & 2 != 0 { v * 1000 } else if f & 4 != 0 { v } else { v * 1_000_000 };
+    let v = unit(e.data.max(0) as u64);
+    let now = Instant::now();
+    if f & 8 != 0 {
+        let base = if v > 1_000_000_000_000_000_000 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64 } else { ns_now() };
+        return (Some(now + Duration::from_nanos(v.saturating_sub(base))), None);
+    }
+    let d = Duration::from_nanos(v);
+    (Some(now + d), (e.flags & EV_ONESHOT == 0).then_some(d))
+}
+
+/// A workloop change (after iDroid's apply_workloop): thread requests, and the sync waits and wakes
+/// of dispatch_sync. Err(ident): wait until that sync knote is woken or deleted.
+fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
+    const REQUEST: u32 = 0x1;
+    const SYNC_WAIT: u32 = 0x4;
+    const SYNC_WAKE: u32 = 0x8;
+    const IGNORE_ESTALE: u32 = 0x100;
+    const INTERMEDIATE: u32 = 0x200;
+    if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
+    if e.ext[1] != 0 {
+        let cur = unsafe { *(e.ext[1] as *const u64) };
+        if cur & e.ext[2] != e.ext[3] & e.ext[2] { return Ok(if e.fflags & IGNORE_ESTALE != 0 { 0 } else { 70 }); } // ESTALE
+    }
+    let list = s.kqs.entry(kq).or_default();
+    let at = list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == e.ident);
+    if e.fflags & (REQUEST | SYNC_WAKE | SYNC_WAIT) == 0 { return Ok(0); } // ownership updates
+    if e.flags & EV_DELETE != 0 && e.fflags & SYNC_WAIT == 0 {
+        return Ok(match at { Some(i) => { list.remove(i); wake(); 0 } None if e.fflags & SYNC_WAKE != 0 => 2, None => 0 });
+    }
+    let i = match at {
+        Some(i) => i,
+        None => {
+            s.next += 1;
+            list.push(Knote { ev: e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None });
+            list.len() - 1
+        }
+    };
+    let k = &mut list[i];
+    if e.fflags & REQUEST != 0 {
+        k.ev = e;
+        k.enabled = true;
+        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0; // no QoS: parked, drives no thread
+        return Ok(0);
+    }
+    if e.fflags & SYNC_WAKE != 0 { k.triggered = true; wake(); return Ok(0); }
+    if k.triggered { k.triggered = false; return Ok(0); } // woken before it waited
+    Err(e.ident)
+}
+
+/// Applies one change; the error code (0 for none).
+fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
+    let list = s.kqs.entry(kq).or_default();
+    let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
+    let at = list.iter().position(same);
+    if e.flags & EV_DELETE != 0 {
+        // XNU KN_DEFERDELETE: a disabled EV_DISPATCH2 knote has its event out with the owner,
+        // so a plain delete answers EINPROGRESS and the owner's EV_DELETE|EV_ENABLE drops it.
+        if let Some(i) = at {
+            if e.flags & 0x184 == 0x180 && !list[i].enabled && e.filter != WORKLOOP { return 36; }
+        }
+        return match at { Some(i) => { list.remove(i); 0 } None => 2 };
+    }
+    let i = match (at, e.flags & EV_ADD != 0) {
+        (Some(i), _) => i,
+        (None, true) => {
+            if e.filter == USER { e.fflags &= 0x00ff_ffff; }
+            s.next += 1;
+            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None });
+            list.len() - 1
+        }
+        (None, false) => return 2, // ENOENT
+    };
+    let k = &mut list[i];
+    if at.is_some() && e.flags & EV_ADD != 0 {
+        k.ev.udata = e.udata;
+        k.ev.flags = e.flags;
+        if e.filter != USER { k.ev.fflags = e.fflags; k.ev.data = e.data; }
+        k.ev.ext = e.ext;
+    }
+    if e.flags & EV_ENABLE != 0 || e.flags & EV_ADD != 0 { k.enabled = true; }
+    if e.flags & EV_DISABLE != 0 { k.enabled = false; }
+    if e.filter == USER {
+        let low = e.fflags & 0x00ff_ffff;
+        k.ev.fflags = match e.fflags & 0xc000_0000 { 0x4000_0000 => k.ev.fflags & low, 0x8000_0000 => k.ev.fflags | low, 0xc000_0000 => low, _ => k.ev.fflags };
+        if e.fflags & 0x0100_0000 != 0 { k.triggered = true; } // NOTE_TRIGGER
+    }
+    if e.filter == TIMER && (e.flags & EV_ADD != 0) { (k.deadline, k.period) = timer(&e); }
+    if e.filter == PROC && (e.flags & EV_ADD != 0) { k.exe = crate::ipc::exe_of(e.ident as i32); }
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
+        log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
+    }
+    0
+}
+
+/// Whether the knote has something, and its event (data filled in).
+/// The event manager lane of the workqueue (after iDroid's kevent.cpp): XNU hands knotes whose
+/// qos has _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG to a thread with WQ_FLAG_THREAD_EVENT_MANAGER, and
+/// only that thread programs libdispatch's timers.
+const MGR: i64 = -2;
+fn is_manager(k: &Knote) -> bool { k.ev.qos & 0x0200_0000 != 0 }
+
+fn ready(k: &Knote, now: Instant) -> Option<Ev> {
+    if !k.enabled || k.inflight { return None; }
+    let mut e = k.ev;
+    e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT | EV_VANISHED);
+    match e.filter {
+        READ | WRITE => {
+            let mut p = libc::pollfd { fd: e.ident as i32, events: if e.filter == READ { libc::POLLIN } else { libc::POLLOUT }, revents: 0 };
+            if unsafe { libc::poll(&mut p, 1, 0) } <= 0 { return None; }
+            let mut n: i32 = 0;
+            if e.filter == READ { unsafe { libc::ioctl(e.ident as i32, libc::FIONREAD, &mut n) }; }
+            e.data = n.max(1) as i64;
+            if p.revents & libc::POLLHUP != 0 { e.flags |= 0x8000; } // EV_EOF
+        }
+        TIMER => { if k.deadline? > now { return None; } e.data = 1; }
+        USER => { if !k.triggered { return None; } }
+        WORKLOOP => { if !k.triggered || k.ev.fflags & 1 == 0 { return None; } }
+        MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
+        PROC => {
+            let mut fired = 0;
+            if k.ev.fflags & NOTE_EXIT != 0 && proc_gone(e.ident as i32) { fired |= NOTE_EXIT; e.flags |= EV_EOF | EV_ONESHOT; }
+            else if k.ev.fflags & NOTE_EXEC != 0 && crate::ipc::exe_of(e.ident as i32) != k.exe { fired |= NOTE_EXEC; }
+            if fired == 0 { return None; }
+            e.fflags = fired;
+            e.data = 0; // shortcut: NOTE_EXITSTATUS reads 0, the real status comes from wait4
+        }
+        _ => return None,
+    }
+    Some(e)
+}
+
+/// Whether a process has exited: gone, or a zombie waiting for wait4.
+fn proc_gone(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')))
+}
+
+/// After delivery: one-shot knotes go, dispatch ones are disabled, timers rearm, clear ones reset.
+fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool {
+    let k = &mut list[i];
+    let f = k.ev.flags;
+    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && proc_gone(k.ev.ident as i32)) {
+        // EV_DISPATCH2 (dispatch + udata specific): XNU defers the delete to the owner's EV_DELETE
+        // and only disables the knote; libdispatch counts on that delete succeeding.
+        if f & 0x180 == 0x180 { k.enabled = false; return false; }
+        list.remove(i);
+        return true;
+    }
+    if k.ev.filter == PROC { k.exe = crate::ipc::exe_of(k.ev.ident as i32); }
+    if f & EV_DISPATCH != 0 { k.enabled = false; }
+    else if workq { k.inflight = true; }
+    if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
+    if f & EV_CLEAR != 0 || k.ev.filter == USER || k.ev.filter == WORKLOOP { k.triggered = false; }
+    false
+}
+
+/// Takes up to max ready events from kq. Mach messages are received into each event's own buffer or
+/// into [*buf, *buf + *left).
+fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, workq: bool) -> Vec<(Ev, u64)> {
+    let now = Instant::now();
+    let mut out = Vec::new();
+    // MGR: the workqueue's event manager knotes (qos with the manager flag), for the manager thread only.
+    let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
+    let kq = if kq == MGR { -1 } else { kq };
+    let Some(list) = s.kqs.get_mut(&kq) else { return out };
+    let mut i = 0;
+    while i < list.len() && out.len() < max {
+        if lane.is_some_and(|m| is_manager(&list[i]) != m) { i += 1; continue; }
+        let Some(mut e) = ready(&list[i], now) else { i += 1; continue };
+        if e.filter == MACHPORT && e.fflags & 0x2 != 0 { // MACH_RCV_MSG
+            let (at, cap) = if e.ext[0] != 0 { (e.ext[0], e.ext[1]) } else { (*buf, *left) };
+            let (r, used) = crate::ipc::receive_into(e.ident as u32, at, cap.min(u32::MAX as u64) as u32, e.fflags as u64);
+            if r == 0x1000_4003 { i += 1; continue; } // taken by someone else meanwhile
+            if r != 0 && r != 0x1000_4004 { log(&format!("androk: kevent receive on {:#x}: {r:#x}", e.ident)); }
+            // As XNU: ext[1] is the message's own size; libdispatch finds the trailer right after it.
+            // MACH_RCV_TOO_LARGE: ext[1] the size needed, data the port (MACH_RCV_LARGE_IDENTITY).
+            let size = match r { 0 => unsafe { *((at + 4) as *const u32) }, 0x1000_4004 => used, _ => 0 };
+            e.ext[0] = if r == 0 { at } else { 0 };
+            e.ext[1] = size as u64;
+            e.fflags = r as u32;
+            e.data = if r == 0x1000_4004 { e.ident as i64 } else { 0 };
+            if r == 0 && at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
+        } else if e.filter == MACHPORT {
+            e.fflags = 0; // no receive asked (a peek): fflags is the receive's result, so none
+        }
+        let id = list[i].id;
+        out.push((e, id));
+        if !delivered(list, i, now, workq) { i += 1; }
+    }
+    out
+}
+
+/// kevent(363), kevent64(369), kevent_qos(374), kevent_id(375).
+pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
+    let size = layout(n);
+    let flags = match n { 363 => 0, 369 => a[5], _ => a[7] };
+    let workq = n == 374 && a[0] as i32 == -1 || flags & WORKQ != 0;
+    let kq: i64 = if n == 375 { a[0] as i64 } else if workq { -1 } else { a[0] as i32 as i64 };
+    let mut g = state();
+    {
+        let s = g.get_or_insert_with(State::default);
+        if n == 375 { s.loops.insert(kq); }
+        if (workq || n == 375) && !s.poller { s.poller = true; std::thread::spawn(poller); }
+    }
+    // Changes, with receipts or errors in the event list.
+    let mut out = 0u64;
+    let room = a[4];
+    for i in 0..a[2] {
+        let e = read(n, a[1] + i * size);
+        if unsafe { super::TRACE } { log(&format!("  change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x} qos {:#x} ext {:x?}", e.ident, e.filter, e.flags, e.fflags, e.qos, e.ext)); }
+        let s = g.as_mut().unwrap();
+        let err = if e.filter == WORKLOOP {
+            match workloop(s, kq, e) {
+                Ok(err) => err,
+                Err(ident) => {
+                    // dispatch_sync: wait for the owner's SYNC_WAKE, or for the knote to go.
+                    drop(g);
+                    let mut g2 = state();
+                    loop {
+                        let s2 = g2.as_mut().unwrap();
+                        let list = s2.kqs.entry(kq).or_default();
+                        match list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == ident) {
+                            None => break,
+                            // Woken: the knote stays until its thread deletes it (SYNC_WAKE | EV_DELETE).
+                            Some(i) if list[i].triggered => { list[i].triggered = false; break; }
+                            Some(_) => g2 = WAKE.wait(g2).unwrap_or_else(|e| e.into_inner()),
+                        }
+                    }
+                    g = g2;
+                    0
+                }
+            }
+        } else { change(s, kq, e) };
+        if (e.flags & EV_RECEIPT != 0 || err != 0) && out < room && !(flags & ERROR_EVENTS != 0 && err == 0) {
+            let mut r = e;
+            r.flags |= EV_ERROR;
+            r.data = err as i64;
+            write(n, a[3] + out * size, &r);
+            out += 1;
+        } else if err != 0 {
+            return Err(err);
+        }
+    }
+    drop(g);
+    wake();
+    if out > 0 || flags & ERROR_EVENTS != 0 || room == 0 || workq || n == 375 { return Ok(out); }
+    // Wait for events, until the timeout (kevent, kevent64) or at once with KEVENT_FLAG_IMMEDIATE.
+    let ts = match n { 363 => a[5], 369 => a[6], _ => 0 };
+    let end = if flags & IMMEDIATE != 0 { Some(Instant::now()) } else if ts != 0 {
+        let t = unsafe { *(ts as *const [i64; 2]) };
+        Some(Instant::now() + Duration::new(t[0].max(0) as u64, t[1].clamp(0, 999_999_999) as u32))
+    } else { None };
+    let (mut buf, mut left) = if n == 374 && a[5] != 0 && a[6] != 0 { unsafe { (*(a[5] as *const u64), *(a[6] as *const u64)) } } else { (0, 0) };
+    loop {
+        let mut g = state();
+        let got = collect(g.as_mut().unwrap(), kq, room as usize, &mut buf, &mut left, false);
+        if !got.is_empty() {
+            for (i, (e, _)) in got.iter().enumerate() { write(n, a[3] + i as u64 * size, e); }
+            if n == 374 && a[6] != 0 { unsafe { *(a[6] as *mut u64) = left }; }
+            return Ok(got.len() as u64);
+        }
+        if end.is_some_and(|e| Instant::now() >= e) { return Ok(0); }
+        let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
+    }
+}
+
+/// The workqueue's queue and the workloops: ready events (or a workloop's thread request) start
+/// kevent threads.
+fn poller() {
+    loop {
+        let mut g = state();
+        let s = g.as_mut().unwrap();
+        let now = Instant::now();
+        let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
+        kqs.push(-1);
+        if !s.serving.contains(&MGR) { kqs.push(MGR); }
+        // Every queue with something ready gets its turn: one whose events vanish before they are
+        // collected must not keep the others (the workqueue's among them) waiting.
+        let mut started = false;
+        for kq in kqs {
+            let (real, lane) = match kq { MGR => (-1, Some(true)), -1 => (-1, Some(false)), k => (k, None) };
+            if !s.kqs.get(&real).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some())) { continue; }
+            let Some((stack, list, data)) = thread::kevent_stack() else { break };
+            let (mut buf, mut left) = (data, list - 16 - data);
+            let got = collect(s, kq, 16, &mut buf, &mut left, true);
+            if got.is_empty() {
+                thread::free_stack(stack);
+            } else {
+                for (i, (e, _)) in got.iter().enumerate() { write(374, list + i as u64 * 72, e); }
+                let ids: Vec<(i64, u64)> = got.iter().map(|(_, id)| (kq, *id)).collect();
+                let n = got.len() as u64;
+                let mut flags = 0x0008_0000; // KEVENT
+                if kq == MGR {
+                    flags |= 0x0010_0000; // EVENT_MANAGER: one at a time
+                    s.serving.insert(kq);
+                } else if kq != -1 {
+                    flags |= 0x0040_0000; // WORKLOOP: the workloop's id sits just before the list
+                    unsafe { *((list - 8) as *mut i64) = kq };
+                    s.serving.insert(kq);
+                }
+                thread::start_kevent(stack, list, n, flags, Box::new(move || {
+                    MINE.with(|m| *m.borrow_mut() = ids);
+                    LOOP.with(|l| l.set(if kq == -1 { 0 } else { kq }));
+                }));
+                started = true;
+            }
+        }
+        if started { continue; }
+        let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
+    }
+}
+
+/// The timeout dump: every knote, and for Mach ports what their queue holds.
+pub fn dump() {
+    let Ok(g) = STATE.try_lock() else { return log("androk: kevent state is locked") };
+    let Some(s) = g.as_ref() else { return };
+    for (kq, list) in &s.kqs {
+        for k in list {
+            let port = if k.ev.filter == MACHPORT { format!(" port {:?} queue {:?}", crate::ipc::peek(k.ev.ident as u32), crate::ipc::queue_info(k.ev.ident as u32)) } else { String::new() };
+            log(&format!("androk: knote kq {kq:#x} ident {:#x} filter {} flags {:#x} enabled {} inflight {}{port}", k.ev.ident, k.ev.filter, k.ev.flags, k.enabled, k.inflight));
+        }
+    }
+    log(&format!("androk: kevent serving {:?}, loops {:?}, poller {}", s.serving, s.loops, s.poller));
+}
+
+/// A kevent thread returns (WQOPS_THREAD_KEVENT_RETURN): its changes, then its knotes are free again.
+pub fn returned(changes: u64, n: u64) {
+    let mut g = state();
+    let s = g.get_or_insert_with(State::default);
+    let kq = LOOP.with(|l| l.replace(0));
+    let kq = match kq { 0 => -1, MGR => { s.serving.remove(&MGR); -1 } k => { s.serving.remove(&k); k } };
+    for i in 0..n.min(64) {
+        let e = read(374, changes + i * 72);
+        if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
+        // shortcut: a sync wait among a returning thread's changes does not wait (it is leaving).
+        if e.filter == WORKLOOP { let _ = workloop(s, kq, e); } else { change(s, kq, e); }
+    }
+    let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    for (kq, id) in mine {
+        if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
+    }
+    drop(g);
+    wake();
+}
+
+#[cfg(test)]
+mod proc_tests {
+    #[test]
+    fn proc_gone_sees_live_and_exited() {
+        assert!(!super::proc_gone(std::process::id() as i32));
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let pid = c.id() as i32;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(super::proc_gone(pid)); // a zombie until reaped
+        c.wait().unwrap();
+        assert!(super::proc_gone(pid));
+    }
+}
