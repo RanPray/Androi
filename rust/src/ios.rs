@@ -263,6 +263,20 @@ pub fn stop() {
 pub struct Screen { pub w: u32, pub h: u32, pub seq: u32, pub px: Vec<u8> }
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
 
+static TOUCH: Mutex<Option<std::os::unix::net::UnixStream>> = Mutex::new(None);
+
+/// A touch on the iOS screen to backboardd (androk/src/hid.rs): finger, phase 0 down, 1 move,
+/// 2 up, x and y across the screen 0..1. False while no frame came yet.
+pub fn touch(finger: u64, phase: u8, x: f32, y: f32) -> bool {
+    use std::io::Write;
+    let mut g = TOUCH.lock().unwrap();
+    let Some(c) = g.as_mut() else { return false };
+    let mut b = Vec::with_capacity(20);
+    for v in [u32::from_le_bytes(*b"IDTC"), (finger % 5) as u32, phase as u32, x.to_bits(), y.to_bits()] { b.extend(v.to_le_bytes()); }
+    if c.write_all(&b).is_err() { *g = None; }
+    true
+}
+
 /// Takes the newest frame, if one came since the last call.
 pub fn take_frame() -> Option<Screen> { SCREEN.lock().unwrap().take() }
 
@@ -271,6 +285,7 @@ fn watch(path: PathBuf) {
     use std::io::Read;
     while busy() {
         let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(std::time::Duration::from_millis(250)); continue };
+        *TOUCH.lock().unwrap() = c.try_clone().ok();
         let mut h = [0u8; 16];
         while c.read_exact(&mut h).is_ok() {
             let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());

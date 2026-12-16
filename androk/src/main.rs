@@ -13,6 +13,7 @@ mod codesign;
 mod iokit;
 mod iosurface;
 mod panel;
+mod hid;
 mod audio;
 mod gpu;
 mod names;
