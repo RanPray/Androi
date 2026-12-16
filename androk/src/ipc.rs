@@ -330,7 +330,12 @@ pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 fn send(m: &Msg) -> u64 {
     let [bits, _, remote, local, _, id] = m.header;
-    if TRACE.load(Relaxed) { log(&format!("send id {id} ({}) to {remote:#x}, reply {local:#x}, {} bytes", crate::names::mig(id), m.send_size)); }
+    if TRACE.load(Relaxed) {
+        let pid = id_of(me(), remote) as usize;
+        let p = &k().ports[pid.min(MAXP - 1)];
+        let task = if p.recv_task >= 0 { k().tasks[p.recv_task as usize].pid } else { 0 };
+        log(&format!("send id {id} ({}) to {remote:#x} (port {pid}, set {}, receiver pid {task}), reply {local:#x}, {} bytes", crate::names::mig(id), p.set, m.send_size));
+    }
     let size = m.send_size.max(24);
     if size % 4 != 0 { return SEND_INVALID_HEADER; }
     let mut msg = unsafe { std::slice::from_raw_parts(m.buf as *const u8, size as usize) }.to_vec();
@@ -563,7 +568,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Host | Kobj::HostPriv, 414) | (Kobj::Task, 3413) | (Kobj::Thread, 3613) => Reply::simple(0, &[]), // set_exception_ports: kept nowhere
         // mach_voucher_attr_command(key, command, in[], out size): the bank attribute's
         // BANK_PERSONA_ID (3) and BANK_PERSONA_ADOPT_ANY (4).
-        (Kobj::Voucher, 5402) => {
+        (Kobj::Voucher, 5403) => {
             let (key, cmd, n) = (arg(msg, 0), arg(msg, 1), arg(msg, 2));
             let cap = if n <= 4096 { u32_at(msg, 44 + ((n as usize + 3) & !3)) } else { 0 };
             if key != 3 || !(3..=4).contains(&cmd) || cap < 4 { Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
@@ -598,7 +603,25 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3419) => Reply::simple(0, &[]), // semaphore_destroy
         (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
-        (Kobj::Task, 4817) => make_entry(kdata, msg),
+        (Kobj::Task, 4817 | 3825) => make_entry(kdata, msg), // _mach_make_memory_entry, mach_make_memory_entry_64
+        // mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
+        (Kobj::Task, 4800) => vm_allocate(kdata, msg),
+        // mach_vm_protect(address, size, set_maximum, protection)
+        (Kobj::Task, 4802) => {
+            let d = data_of(msg);
+            let (addr, size, max, prot) = (get64(d, 0), get64(d, 8), get32(d, 16), get32(d, 20));
+            if max == 0 && kdata == me() { unsafe { libc::mprotect((addr & !0x3fff) as _, ((size + (addr & 0x3fff) + 0x3fff) & !0x3fff) as usize, (prot & 7) as i32) }; }
+            Reply::simple(0, &[])
+        }
+        // shortcut: mach_vm_deallocate leaves the pages mapped (the address space is large).
+        (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // deallocate, inherit, behavior_set
+        (Kobj::Task, 4815 | 4816) => Reply::simple(1, &[]), // mach_vm_region(_recurse): KERN_INVALID_ADDRESS, no regions told
+        (Kobj::Task, 3420 | 3407 | 3408 | 3229 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port context, attributes
+        (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
+        (Kobj::Task, 3228) => Reply::simple(0, &0u64.to_le_bytes()), // mach_port_get_context
+        (Kobj::Thread, 3605 | 3606 | 3616 | 3617) => Reply::simple(0, &[]), // thread suspend, resume, policy, policy_set
+        (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
+        (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
@@ -698,6 +721,16 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     r.body.extend(u32s(&[0, 1]));
     r.body.extend(size.to_le_bytes());
     r
+}
+
+/// mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
+fn vm_allocate(task: usize, msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    let (addr, size, flags) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 16));
+    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    if p == libc::MAP_FAILED { Reply::simple(3, &[]) } else { Reply::simple(0, &at.to_le_bytes()) }
 }
 
 /// mach_vm_map(target; address, size, mask, flags, object, offset, copy, cur, max, inheritance)
