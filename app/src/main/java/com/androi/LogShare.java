@@ -26,7 +26,8 @@ import java.util.zip.ZipOutputStream;
  * reports. A log is its last LOG_TAIL bytes: androk's grows for as long as iOS runs.
  */
 final class LogShare {
-    private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
+    // A traced boot writes 20 MB or more of androk.log; the zip compresses it about 10x.
+    private static final long LOG_TAIL = 64L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
     private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "gpu-host.log"};
     private static final String[] CRASH_DIRS = {
