@@ -163,6 +163,13 @@ static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// Starts the GPU's host (androgpu/reims: gpu-host, beside androk among the app's native
 /// libraries) and waits for its socket, which it opens once it has a device. None: no host in
 /// this build, or no GPU it takes; iOS then boots without Metal. Its log is gpu-host.log.
+/// The phone driver imported in Settings (data/driver, Turnip and others): (name, library).
+pub fn driver() -> Option<(String, String)> {
+    let t = std::fs::read_to_string(crate::data_dir().join("driver/driver.txt")).ok()?;
+    let mut l = t.lines();
+    Some((l.next()?.to_string(), l.next()?.to_string()))
+}
+
 fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let exe = androk.with_file_name("libgpuhost.so");
     if !exe.exists() { line("no GPU host in this build"); return None; }
@@ -171,7 +178,16 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let sock = dir.join("gpu.sock");
     let _ = std::fs::remove_file(&sock);
     let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
-    let child = std::process::Command::new(&exe).args(["-v", "--mode", "828x1792"]).arg(&sock).current_dir(&dir)
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(["-v", "--mode", "828x1792"]);
+    // An imported driver goes through libadrenotools (gpu-host --driver) in place of the phone's own.
+    if let Some((name, lib)) = driver() {
+        if exe.with_file_name("libidroid_vulkan.so").exists() {
+            line(&format!("GPU driver: {name} ({lib})"));
+            cmd.arg("--driver").arg(crate::data_dir().join("driver")).env("IDROID_VULKAN_DRIVER_NAME", &lib);
+        } else { line("this build cannot load other GPU drivers: the phone's own is used"); }
+    }
+    let child = cmd.arg(&sock).current_dir(&dir)
         .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
         .stdout(log.try_clone().ok()?).stderr(log).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };

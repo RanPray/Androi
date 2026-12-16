@@ -62,8 +62,10 @@ jobs:
       - id: gpuhost
         uses: actions/cache/restore@v4
         with:
-          path: androgpu/reims/build/gpu/host
-          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          path: |
+            androgpu/reims/build/gpu/host
+            androgpu/reims/build/gpu/driver
+          key: gpu-host-d1-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host into the app
         run: |
           H=androgpu/reims/build/gpu/host
@@ -72,6 +74,7 @@ jobs:
             cp $H/bin/gpu-host app/src/main/jniLibs/arm64-v8a/libgpuhost.so
             cp $H/bin/reims-vgpu-compile app/src/main/jniLibs/arm64-v8a/libreims_vgpu_compile.so
             cp $H/lib/libreims_vgpu.so app/src/main/jniLibs/arm64-v8a/
+            cp androgpu/reims/build/gpu/driver/*.so app/src/main/jniLibs/arm64-v8a/ 2>/dev/null || echo "no driver loader"
             ls -la app/src/main/jniLibs/arm64-v8a/
           else
             echo "no GPU host: the app boots iOS on the CPU"
@@ -122,17 +125,22 @@ jobs:
       - id: gpuhost
         uses: actions/cache@v4
         with:
-          path: androgpu/reims/build/gpu/host
-          key: gpu-host-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          path: |
+            androgpu/reims/build/gpu/host
+            androgpu/reims/build/gpu/driver
+          key: gpu-host-d1-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host (reims-vgpu, metal2vulkan, gpu-host)
         if: steps.gpuhost.outputs.cache-hit != 'true'
         run: |
           NDK=$(ls -d "$ANDROID_HOME"/ndk/*/ 2>/dev/null | sort -V | tail -1)
           export ANDROID_NDK="${NDK%/}"
           git config --global user.name ci; git config --global user.email ci@localhost
-          androgpu/reims/scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          command -v ninja || sudo apt-get install -y -q ninja-build
+          androgpu/reims/scripts/gpu-sources.sh reims-vgpu metal2vulkan libadrenotools
           (cd androgpu/reims/work/src/reims-vgpu && rustup target add aarch64-linux-android)
           RVG_COMMITTED_METALLIBS=1 androgpu/reims/scripts/build-gpu.sh lib host
+          # The loader of imported phone drivers (Turnip and others): libadrenotools and its shim.
+          androgpu/reims/scripts/build-gpu.sh shim || echo "driver loader failed: the app uses the phone's driver only"
 
   # Looks for the iOS drivers in the cache on a quick Linux runner, so the macOS job (slow to
   # get a runner) only starts when the drivers' sources changed.
