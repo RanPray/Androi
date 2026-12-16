@@ -414,6 +414,7 @@ impl Ui {
     }
 
     pub fn update(&mut self, dt: f32) -> bool {
+        if crate::ios::take_cpu_notice() { self.toast = Some(("GPU not available: iOS runs on the CPU, slower".into(), 5.0)); }
         self.time += dt;
         let mut moving = self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
         moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);

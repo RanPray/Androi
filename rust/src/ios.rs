@@ -85,7 +85,13 @@ pub fn boot(androk: PathBuf) {
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
-        let gpu = start_gpu(&androk);
+        // Without iDroid's Metal driver in the root, the GPU host has no one to serve.
+        let gpu = if root.join("System/Library/Extensions/reims-graphics.bundle").exists() { start_gpu(&androk) } else { line("no Metal driver for iOS in this build"); None };
+        if gpu.is_none() {
+            // No accelerator then: CoreAnimation falls back to its CPU renderer (SWContext), as on Bergamota.
+            line("GPU not used: iOS draws on the CPU");
+            CPU_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
             vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
@@ -128,6 +134,10 @@ fn install_drivers(root: &std::path::Path) {
         prep_log(&format!("driver {rel}: {}", if ok { "installed" } else { "not written" }));
     }
 }
+
+/// Set when a boot falls back to the CPU renderer; the UI shows it once (take_cpu_notice).
+static CPU_NOTICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn take_cpu_notice() -> bool { CPU_NOTICE.swap(false, std::sync::atomic::Ordering::Relaxed) }
 
 /// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
 /// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
