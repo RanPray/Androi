@@ -626,7 +626,7 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
             if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
         }
     }
-    let _g = lock();
+    // The lock is held already: serve() runs inside send().
     let k = k();
     let Some(i) = (0..MAXE).find(|&i| k.entries[i].size == 0) else { return Reply::simple(6, &[]) };
     k.entries[i] = Entry { off, size };

@@ -57,6 +57,7 @@ const WAITERS: u32 = 1 << 31;
 impl Lock {
     pub fn lock(&self) -> Guard<'_> {
         let me = unsafe { libc::gettid() } as u32;
+        debug_assert!(self.0.load(Relaxed) & !WAITERS != me, "the lock is not reentrant");
         let mut cur = match self.0.compare_exchange(0, me, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => c };
         loop {
             if cur == 0 {
