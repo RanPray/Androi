@@ -79,5 +79,5 @@ step by its time there, and the time left is worked out from the time so far.
 
 ## Other firmware
 
-Other iOS versions and iPadOS are stage 6 of the [roadmap](roadmap.md). Each needs androk to match
+Other iOS versions and iPadOS are part 6 of the [roadmap](roadmap.md). Each needs androk to match
 its kernel interface.

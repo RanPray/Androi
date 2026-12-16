@@ -5,158 +5,113 @@
 <h1 align="center">Androi</h1>
 
 <p align="center">
-  Run iOS on your Android phone, inside an ordinary app.<br>
-  No root. No flashing. Written in Rust.
+  <b>iOS on your Android phone, inside an ordinary app.</b><br>
+  No root. No flashing. No emulator. Written in Rust.
 </p>
 
 <p align="center">
-  <a href="docs/install.md">Install</a> ·
-  <a href="docs/phones.md">Phones</a> ·
-  <a href="docs/faq.md">FAQ</a> ·
-  <a href="docs/androk.md">androk</a> ·
-  <a href="#status">Status</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#progress">Progress</a> ·
   <a href="#requirements">Requirements</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="docs/faq.md">FAQ</a> ·
   <a href="#building">Building</a> ·
   <a href="#licenses">Licenses</a>
 </p>
 
----
-
-Androi aims to run unmodified iOS on an arm64 Android phone. The first supported firmware is iOS
-18.7.2 for the iPhone XR (`iPhone11,8`, build `22H124`); other iOS versions, and iPadOS, can follow
-once the kernel works. The phone's CPU runs iOS code directly: there is no CPU
-emulation and no virtual machine. A small kernel written in Rust, **androk**, will answer the system
-calls iOS makes, in the place of Apple's XNU kernel.
-
-> **Version 1.0.0. iOS boots, but draws nothing yet.** The app downloads the firmware (with Stop
-> and Resume), decrypts and unpacks it on the phone, and starts **androk**. Under androk, launchd
-> starts about 360 iOS programs: the system daemons, backboardd, SpringBoard. backboardd opens the
-> display and starts its window server. **Nothing appears on screen yet**, because iOS draws only
-> with Metal, the GPU, and Androi's own GPU driver (**androgpu**) is at its start. Until then you
-> see the Androi boot screen. Androi contains no Apple software: the app downloads the firmware
-> from Apple's servers, or you import your own copy.
-
 <p align="center">
-  <img src="docs/images/screens.png" alt="Androi screens: setup, device check, firmware, home, settings" width="100%">
+  <img src="docs/images/screens.png" alt="Androi: setup, device check, firmware, Home, Device, Settings" width="100%">
 </p>
-<p align="center">
-  <img src="docs/images/stage2.png" alt="Androi stage 2: download Stop and Resume, Prepare iOS, the boot screen" width="100%">
-</p>
-<p align="center"><sub>Every screen above is rendered by the app itself (its headless screenshot mode). The example phone has a Snapdragon 680 and 6 GB of RAM.</sub></p>
+<p align="center"><sub>Every screen is rendered by the app itself. Example phone: Snapdragon 680, 6 GB RAM.</sub></p>
 
-## Documentation
+## What Androi is
 
-| | |
-| --- | --- |
-| [Install](docs/install.md) | Get the APK, the setup, the firmware, the first start |
-| [Phones](docs/phones.md) | Which Android phones can run iOS with Androi, by chip and RAM |
-| [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW, how Androi downloads, checks, decrypts and unpacks it |
-| [androk](docs/androk.md) | The kernel: how iOS code runs on Linux, system calls, memory, what works |
-| [FAQ](docs/faq.md) | Emulator or not, root, App Store, iCloud, speed, battery, safety |
-| [Troubleshooting](docs/troubleshooting.md) | Share logs, a stopped download, failed preparation, a start that ends |
-| [Building](docs/building.md) | Build the APK and androk, screenshots, tests on arm64 Linux |
-| [Roadmap](docs/roadmap.md) | Stages 1 to 8 and what each needs |
+Android phones and iPhones share the same CPU family (arm64). Androi runs **unmodified iOS** directly
+on your phone's CPU and replaces only Apple's kernel with its own, **androk**, written in Rust. Each
+iOS process is an ordinary Linux process inside the app; androk answers its system calls.
 
-## Status
+The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
+from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-| Stage | What | State |
+> **Version 1.0.0: iOS boots, the screen comes next.** Under androk about 360 iOS programs start,
+> SpringBoard and backboardd among them; backboardd opens the display and starts its window server.
+> **Nothing is drawn yet**: iOS draws only through Metal, and Androi's GPU driver (**androgpu**)
+> is being built. Until then you see the Androi boot screen.
+
+## Quick start
+
+1. Download `Androi.apk` from the latest [GitHub Actions build](../../actions) (artifact `Androi-apk`).
+2. Follow the setup: the app checks your phone and asks to allow background processes.
+3. Get the firmware: **Download** from Apple (8.68 GB, Stop and Resume) or **Import IPSW**.
+4. Tap **Prepare iOS**: the firmware is decrypted and unpacked on the phone (about 20 GB).
+5. Tap **Start iOS**.
+
+Then open **Settings › Share logs** and send the ZIP: it shows how far iOS got on your phone.
+Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting.md).
+
+## Progress
+
+| | Part | State |
 | --- | --- | --- |
-| 1 | Native app: Liquid Glass UI, setup, device check, firmware download and IPSW import, settings, Share logs | **done** |
-| 2 | Download with Stop and Resume; unpack the IPSW on the phone (AEA decryption, APFS, cryptexes); androk: Mach-O loader, seccomp traps, first system calls; boot screen; Share logs as a ZIP | **done** |
-| 3 | dyld and launchd: Mach messages between processes, `kevent`, `posix_spawn`, XPC | **done** (tested on arm64 Linux in CI) |
-| 4 | The daemons and SpringBoard: IOKit, notifyd, cfprefsd, MobileGestalt, runningboardd | **done** in CI: about 360 programs run, SpringBoard and backboardd stay running |
-| 5 | Display: IOSurface, the framebuffer (IOMobileFramebuffer), backboardd's window server | **in progress**: backboardd opens the display (828 x 1792) and starts its window server |
-| 6 | GPU: **androgpu**, Androi's own Metal driver for iOS, carried out on the phone's GPU with wgpu | **started**: iOS's Metal finds Androi's accelerator and loads the `AndroiGPU.bundle` driver |
-| 7 | Touch, keyboard, sound, sensors | planned |
-| 8 | More firmware: other iOS versions, iPadOS | later |
+| ✅ | **App**: setup, device check, firmware download (Stop, Resume) and import, settings, Share logs | done |
+| ✅ | **Firmware preparation** on the phone: IPSW, AEA decryption, APFS, cryptexes | done |
+| ✅ | **androk**: Mach-O and dyld, system calls, Mach IPC between processes, `kevent`, `posix_spawn`, XPC | done (CI) |
+| ✅ | **The system**: launchd, about 360 daemons, SpringBoard, backboardd | done (CI) |
+| 🟡 | **Display**: IOSurface, the framebuffer, the window server | the display opens, the window server starts |
+| 🟡 | **GPU (androgpu)**: Androi's own Metal driver for iOS, run on the phone's GPU with wgpu | iOS loads the driver; drawing comes next |
+| ⬜ | Touch, keyboard, sound, sensors | planned |
+| ⬜ | More firmware: other iOS versions, iPadOS | later |
 
-androk has run in CI (arm64 Linux) so far. Version 1.0.0 is the first build to run it on phones:
-use **Share logs** after a start and send the ZIP, it shows how far iOS got.
+"CI" means tested on arm64 Linux in GitHub Actions; 1.0.0 is the first build to run it on phones.
+The full list is in the [Roadmap](docs/roadmap.md).
 
 ## Requirements
 
 | | Needed | Notes |
 | --- | --- | --- |
-| CPU | arm64 | With LSE atomics (ARMv8.1+) iOS code runs directly. Older ARMv8.0 CPUs (for example Snapdragon 680, 665 or 460, Helio G35 or G37) run in **compatibility mode**: iOS for the iPhone XR is built for the A12 and uses LSE and pointer-authentication instructions, which androk has to rewrite or emulate, so it is slower. |
-| RAM | **4 GB** minimum, **6–8 GB** recommended | 4 GB phones run in saver mode (smaller iOS screen, fewer background daemons). 2–3 GB phones cannot run iOS. |
-| Storage | **50 GB** free | The firmware is 8.68 GB; the unpacked system takes the rest. |
-| Kernel | Linux 4.19+ | On CPUs with pointer authentication: 5.13+, or 5.10 GKI with PAC key control. |
-| GPU | optional | Vulkan (Android 11+) for Metal later; without it the screen is drawn by the CPU. |
-| Android | 9+ (API 28) | On Android 12 and 13, lift the phantom process limit with ADB; on 14+, turn on *Disable child process restrictions* in Developer options. The app shows both steps. |
+| CPU | arm64 | ARMv8.1+ (LSE atomics) runs iOS code directly. ARMv8.0 chips (Snapdragon 680, 665, 460, Helio G35, G37) run in **compatibility mode**, slower. |
+| RAM | **4 GB** minimum, **6 to 8 GB** recommended | 4 GB phones run in saver mode. 2 to 3 GB phones cannot run iOS. |
+| Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. |
+| GPU | Vulkan, or OpenGL ES 3 | iOS draws only through Metal; androgpu carries it out with wgpu on Vulkan, or OpenGL ES where Vulkan is missing. |
+| Kernel | Linux 4.19+ | With pointer authentication: 5.13+, or 5.10 GKI with PAC key control. |
+| Android | 9+ (API 28) | Android 12 and 13: lift the phantom process limit with ADB. 14+: *Disable child process restrictions* in Developer options. The app shows both. |
 
-The app checks all of this on its **Device** screen and tells you what fits.
-
-## Install
-
-1. Download `Androi.apk` from the latest [GitHub Actions build](../../actions) (artifact `Androi-apk`).
-2. Open it and follow the setup: check your phone, allow background processes, get the firmware.
-3. Get the firmware in one of two ways:
-   - **Download**: straight from Apple's servers (`updates.cdn-apple.com`, 8.68 GB). It keeps going in the background with a notification. **Stop** pauses it and keeps what is downloaded; **Resume** goes on from the same byte. **Cancel** deletes it (after a question).
-   - **Import IPSW**: pick `iPhone11,8_18.7.2_22H124_Restore.ipsw` from your phone's storage. The app checks its name and exact size (8,683,872,901 bytes).
-
-4. Tap **Prepare iOS**. Androi decrypts and unpacks the firmware into its own storage (about 20 GB,
-   about 8 minutes on a Poco F7, under 100 MB of RAM; the app shows the time left).
-5. Tap **Start iOS** on Home.
-
-Something wrong? **Settings › Share logs** sends one ZIP: the device check, Androi's log, the
-preparation and androk logs, logcat and iOS crash reports. More in [Install](docs/install.md).
-
-### The firmware
-
-| | |
-| --- | --- |
-| Device | iPhone XR (`iPhone11,8`) |
-| iOS | 18.7.2 (`22H124`), released 2025-11-05 |
-| File | `iPhone11,8_18.7.2_22H124_Restore.ipsw` |
-| Size | 8,683,872,901 bytes |
-| SHA-256 | `5c0d2aed5451fa1871a1b2822eeedcbc323a082d616b8453dfebb99edf5caecb` |
-| Source | Apple: `https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw` |
-
-iOS is Apple's software. By downloading it you agree to use it under Apple's license.
+The **Device** screen checks all of this. Which phones fit: [Phones](docs/phones.md).
 
 ## How it works
 
-Androi is planned the way iDroid works (see [Research](#research)), with its own code:
+```
+ Android app (Rust, wgpu)                     androk (Rust)                   iOS 18.7.2, unmodified
+ ┌───────────────────────┐   starts    ┌───────────────────────────┐  seccomp  ┌──────────────────────┐
+ │ setup, firmware,      │ ──────────▶ │ answers every system call │ ◀──────── │ launchd, daemons,     │
+ │ boot screen, display  │             │ Mach IPC, kevent, IOKit,  │  traps    │ SpringBoard,          │
+ │ wgpu: Vulkan / GLES   │ ◀── frames ─│ IOSurface, accelerator    │ ────────▶ │ Metal + AndroiGPU     │
+ └───────────────────────┘             └───────────────────────────┘  answers  └──────────────────────┘
+```
 
-- **Only the kernel is replaced.** Android phones and iPhones are both arm64, so iOS programs run
-  on the phone's CPU as they are. Each iOS process is a normal Linux process inside the app.
-- **androk** stands in for XNU. A seccomp filter traps every iOS system call (BSD calls, Mach
-  traps, Mach IPC, IOKit) and androk answers it. It is written in Rust; the few parts that need
-  assembly use `core::arch::asm!`.
-- **iPhone XR identity.** iOS asks the hardware what it is. androk answers as an iPhone XR (A12),
-  the device this firmware is made for.
-- **Graphics.** iOS draws with Metal; Androi will translate it to Vulkan, with a CPU fallback.
+- **Only the kernel is replaced.** iOS programs run on the phone's CPU as they are; there is no CPU
+  emulation and no virtual machine.
+- **androk** stands in for XNU: a seccomp filter traps each BSD call, Mach trap and IOKit call, and
+  androk answers it. Mach ports and their queues live in memory every iOS process shares.
+- **iPhone XR identity.** androk shows iOS the device tree and IOKit registry of an iPhone XR (A12).
+- **Graphics: androgpu.** iOS's Metal loads `AndroiGPU.bundle`, Androi's own Metal driver, for the
+  accelerator androk shows. Its commands go through androk to the app, which runs them on the
+  phone's GPU with wgpu.
 
-More in [androk](docs/androk.md) and [Firmware](docs/firmware.md).
+More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs/roadmap.md).
 
-### The app
+## Documentation
 
-The app is a Rust `cdylib` (`rust/`) loaded by a small `NativeActivity` subclass
-(`app/src/main/java/com/androi/MainActivity.java`), which only does what Rust cannot reach
-directly: the file picker, the download manager, the share sheet and opening system settings.
-
-| File | What |
+| | |
 | --- | --- |
-| `rust/src/lib.rs` | App, input, lifecycle, `android_main` |
-| `rust/src/gfx.rs`, `rust/src/shaders/` | wgpu renderer: scene, quarter-size blur, Liquid Glass pass (`glass.wgsl`), a second glass layer for the tab bar, present |
-| `rust/src/ui.rs` | Screens (setup, Home, Device, Settings), glass tab bar, springs, scrolling |
-| `rust/src/device.rs` | Device check from `/proc/cpuinfo`, `/proc/meminfo`, the kernel release and `statvfs` |
-| `rust/src/firmware.rs` | The firmware (URL, size, SHA-256) and its download/import state |
-| `rust/src/logs.rs` | Log to logcat and to `androi.log` for Share logs |
-| `rust/src/android.rs` | JNI calls into `MainActivity` |
-| `rust/src/prep/` | Firmware preparation: IPSW (ZIP64) reader, AEA decryption, APFS reader and extractor, LZBITMAP |
-| `rust/src/ios.rs` | Preparation and start jobs on their own threads, read by the UI |
-| `app/.../DownloadService.java` | Resumable firmware download (HTTP ranges, foreground service) |
-| `app/.../LogShare.java`, `LogProvider.java` | Share logs as one ZIP |
-| `androk/` | The kernel, a separate Rust program shipped in the APK as `libandrok.so` |
-
-The **Liquid Glass** pass is a WGSL port of the AGSL lens of
-[Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android): a rounded-rectangle SDF with
-an inverse-power bevel, refraction towards the inside (the rim shows a compressed mirror of what is
-inside, as on iOS), per-channel dispersion, vibrancy, per-pixel adaptive tint and a two-lobe rim
-light. Glass panels refract the frame drawn under them; the tab bar and toasts sit on a second glass
-layer that refracts the finished frame, so cards scroll under them.
+| [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
+| [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
+| [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW: download, check, decryption, unpacking |
+| [androk](docs/androk.md) | The kernel: system calls, memory, IPC, what works |
+| [FAQ](docs/faq.md) | Emulator or not, root, App Store, iCloud, speed, battery, safety |
+| [Troubleshooting](docs/troubleshooting.md) | Share logs, a stopped download, failed preparation |
+| [Building](docs/building.md) | Build the APK, androk and the GPU driver; screenshots; tests |
+| [Roadmap](docs/roadmap.md) | Every part and what it needs |
 
 ## Building
 
@@ -180,6 +135,9 @@ cargo run --release -- --shot out.png --tab 0 --fw dl     # --tab 0..2, --setup 
 ```
 
 `ANDROI_FAKE_DEVICE` (`sd680`, `sd8g2`, `old`) fakes the phone for the device check.
+
+The GPU driver (`androgpu/bundle`) needs Xcode and the iOS SDK: `androgpu/bundle/build.sh` on a Mac,
+or the `gpu-bundle` job on GitHub's macOS runner, cached by its sources.
 More flags and androk's build in [Building](docs/building.md).
 
 ## Research
@@ -199,7 +157,7 @@ under [Licenses](#licenses).
   boots the unmodified iOS 18.7.8 (`22H352`) userland of the same iPhone XR on a Poco F1, with
   Apple's own XNU kernel flashed to the phone. Androi uses the same device identity
   (`iPhone11,8`) with iOS 18.7.2 (`22H124`): the same device and the same iOS 18 generation (xnu-11215),
-  one minor version apart. What Bergamota learned about this firmware guides stage 2: the root disk
+  one minor version apart. What Bergamota learned about this firmware guides part 2: the root disk
   image plus the SystemOS and AppOS cryptexes, their AEA encryption, and rewriting arm64e code for
   CPUs without pointer authentication.
 
