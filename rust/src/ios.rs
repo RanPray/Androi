@@ -78,6 +78,10 @@ pub fn boot(androk: PathBuf) {
         let log = crate::data_dir().join("androk.log");
         let _ = std::fs::remove_file(&log);
         let root = dir().join("root");
+        install_drivers(&root);
+        let audio = crate::data_dir().join("audio.sock");
+        let _ = std::fs::remove_file(&audio);
+        std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
@@ -91,7 +95,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+            code = match cmd.args(&args).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -108,6 +112,18 @@ pub fn boot(androk: PathBuf) {
         *CHILD.lock().unwrap() = None;
         if busy() { set(Phase::Ended(code)); }
     });
+}
+
+include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
+
+/// Puts the iOS drivers this app carries into the root, as on a phone that has them.
+fn install_drivers(root: &std::path::Path) {
+    for (rel, bytes) in DRIVERS {
+        let p = root.join(rel);
+        if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
+        let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();
+        prep_log(&format!("driver {rel}: {}", if ok { "installed" } else { "not written" }));
+    }
 }
 
 /// androk's process group while it runs.

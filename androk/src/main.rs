@@ -13,6 +13,7 @@ mod codesign;
 mod iokit;
 mod iosurface;
 mod panel;
+mod audio;
 mod names;
 mod path;
 mod attrlist;

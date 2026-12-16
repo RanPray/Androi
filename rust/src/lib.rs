@@ -9,6 +9,7 @@ pub mod gfx;
 pub mod ios;
 pub mod logs;
 pub mod prep;
+pub mod sound;
 pub mod ui;
 
 use std::sync::Arc;

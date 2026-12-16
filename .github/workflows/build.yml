@@ -37,6 +37,24 @@ jobs:
         working-directory: rust
         run: cargo test --release --lib
 
+      # The iOS drivers from the macOS job's cache go into the app (rust/build.rs); a miss builds without.
+      - id: drivers
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
+          enableCrossOsArchive: true
+      - name: iOS drivers for the app
+        if: steps.drivers.outputs.cache-hit == 'true'
+        run: |
+          D=rust/ios-drivers
+          mkdir -p $D/System/Library/Extensions $D/Library/Audio/Plug-Ins/HAL
+          cp -R androgpu/bundle/out/AndroiGPU.bundle $D/System/Library/Extensions/
+          cp -R androaudio/out/AndroiAudio.driver $D/Library/Audio/Plug-Ins/HAL/
+          find $D -type f
+
       - name: Build the Rust app (libandroi.so)
         working-directory: rust
         run: |
@@ -82,12 +100,14 @@ jobs:
       - id: cache
         uses: actions/cache@v4
         with:
-          path: androgpu/bundle/out
-          key: androgpu-bundle-${{ hashFiles('androgpu/bundle/*.m', 'androgpu/bundle/*.tbd', 'androgpu/bundle/*.plist', 'androgpu/bundle/*.sh') }}
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
           enableCrossOsArchive: true
       - name: Build AndroiGPU.bundle
         if: steps.cache.outputs.cache-hit != 'true'
-        run: androgpu/bundle/build.sh
+        run: androgpu/bundle/build.sh && androaudio/build.sh
 
   androk:
     runs-on: ubuntu-24.04-arm
@@ -180,14 +200,18 @@ jobs:
       - id: gpubundle
         uses: actions/cache/restore@v4
         with:
-          path: androgpu/bundle/out
-          key: androgpu-bundle-${{ hashFiles('androgpu/bundle/*.m', 'androgpu/bundle/*.tbd', 'androgpu/bundle/*.plist', 'androgpu/bundle/*.sh') }}
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*') }}
           enableCrossOsArchive: true
-      - name: Install androgpu's Metal driver
+      - name: Install the iOS drivers (GPU, audio)
         if: steps.gpubundle.outputs.cache-hit == 'true'
         run: |
           mkdir -p iosroot/System/Library/Extensions
           cp -R androgpu/bundle/out/AndroiGPU.bundle iosroot/System/Library/Extensions/
+          mkdir -p iosroot/Library/Audio/Plug-Ins/HAL
+          cp -R androaudio/out/AndroiAudio.driver iosroot/Library/Audio/Plug-Ins/HAL/
           ls -la iosroot/System/Library/Extensions/AndroiGPU.bundle
 
       - name: Check the iOS files
