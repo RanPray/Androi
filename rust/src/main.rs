@@ -92,7 +92,7 @@ fn shot(args: &[String], out: &str) {
     u.top = 36.0;
     u.bottom = 16.0;
     u.set_tab(arg(args, "--tab").and_then(|s| s.parse().ok()).unwrap_or(0));
-    u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None => ui::Screen::Main };
+    u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None if args.iter().any(|a| a == "--panel") => ui::Screen::Panel, None => ui::Screen::Main };
     u.fw = match arg(args, "--fw").as_deref() {
         Some("dl") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: false, waiting: false },
         Some("stopped") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: true, waiting: false },
