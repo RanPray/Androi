@@ -103,7 +103,7 @@ fn main() {
     #[cfg(target_arch = "aarch64")]
     {
         let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task });
-        if let Err(e) = r { eprintln!("androk: {e}"); std::process::exit(1); }
+        if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
