@@ -246,7 +246,13 @@ fn proc_gone(pid: i32) -> bool {
 fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool {
     let k = &mut list[i];
     let f = k.ev.flags;
-    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && proc_gone(k.ev.ident as i32)) { list.remove(i); return true; }
+    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && proc_gone(k.ev.ident as i32)) {
+        // EV_DISPATCH2 (dispatch + udata specific): XNU defers the delete to the owner's EV_DELETE
+        // and only disables the knote; libdispatch counts on that delete succeeding.
+        if f & 0x180 == 0x180 { k.enabled = false; return false; }
+        list.remove(i);
+        return true;
+    }
     if k.ev.filter == PROC { k.exe = crate::ipc::exe_of(k.ev.ident as i32); }
     if f & EV_DISPATCH != 0 { k.enabled = false; }
     else if workq { k.inflight = true; }
