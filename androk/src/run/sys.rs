@@ -687,7 +687,47 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             crate::attrlist::setattrlist(std::path::Path::new(std::ffi::OsStr::from_bytes(h.as_bytes())), a[i + 1], a[i + 2], a[i + 3], follow).map(|v| (v, 0))
         }
         229 => { let hp = fd_path(fd)?; crate::attrlist::setattrlist(&hp, a[1], a[2], a[3], true).map(|v| (v, 0)) } // fsetattrlist
-        461 => Err(ENOTSUP), // getattrlistbulk: libc falls back to readdir
+        // getattrlistbulk(dirfd, alist, buf, size, options): one record per entry, each starting with
+        // its u32 length (8-byte aligned, padding included); the directory offset moves past the
+        // entries returned. lsd lists /Applications this way. After iDroid's bsd_fs.cpp (GPL-3.0).
+        461 => {
+            if a[4] & 0x40 != 0 { return ok(0); } // FSOPT_LIST_SNAPSHOT: no snapshots here
+            let hp = fd_path(fd)?;
+            let g = fs().guest(&hp);
+            let (mut used, mut count) = (0u64, 0u64);
+            let mut d = [0u8; 4096];
+            let mut rec = vec![0u8; 8192];
+            loop {
+                let mut pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+                let nb = unsafe { libc::syscall(libc::SYS_getdents64, fd, d.as_mut_ptr(), d.len()) };
+                if nb <= 0 { break; }
+                let (mut i, mut full) = (0usize, false);
+                while i < nb as usize {
+                    let off = i64::from_le_bytes(d[i + 8..i + 16].try_into().unwrap());
+                    let reclen = u16::from_le_bytes([d[i + 16], d[i + 17]]) as usize;
+                    let name = &d[i + 19..i + reclen];
+                    let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+                    i += reclen;
+                    if name == b"." || name == b".." { pos = off; continue; }
+                    let ch = hp.join(std::ffi::OsStr::from_bytes(name));
+                    let mut cg = if g == b"/" { Vec::new() } else { g.to_vec() };
+                    cg.push(b'/'); cg.extend_from_slice(name);
+                    // Built aside: an entry goes in whole or not at all.
+                    let r = crate::attrlist::getattrlist(&ch, &cg, a[1], rec.as_mut_ptr() as u64, rec.len() as u64 - 8, 1 | (a[4] & 8), false);
+                    let len = u32::from_le_bytes(rec[..4].try_into().unwrap()) as u64;
+                    if r.is_err() || len < 4 || len > rec.len() as u64 - 8 { pos = off; continue; } // gone meanwhile
+                    let adv = (len + 7) & !7;
+                    if adv > a[3] - used { full = true; break; }
+                    rec[len as usize..adv as usize].fill(0);
+                    rec[..4].copy_from_slice(&(adv as u32).to_le_bytes());
+                    bytes(a[2] + used, adv).copy_from_slice(&rec[..adv as usize]);
+                    (used, count, pos) = (used + adv, count + 1, off);
+                }
+                unsafe { libc::lseek(fd, pos, libc::SEEK_SET) };
+                if full { break; }
+            }
+            ok(count)
+        }
         345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         133 | 413 => { // sendto
@@ -749,7 +789,17 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(sv[0] as u64) // shortcut: sv[1] stays open so reads wait; it leaks one fd per such socket
         }
         97 => host(unsafe { libc::socket(if a[0] == 30 { libc::AF_INET6 } else { a[0] as i32 }, a[1] as i32, a[2] as i32) } as i64), // AF_INET6 is 30 on XNU
-        347 => ok(0),        // getfsstat64: no mounts to list (shortcut: list / when a program needs it)
+        // getfsstat64(buf, size, flags): the one volume, "/" (NSFileManager's atomic replace looks
+        // up the volume of its file here: lsd could not save its database without it).
+        347 => {
+            if a[0] == 0 || a[1] < 2168 { return ok(1); }
+            let p = fs().host(b"/", true)?;
+            let c = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| 22)?;
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statfs(c.as_ptr(), &mut st) } < 0 { return Err(host_err()); }
+            statfs_out(&st, a[0])?;
+            ok(1)
+        }
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => {
             if unsafe { TRACE } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); }
