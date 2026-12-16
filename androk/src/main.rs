@@ -13,6 +13,7 @@ mod codesign;
 mod iokit;
 mod names;
 mod path;
+mod attrlist;
 mod rewrite;
 #[cfg(target_arch = "aarch64")]
 mod run;
