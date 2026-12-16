@@ -419,7 +419,7 @@ pub fn dump() {
     let Some(s) = g.as_ref() else { return };
     for (kq, list) in &s.kqs {
         for k in list {
-            let port = if k.ev.filter == MACHPORT { format!(" port {:?}", crate::ipc::peek(k.ev.ident as u32)) } else { String::new() };
+            let port = if k.ev.filter == MACHPORT { format!(" port {:?} queue {:?}", crate::ipc::peek(k.ev.ident as u32), crate::ipc::queue_info(k.ev.ident as u32)) } else { String::new() };
             log(&format!("androk: knote kq {kq:#x} ident {:#x} filter {} flags {:#x} enabled {} inflight {}{port}", k.ev.ident, k.ev.filter, k.ev.flags, k.enabled, k.inflight));
         }
     }
