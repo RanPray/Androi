@@ -576,6 +576,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let (mut ty, mut l) = (0i32, 4u32);
             let dgram = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, &mut ty as *mut i32 as _, &mut l) } == 0 && ty == libc::SOCK_DGRAM;
             let fl = msg_flags(a[3]) | if dgram { libc::MSG_DONTWAIT } else { 0 };
+            if unsafe { TRACE } && dgram { log(&format!("  datagram: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); }
             let r = if a[4] != 0 { let sa = sockaddr(a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, sa.as_ptr() as _, sa.len() as u32) } }
                     else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, std::ptr::null(), 0) } };
             if r < 0 && dgram && std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN) && a[3] & 0x80 == 0 { return ok(a[2]); }
