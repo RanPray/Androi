@@ -59,7 +59,7 @@ struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host
 struct Entry { off: u64, size: u64 }
 const MAXE: usize = 4096;
 #[repr(C)]
-struct MsgS { next: u64, len: u32 }
+struct MsgS { next: u64, len: u32, sender: i32 } // sender: task index, -1 = the kernel
 
 fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
 fn lock() -> shm::Guard<'static> { k().lock.lock() }
@@ -241,7 +241,7 @@ pub fn timer_fire(name: u32) {
     if id == 0 || k().ports[id as usize].kobj != Kobj::None { return; }
     let mut msg = vec![0u8; 48];
     msg[..24].copy_from_slice(bytemuck(&[0u32, 48, 0, id, 0, 0]));
-    enqueue(id, msg);
+    enqueue_from(id, msg, -1);
 }
 
 /// mach_port_insert_member / extract_member: messages to `member` go to `set` (or back to it).
@@ -349,7 +349,7 @@ fn send(m: &Msg) -> u64 {
     if p.kobj != Kobj::None {
         let (kind, kdata) = (p.kobj, p.kdata as usize);
         let reply = serve(kind, kdata, bits, local, id, &msg);
-        enqueue(id_of(me(), local), globalize(reply));
+        enqueue_from(id_of(me(), local), globalize(reply), -1);
         return 0;
     }
     // Received header: remote = the sender's reply port, local = this port.
@@ -426,7 +426,9 @@ fn descriptors(msg: &mut [u8], mut f: impl FnMut(u8, &mut [u8])) {
 }
 
 /// Queues a message (global form) on port id, with the lock held.
-fn enqueue(id: u32, msg: Vec<u8>) {
+fn enqueue(id: u32, msg: Vec<u8>) { enqueue_from(id, msg, me() as i32) }
+
+fn enqueue_from(id: u32, msg: Vec<u8>, sender: i32) {
     // A member of a port set: its messages are received from the set.
     let id = match k().ports[id as usize].set { 0 => id, s => s };
     let p = &mut k().ports[id as usize];
@@ -436,6 +438,7 @@ fn enqueue(id: u32, msg: Vec<u8>) {
         let m = &mut *(b as *mut MsgS);
         m.next = 0;
         m.len = msg.len() as u32;
+        m.sender = sender;
         std::ptr::copy_nonoverlapping(msg.as_ptr(), b.add(16), msg.len());
     }
     if p.tail != 0 { unsafe { (*(p.tail as *mut MsgS)).next = b as u64 } } else { p.head = b as u64; }
@@ -450,7 +453,7 @@ fn enqueue(id: u32, msg: Vec<u8>) {
 fn receive(m: &Msg, id: u32) -> u64 {
     let p = &mut k().ports[id as usize];
     let first = p.head as *mut MsgS;
-    let len = unsafe { (*first).len };
+    let (len, sender) = unsafe { ((*first).len, (*first).sender) };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((m.options >> 24) & 7) as usize];
     let unlink = |p: &mut PortS| { p.head = unsafe { (*first).next }; if p.head == 0 { p.tail = 0; } p.count -= 1; };
     if len + tsize > m.rcv_size {
@@ -463,11 +466,18 @@ fn receive(m: &Msg, id: u32) -> u64 {
     localize(&mut msg, me());
     let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (len + tsize) as usize) };
     out[..msg.len()].copy_from_slice(&msg);
-    // Trailer: type 0, size, seqno, sender token, audit token (pid 1, uid 0), context.
+    // Trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
+    // launchd finds the sender's job by the audit token's pid.
+    let (pid, uid, gid) = match sender {
+        s if s >= 0 && (s as usize) < MAXT => { let t = &k().tasks[s as usize]; (if t.pid == k().init_pid { 1 } else { t.pid as u32 }, t.uid, t.gid) }
+        _ => (0, 0, 0),
+    };
     let mut tr = [0u32; 17];
     tr[1] = tsize;
-    tr[10] = 1; // audit token pid
-    tr[11] = 100000;
+    tr[3] = uid;
+    tr[4] = gid;
+    // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion.
+    tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, pid]);
     out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
     0
 }
