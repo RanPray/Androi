@@ -47,7 +47,10 @@ pub fn open_flags(f: u64) -> i32 {
 pub fn stat64(s: &libc::stat) -> [u8; 144] {
     let mut b = [0u8; 144];
     let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
-    put(0, &(s.st_dev as i32).to_le_bytes());
+    // One volume: st_dev is the device getattrlist and statfs give (attrlist.rs FSID), so
+    // LaunchServices finds each file's volume.
+    let _ = s.st_dev;
+    put(0, &0x0100_0001i32.to_le_bytes());
     put(4, &(s.st_mode as u16).to_le_bytes());
     put(6, &(s.st_nlink as u16).to_le_bytes());
     put(8, &(s.st_ino as u64).to_le_bytes());
