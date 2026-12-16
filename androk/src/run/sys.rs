@@ -531,7 +531,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon { lf |= libc::MAP_ANONYMOUS; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
-    if len >= 256 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
+    if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     if !anon && prot & 4 != 0 {
         // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
         // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
@@ -738,13 +738,14 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(0)
         }
         322 => { // iopolicysys(cmd, {scope, type, policy}): SET is remembered per type, GET answers it (default 0)
+            // MATERIALIZE_DATALESS_FILES (3) reads OFF (1) until set, as in XNU.
             static POL: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
             if a[1] == 0 { return Err(EFAULT); }
             let ty = u32::from_le_bytes(bytes(a[1] + 4, 4).try_into().unwrap());
             let mut p = POL.lock().unwrap();
             match a[0] {
                 0 => { let v = u32::from_le_bytes(bytes(a[1] + 8, 4).try_into().unwrap()); p.retain(|e| e.0 != ty); p.push((ty, v)); }
-                1 => { let v = p.iter().find(|e| e.0 == ty).map_or(0, |e| e.1); bytes(a[1] + 8, 4).copy_from_slice(&v.to_le_bytes()); }
+                1 => { let v = p.iter().find(|e| e.0 == ty).map_or(if ty == 3 { 1 } else { 0 }, |e| e.1); bytes(a[1] + 8, 4).copy_from_slice(&v.to_le_bytes()); }
                 _ => {}
             }
             ok(0)
