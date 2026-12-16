@@ -690,6 +690,25 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // getattrlistbulk(dirfd, alist, buf, size, options): one record per entry, each starting with
         // its u32 length (8-byte aligned, padding included); the directory offset moves past the
         // entries returned. lsd lists /Applications this way. After iDroid's bsd_fs.cpp (GPL-3.0).
+        // access_extended(entries, size, results, uid): accessx_descriptor {u32 name offset (0: the
+        // name before), i32 flags, i32 pad[2]}, names after them; an errno per entry. As root sees
+        // it: every right on a path that exists.
+        284 => {
+            let (base, size) = (a[0], a[1].min(64 << 10));
+            let d = bytes(base, size).to_vec();
+            let mut name: Vec<u8> = Vec::new();
+            let mut i = 0usize;
+            while i + 16 <= d.len() {
+                let off = u32::from_le_bytes(d[i..i + 4].try_into().unwrap()) as usize;
+                // The descriptors end where the first name begins.
+                if i > 0 && i >= u32::from_le_bytes(d[0..4].try_into().unwrap()) as usize { break; }
+                if off != 0 && off < d.len() { name = d[off..].split(|&c| c == 0).next().unwrap_or(&[]).to_vec(); }
+                let r: i32 = match fs().host(&name, true) { Ok(h) if h.exists() => 0, Ok(_) => 2, Err(e) => e };
+                bytes(a[2] + (i / 16 * 4) as u64, 4).copy_from_slice(&r.to_le_bytes());
+                i += 16;
+            }
+            ok(0)
+        }
         461 => {
             if a[4] & 0x40 != 0 { return ok(0); } // FSOPT_LIST_SNAPSHOT: no snapshots here
             let hp = fd_path(fd)?;
