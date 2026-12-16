@@ -449,6 +449,13 @@ fn localize(msg: &mut [u8], t: usize) {
     });
 }
 
+/// For the trace: (port, disposition) of each port descriptor.
+fn port_descs(msg: &mut [u8]) -> Vec<(u32, u8)> {
+    let mut v = Vec::new();
+    if u32_at(msg, 0) & COMPLEX != 0 { descriptors(msg, |kind, d| if kind == 0 { v.push((u32_at(d, 0), d[10])) }); }
+    v
+}
+
 /// Calls f(type, descriptor) for each descriptor of a complex message.
 fn descriptors(msg: &mut [u8], mut f: impl FnMut(u8, &mut [u8])) {
     let n = u32_at(msg, 24);
@@ -505,7 +512,12 @@ fn receive(m: &Msg, id: u32) -> u64 {
     unlink(p);
     let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(16), len as usize) }.to_vec();
     shm::free(first as *mut u8);
+    let before = (TRACE.load(Relaxed) && sender >= 0).then(|| port_descs(&mut msg.clone()));
     localize(&mut msg, me());
+    if let Some(b) = before {
+        // Each port right as sent (global port id) and as received (this task's name).
+        log(&format!("recv id {} on port {id} from task {sender}: rights {b:?} as {:?}", u32_at(&msg, 20), port_descs(&mut msg.clone())));
+    }
     let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (len + tsize) as usize) };
     out[..msg.len()].copy_from_slice(&msg);
     // Trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
