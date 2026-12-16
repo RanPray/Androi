@@ -326,7 +326,7 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
     let mut env = o.env.clone();
-    if o.trace && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
+    if unsafe { TRACE } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
     let sp = stack(&exe, &o.argv, &env)?;
     handlers();
     seccomp()?;
