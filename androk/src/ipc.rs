@@ -364,7 +364,8 @@ fn send(m: &Msg) -> u64 {
     let (rd, ld) = (bits & 0x1f, (bits >> 8) & 0x1f);
     let as_rcv = |d: u32| match d { 18 | 21 => PORT_SEND_ONCE, 0 => 0, _ => PORT_SEND };
     // No voucher travels with the message, so its disposition bits go too.
-    let h = [(bits & !0x1f1f1f) | as_rcv(rd) | (as_rcv(ld) << 8), size, local, remote, 0, id];
+    // Received remote is the sender's reply port, so it takes the reply's right; local the destination's.
+    let h = [(bits & !0x1f1f1f) | as_rcv(ld) | (as_rcv(rd) << 8), size, local, remote, 0, id];
     msg[..24].copy_from_slice(bytemuck(&h));
     enqueue(dest, globalize(msg));
     0
