@@ -737,9 +737,16 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[1] & 0x4000_0000 != 0 && a[2] != 0 && len != 0 { bytes(a[2], len).fill(0); }
             ok(0)
         }
-        322 => { // iopolicysys(cmd, {scope, type, policy}): GET answers the default policy 0
+        322 => { // iopolicysys(cmd, {scope, type, policy}): SET is remembered per type, GET answers it (default 0)
+            static POL: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
             if a[1] == 0 { return Err(EFAULT); }
-            if a[0] == 1 { bytes(a[1] + 8, 4).copy_from_slice(&0u32.to_le_bytes()); }
+            let ty = u32::from_le_bytes(bytes(a[1] + 4, 4).try_into().unwrap());
+            let mut p = POL.lock().unwrap();
+            match a[0] {
+                0 => { let v = u32::from_le_bytes(bytes(a[1] + 8, 4).try_into().unwrap()); p.retain(|e| e.0 != ty); p.push((ty, v)); }
+                1 => { let v = p.iter().find(|e| e.0 == ty).map_or(0, |e| e.1); bytes(a[1] + 8, 4).copy_from_slice(&v.to_le_bytes()); }
+                _ => {}
+            }
             ok(0)
         }
         268..=273 | 420 => posix_sem(n, a),

@@ -108,10 +108,8 @@ pub fn alloc(size: usize) -> Option<*mut u8> {
         h.bump.store(end, Relaxed);
         b
     };
-    unsafe {
-        std::ptr::write_bytes(block as *mut u8, 0, 1 << class);
-        *(block as *mut u64) = class as u64;
-    }
+    zero(block, 1 << class);
+    unsafe { *(block as *mut u64) = class as u64 };
     Some((block + 16) as *mut u8)
 }
 
@@ -125,8 +123,22 @@ pub fn alloc_pages(size: u64) -> Option<u64> {
     let end = b.checked_add(size)?;
     if end > BASE + SIZE { return None; }
     h.bump.store(end, Relaxed);
-    unsafe { std::ptr::write_bytes(b as *mut u8, 0, size as usize) };
+    zero(b, size);
     Some(b - BASE)
+}
+
+/// Zeroes [at, at + len) of the arena. Whole pages are punched out of the file instead of written,
+/// so memory nobody touches costs no RAM (a written zero page does).
+fn zero(at: u64, len: u64) {
+    let (lo, hi) = ((at + 0xfff) & !0xfff, (at + len) & !0xfff);
+    if hi > lo + 0x4000 {
+        unsafe {
+            std::ptr::write_bytes(at as *mut u8, 0, (lo - at) as usize);
+            std::ptr::write_bytes(hi as *mut u8, 0, (at + len - hi) as usize);
+            if libc::fallocate(fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, (lo - BASE) as i64, (hi - lo) as i64) == 0 { return; }
+        }
+    }
+    unsafe { std::ptr::write_bytes(at as *mut u8, 0, len as usize) };
 }
 
 pub fn free(p: *mut u8) {
