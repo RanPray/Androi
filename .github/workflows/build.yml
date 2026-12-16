@@ -164,7 +164,9 @@ jobs:
   # androgpu's Metal driver for iOS: built with Xcode, cached by its sources' hash.
   gpu-bundle:
     needs: drivers-cached
-    if: needs.drivers-cached.outputs.hit != 'true'
+    # Off for now: the macOS queue holds the APK for hours; the app runs iOS on the CPU meanwhile.
+    # Drop the 'false &&' to build the iOS GPU driver again.
+    if: ${{ false && needs.drivers-cached.outputs.hit != 'true' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
