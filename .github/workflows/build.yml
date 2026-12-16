@@ -135,8 +135,29 @@ jobs:
           (cd androgpu/reims/work/src/reims-vgpu && rustup target add aarch64-linux-android)
           RVG_COMMITTED_METALLIBS=1 androgpu/reims/scripts/build-gpu.sh lib host
 
+  # Looks for the iOS drivers in the cache on a quick Linux runner, so the macOS job (slow to
+  # get a runner) only starts when the drivers' sources changed.
+  drivers-cached:
+    runs-on: ubuntu-latest
+    outputs:
+      hit: ${{ steps.look.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: look
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          enableCrossOsArchive: true
+          lookup-only: true
+
   # androgpu's Metal driver for iOS: built with Xcode, cached by its sources' hash.
   gpu-bundle:
+    needs: drivers-cached
+    if: needs.drivers-cached.outputs.hit != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
