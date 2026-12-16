@@ -1111,6 +1111,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         65 => host(unsafe { libc::msync(a[0] as _, a[1] as usize, (a[2] & 3) as i32 | if a[2] & 0x10 != 0 { libc::MS_SYNC } else { 0 }) } as i64),
         78 => { if a[2] != 0 { bytes(a[2], a[1].div_ceil(vm::PAGE)).fill(1); } ok(0) } // mincore: all resident
         // psynch: pthread mutexes with waiters and condition variables (after iDroid's bsd.cpp).
+        306 | 307 => ok(super::rwlock::lock(n as usize - 306, &a)),
+        308 => ok(super::rwlock::unlock(&a)),
         301 => psynch_mutexwait(a[0]),
         302 => psynch_mutexdrop(a[0]),
         305 => { // cvwait(cv, lsgen, ugen, mutex, mugen, flags, sec, nsec): sleeps on U while it is ugen
