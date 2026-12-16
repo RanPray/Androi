@@ -8,7 +8,7 @@ own CPU and replaces only the kernel, with its own kernel, androk.
 ### Does iOS boot today?
 
 No. Androi downloads and prepares the firmware and starts androk on single iOS programs. The Home
-Screen is stage 4 of the [roadmap](roadmap.md).
+Screen is part 4 of the [roadmap](roadmap.md).
 
 ### Is it an emulator?
 
