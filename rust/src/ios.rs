@@ -119,7 +119,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "SpringBoard,/lsd,installd,peakpower").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "/lsd,online-auth-agent,peakpower").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
