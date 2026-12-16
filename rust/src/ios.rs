@@ -80,6 +80,14 @@ pub fn boot(androk: PathBuf) {
         let root = dir().join("root");
         install_drivers(&root);
         disable_daemons(&root);
+        // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
+        let tz = root.join("private/var/db/timezone");
+        if tz.is_dir() {
+            line("timezone links reset");
+            let _ = std::fs::remove_dir_all(&tz);
+            let _ = std::fs::create_dir_all(&tz);
+            let _ = std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", tz.join("localtime"));
+        }
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
         std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
