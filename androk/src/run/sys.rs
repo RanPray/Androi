@@ -571,8 +571,14 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         345 => { let p = path(a[0], true)?; let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::statfs(p.as_ptr(), &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         346 => { let mut st: libc::statfs = unsafe { std::mem::zeroed() }; if unsafe { libc::fstatfs(fd, &mut st) } < 0 { return Err(host_err()); } statfs_out(&st, a[1]) }
         133 | 413 => { // sendto
-            let r = if a[4] != 0 { let sa = sockaddr(a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), sa.as_ptr() as _, sa.len() as u32) } }
-                    else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), std::ptr::null(), 0) } };
+            // A datagram nobody reads yet (the syslog socket before syslogd runs) is dropped, not
+            // waited on: a full buffer would hold the sender, launchd's own threads among them.
+            let (mut ty, mut l) = (0i32, 4u32);
+            let dgram = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, &mut ty as *mut i32 as _, &mut l) } == 0 && ty == libc::SOCK_DGRAM;
+            let fl = msg_flags(a[3]) | if dgram { libc::MSG_DONTWAIT } else { 0 };
+            let r = if a[4] != 0 { let sa = sockaddr(a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, sa.as_ptr() as _, sa.len() as u32) } }
+                    else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, std::ptr::null(), 0) } };
+            if r < 0 && dgram && std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN) && a[3] & 0x80 == 0 { return ok(a[2]); }
             host(r as i64)
         }
         29 | 403 => { // recvfrom
