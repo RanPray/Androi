@@ -9,7 +9,9 @@ on:
 jobs:
   build:
     # androk-dev only tests androk on arm64; the APK comes from the other branches.
-    if: github.ref != 'refs/heads/androk-dev'
+    # The GPU parts come from these jobs' caches; build the APK even if one of them failed.
+    needs: [gpu-host, gpu-bundle]
+    if: ${{ !cancelled() && github.ref != 'refs/heads/androk-dev' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
