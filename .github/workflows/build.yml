@@ -291,10 +291,13 @@ jobs:
             # launchd bootstraps ~600 jobs before it answers xpcproxy: slow under --trace.
             t=20; [ "$cmd" = /sbin/launchd ] && t=90
             # Guard: kill the guest before the runner runs out of memory (a dead runner loses every log).
-            ( while sleep 5; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; for p in $(pgrep -f 'androk/target/release/androk'); do echo "  pid $p $(grep -h 'VmRSS\|RssShmem' /proc/$p/status | tr -s ' \n' ' ')"; done; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; tail -c 200000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 150 > memlow.txt; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
+            ( while sleep 1; do m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo); echo "mem: ${m} MB free, $(pgrep -fc 'androk/target/release/androk') androk"; for p in $(pgrep -f 'androk/target/release/androk'); do echo "  pid $p $(grep -h 'VmRSS\|RssShmem' /proc/$p/status | tr -s ' \n' ' ')"; done; [ "$m" -lt 700 ] && { echo "mem: low, stopping androk"; tail -c 200000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 150 > memlow.txt; pkill -f 'androk/target/release/androk'; }; done ) > mem.log 2>&1 &
             guard=$!
-            timeout -s 38 $t androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
-            kill $guard; tail -n 12 mem.log; df -h . | tail -1
+            # Hard cap in a cgroup: past 4 GB the kernel kills androk, not the runner.
+            timeout -s 38 $t sudo -E systemd-run --scope -q -p MemoryMax=4G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) androk/target/release/androk --root $root --trace --log stage3.log $cmd > stage3.out 2>&1
+            kill $guard; awk 'NR%5==1' mem.log | tail -n 30; df -h . | tail -1
+            sudo dmesg | grep -i 'oom\|killed process' | tail -5
+            echo "--- trace tail"; tail -c 300000 stage3.log | tr -cd '\11\12\15\40-\176' | tail -n 120 | cut -c1-220
             [ -f memlow.txt ] && { echo "--- trace when memory ran low"; cut -c1-220 memlow.txt; rm memlow.txt; }
             echo "exit code: $?"; tail -n 5 stage3.out
             pkill -f 'androk/target/release/androk' || true # processes launchd spawned
