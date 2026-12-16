@@ -248,9 +248,11 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     // The GPU: Metal finds its driver bundle (androgpu) by these keys on an IOAcceleratorES service.
     // shortcut: no user client yet; the trace shows what Metal asks of it next.
     let res = b.nodes.iter().position(|n| n.cls == "IOResources");
-    b.add("AndroiAccelerator", "AndroiAccelerator", &["AndroiAccelerator", "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
-        dict(&[("IOClass", st("AndroiAccelerator")), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
-            ("MetalPluginName", st("AndroiGPU")), ("MetalPluginClassName", st("AndroiMetalDevice"))]), res);
+    // With the app's GPU host (ANDROI_GPU), iDroid's path: reims-vgpu's bundle on RgfxAccelerator (gpu.rs).
+    let (cls, plugin, class) = if crate::gpu::present() { ("RgfxAccelerator", "reims-graphics", "RgfxMetalDevice") } else { ("AndroiAccelerator", "AndroiGPU", "AndroiMetalDevice") };
+    b.add(cls, cls, &[cls, "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st(cls)), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
+            ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class))]), res);
     b.nodes
 }
 
@@ -505,6 +507,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             // io_service_open_extended(task, type, ndr, properties): the user client, and its result
             let t = data_of_open(d);
             log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
+            if reg()[n].cls == "RgfxAccelerator" { let r = crate::gpu::open(t); if r != 0 { return Out::err(r); } }
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
         2817 => need(&|n| Out::port(Obj::Entry(n))), // io_connect_get_service
@@ -532,7 +535,7 @@ fn prop_reply(buf_call: bool, bytes: Vec<u8>, rd: &mut Rd) -> Out {
 }
 
 /// io_connect_method(selector, scalars, inband, ool in, out counts, ool out) of a user client.
-fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &dyn Fn(&str)) -> Out {
+fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dyn Fn(&str)) -> Out {
     let mut rd = Rd { d, p: 0 };
     if async_call { let nref = rd.u32(); for _ in 0..nref.min(8) { rd.u64(); } }
     let sel = rd.u32();
@@ -560,6 +563,19 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         let mut ool_written = 0u64;
         if b.len() > inband_out as usize {
             if ool_out == 0 || (b.len() as u64) > ool_out_size { return Out::err(NO_SPACE); }
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ool_out as *mut u8, b.len()) };
+            ool_written = b.len() as u64;
+        } else { obytes = b; }
+        let mut o = Out::ok().inband(&obytes).u32(scalar_out);
+        for s in oscal { o = o.u64(s); }
+        return o.u64(ool_written);
+    }
+    if cls == "RgfxAccelerator" {
+        // reims-vgpu's clients: the GPU host answers (gpu.rs); a struct larger than the inband room goes out of line.
+        let room = if ool_out != 0 { ool_out_size } else { inband_out as u64 };
+        let b = match crate::gpu::method(conn_type, sel, &scalars, &inband, room, &mut oscal) { Ok(b) => b, Err(e) => { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} -> {e:#x}")); return Out::err(e) } };
+        let mut ool_written = 0u64;
+        if ool_out != 0 {
             unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ool_out as *mut u8, b.len()) };
             ool_written = b.len() as u64;
         } else { obytes = b; }

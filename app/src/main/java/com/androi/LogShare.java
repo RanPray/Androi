@@ -28,7 +28,7 @@ import java.util.zip.ZipOutputStream;
 final class LogShare {
     private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
-    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log"};
+    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "gpu-host.log"};
     private static final String[] CRASH_DIRS = {
         "ios/root/private/var/mobile/Library/Logs/CrashReporter", "ios/root/private/var/root/Library/Logs/CrashReporter",
     };

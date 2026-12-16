@@ -312,6 +312,7 @@ pub fn run(o: Options) -> Result<(), String> {
     unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
         crate::ipc::ON_QUEUE = kevent::wake;
+        crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::MAP = |size| {
             let size = vm::round(size);

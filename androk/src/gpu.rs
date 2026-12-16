@@ -1,0 +1,270 @@
+//! The GPU through iDroid's path (androgpu/reims): an accelerator service Metal finds
+//! (RgfxAccelerator, IOAcceleratorES) and the user clients of reims-vgpu's guest Metal bundle
+//! (/System/Library/Extensions/reims-graphics.bundle, class RgfxMetalDevice) on it, whose calls
+//! go as they are to the GPU's host process (gpu-host, in the app) over the socket in
+//! ANDROI_GPU. The host holds reims-vgpu's device and does the guest kext's part; androk maps
+//! the blocks of the device's region it hands out into the caller's window.
+//! A port of iDroid's kernel/gpu.cpp (GPL-3.0) host path; the wire is its kernel/gpu_link.h.
+//! shortcut: no shared events across processes ('RGSE') and no surfaces in place yet; add both
+//! when CA's cross-process drawing needs them.
+
+use std::collections::BTreeMap;
+use std::os::fd::RawFd;
+use std::sync::{Mutex, OnceLock};
+
+const MAGIC: u32 = 0x4b4c4749; // "IGLK"
+const SCALARS: usize = 16;
+const STRUCT_MAX: usize = 64 * 1024;
+const HELLO: u32 = 1;
+const OPEN: u32 = 2;
+const ATTACH: u32 = 3;
+const METHOD: u32 = 4;
+
+const RECORD_MAGIC: u32 = 0x56444749; // "IGDV"
+const WIRE_VERSION: u32 = 3;
+
+pub const RGFX: u32 = 0x52474658; // 'RGFX': the bundle's own client
+const IOGPU_DEVICE: u32 = 1;
+const SEL_OPEN_CONTEXT: u32 = 0x100;
+const SEL_FREE: u32 = 0x102;
+const SEL_WAIT_COMPLETIONS: u32 = 0x107;
+const SEL_SURFACE_BLOCK: u32 = 0x109;
+
+pub const UNSUPPORTED: i32 = 0xE00002C7u32 as i32;
+const BAD_ARGUMENT: i32 = 0xE00002C2u32 as i32;
+const NO_MEMORY: i32 = 0xE00002BDu32 as i32;
+const NOT_OPEN: i32 = 0xE00002CDu32 as i32;
+const NOT_READY: i32 = 0xE00002D8u32 as i32;
+const ABORTED: i32 = 0xE00002EBu32 as i32;
+
+/// The guest range for the window: set by run (the guest's address space), none in tests.
+pub static mut WINDOW: fn(u64) -> Option<u64> = |_| None;
+
+fn log(s: &str) { crate::ipc::log(s) }
+
+/// gpu_link.h's Request: 64 bytes, then the scalars.
+fn request(op: u32, client: u64, key: u64, selector: u32, n_in: usize, n_out: usize, struct_in: usize, struct_out_max: u64, scalars: &[u64]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(48 + SCALARS * 8);
+    b.extend(MAGIC.to_le_bytes());
+    b.extend(op.to_le_bytes());
+    b.extend(client.to_le_bytes());
+    b.extend(key.to_le_bytes());
+    b.extend(selector.to_le_bytes());
+    b.extend((n_in as u32).to_le_bytes());
+    b.extend((n_out as u32).to_le_bytes());
+    b.extend((struct_in as u32).to_le_bytes());
+    b.extend(struct_out_max.to_le_bytes());
+    for i in 0..SCALARS { b.extend(scalars.get(i).copied().unwrap_or(0).to_le_bytes()); }
+    b
+}
+
+/// gpu_link.h's Reply, decoded.
+#[derive(Default, Debug)]
+struct Reply { result: i32, scalars_out: u32, client: u64, key: u64, map_offset: u64, map_size: u64, out: [u64; SCALARS], bytes: Vec<u8> }
+const REPLY: usize = 48 + SCALARS * 8;
+
+fn decode(b: &[u8]) -> Option<Reply> {
+    if b.len() < REPLY { return None; }
+    let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let u64_at = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let size = u32_at(8) as usize;
+    if REPLY + size != b.len() || u32_at(4) as usize > SCALARS { return None; }
+    let mut out = [0u64; SCALARS];
+    for (i, o) in out.iter_mut().enumerate() { *o = u64_at(48 + i * 8); }
+    Some(Reply { result: u32_at(0) as i32, scalars_out: u32_at(4), client: u64_at(16), key: u64_at(24), map_offset: u64_at(32), map_size: u64_at(40), out, bytes: b[REPLY..].to_vec() })
+}
+
+/// One request and its reply on a SOCK_SEQPACKET connection; a file the reply carries comes back too.
+fn exchange(fd: RawFd, rq: &[u8], struct_in: &[u8]) -> Option<(Reply, Option<RawFd>)> {
+    unsafe {
+        let mut iov = [libc::iovec { iov_base: rq.as_ptr() as _, iov_len: rq.len() }, libc::iovec { iov_base: struct_in.as_ptr() as _, iov_len: struct_in.len() }];
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = iov.as_mut_ptr();
+        m.msg_iovlen = if struct_in.is_empty() { 1 } else { 2 };
+        let want = rq.len() + struct_in.len();
+        let n = loop { let n = libc::sendmsg(fd, &m, libc::MSG_NOSIGNAL); if n >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) { break n; } };
+        if n != want as isize { return None; }
+        let mut buf = vec![0u8; REPLY + STRUCT_MAX + 4096];
+        let mut iov = libc::iovec { iov_base: buf.as_mut_ptr() as _, iov_len: buf.len() };
+        let mut ctl = [0u64; 8];
+        let mut r: libc::msghdr = std::mem::zeroed();
+        r.msg_iov = &mut iov;
+        r.msg_iovlen = 1;
+        r.msg_control = ctl.as_mut_ptr() as _;
+        r.msg_controllen = std::mem::size_of_val(&ctl) as _;
+        let n = loop { let n = libc::recvmsg(fd, &mut r, libc::MSG_CMSG_CLOEXEC); if n >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) { break n; } };
+        if n < 0 { return None; }
+        let mut got = None;
+        let mut cm = libc::CMSG_FIRSTHDR(&r);
+        while !cm.is_null() {
+            if (*cm).cmsg_level == libc::SOL_SOCKET && (*cm).cmsg_type == libc::SCM_RIGHTS { got = Some(*(libc::CMSG_DATA(cm) as *const i32)); }
+            cm = libc::CMSG_NXTHDR(&r, cm);
+        }
+        let rp = if r.msg_flags & libc::MSG_TRUNC == 0 { decode(&buf[..n as usize]) } else { None };
+        if rp.is_none() { if let Some(f) = got { libc::close(f); } return None; }
+        Some((rp.unwrap(), got))
+    }
+}
+
+fn dial(path: &str) -> Option<RawFd> {
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 { return None; }
+    let mut a: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    a.sun_family = libc::AF_UNIX as _;
+    let p = path.as_bytes();
+    if p.len() >= a.sun_path.len() { unsafe { libc::close(fd) }; return None; }
+    for (i, c) in p.iter().enumerate() { a.sun_path[i] = *c as _; }
+    if p.first() == Some(&b'@') { a.sun_path[0] = 0; } // the abstract namespace
+    let len = (std::mem::size_of::<libc::sa_family_t>() + p.len()) as u32;
+    if unsafe { libc::connect(fd, &a as *const _ as _, len) } != 0 { unsafe { libc::close(fd) }; return None; }
+    Some(fd)
+}
+
+/// The device the host gave (its record): the region's size.
+struct Device { host: String, region_size: u64 }
+
+/// The host's device, asked once a process (a fork's child has its parent's answer).
+fn device() -> Option<&'static Device> {
+    static D: OnceLock<Option<Device>> = OnceLock::new();
+    D.get_or_init(|| {
+        let host = std::env::var("ANDROI_GPU").ok().filter(|h| !h.is_empty())?;
+        let fd = dial(&host)?;
+        let r = exchange(fd, &request(HELLO, 0, 0, 0, 0, 0, 0, 0, &[]), &[]);
+        unsafe { libc::close(fd) };
+        let (rp, _) = r?;
+        let b = &rp.bytes;
+        if rp.result != 0 || b.len() < 48 { log("androk: GPU host gave no device"); return None; }
+        let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let region_size = u64::from_le_bytes(b[8..16].try_into().unwrap());
+        if u32_at(0) != RECORD_MAGIC || u32_at(4) != WIRE_VERSION || !region_size.is_power_of_two() || region_size < 4 << 20 || region_size > 4 << 30 {
+            log(&format!("androk: GPU host's device record is not one androk reads (wire {})", u32_at(4)));
+            return None;
+        }
+        log(&format!("androk: GPU host at {host}: a region of {} MiB", region_size >> 20));
+        Some(Device { host, region_size })
+    }).as_ref()
+}
+
+/// Whether there is a GPU: the registry has the accelerator only then.
+pub fn present() -> bool { device().is_some() }
+
+/// This process's client at the host and its window.
+#[derive(Default)]
+struct Client { client: u64, key: u64, region: Option<RawFd>, idle: Vec<RawFd>, generation: u32, window: u64, blocks: BTreeMap<u64, u64>, opens: u32, pid: u32 }
+static C: Mutex<Client> = Mutex::new(Client { client: 0, key: 0, region: None, idle: Vec::new(), generation: 0, window: 0, blocks: BTreeMap::new(), opens: 0, pid: 0 });
+
+/// The client's state here, forgotten in a fork's child (the parent's is the parent's).
+fn me() -> std::sync::MutexGuard<'static, Client> {
+    let mut c = C.lock().unwrap();
+    let pid = std::process::id();
+    if c.pid != pid {
+        // A child: the parent's connections and region are only closed here.
+        for fd in c.idle.drain(..) { unsafe { libc::close(fd) }; }
+        if let Some(f) = c.region.take() { unsafe { libc::close(f) }; }
+        *c = Client { pid, generation: c.generation + 1, ..Default::default() };
+    }
+    c
+}
+
+/// A connection of this process's client for one call, the client opened at the first.
+fn take(d: &Device) -> Option<(RawFd, u32)> {
+    let mut c = me();
+    if let Some(fd) = c.idle.pop() { return Some((fd, c.generation)); }
+    let fd = dial(&d.host).or_else(|| { log(&format!("androk: the GPU's host at {} is gone", d.host)); None })?;
+    let op = if c.client != 0 { ATTACH } else { OPEN };
+    match exchange(fd, &request(op, c.client, c.key, 0, 0, 0, 0, 0, &[]), &[]) {
+        Some((rp, region)) if rp.result == 0 && (c.client != 0 || region.is_some()) => {
+            if c.client == 0 { c.client = rp.client; c.key = rp.key; c.region = region; }
+            else if let Some(f) = region { unsafe { libc::close(f) }; }
+            Some((fd, c.generation))
+        }
+        other => {
+            if let Some((_, Some(f))) = other { unsafe { libc::close(f) }; }
+            unsafe { libc::close(fd) };
+            None
+        }
+    }
+}
+
+fn give(fd: RawFd, generation: u32, good: bool) {
+    let mut c = me();
+    if good && generation == c.generation { c.idle.push(fd); } else { unsafe { libc::close(fd) }; }
+}
+
+/// IOServiceOpen on the accelerator with this connect type: an IOReturn.
+pub fn open(t: u32) -> i32 {
+    if !present() { return UNSUPPORTED; }
+    if t == RGFX { me().opens += 1; return 0; }
+    if t & 0xffff == IOGPU_DEVICE || t & 0xffff == 5 { 0 } else { UNSUPPORTED }
+}
+
+/// A user-client method on a connection of type `t`: an IOReturn, the scalars out in `out`
+/// (as many as asked for), the struct out returned.
+pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u64, out: &mut [u64]) -> Result<Vec<u8>, i32> {
+    let d = device().ok_or(UNSUPPORTED)?;
+    if t != RGFX {
+        // The IOGPU base's device client: device info all zero (no table), config with the
+        // shared memory's size, the region's.
+        if !inp.is_empty() || !out.is_empty() || !struct_in.is_empty() { return Err(UNSUPPORTED); }
+        return match (sel, struct_out_max) {
+            (2, 0x218) => Ok(vec![0; 0x218]),
+            (0, 0x40) => { let mut b = vec![0u8; 0x40]; b[0x20..0x28].copy_from_slice(&d.region_size.to_le_bytes()); Ok(b) }
+            _ => Err(UNSUPPORTED),
+        };
+    }
+    if inp.len() > SCALARS || out.len() > SCALARS || struct_in.len() > STRUCT_MAX { return Err(BAD_ARGUMENT); }
+    if me().opens == 0 { return Err(NOT_OPEN); }
+    // A surface's block in place: no surface RAM here, so the bundle copies the surface.
+    if sel == SEL_SURFACE_BLOCK && inp.len() == 6 { return Err(UNSUPPORTED); }
+    if sel == SEL_FREE && inp.len() == 1 {
+        // The block leaves the process before the host learns of its release.
+        let mut c = me();
+        if let Some(size) = c.blocks.remove(&inp[0]) {
+            if c.window != 0 { unsafe { libc::mmap((c.window + inp[0]) as _, size as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) }; }
+        }
+    }
+    let (fd, generation) = take(d).ok_or(NOT_READY)?;
+    let rq = request(METHOD, 0, 0, sel, inp.len(), out.len(), struct_in.len(), struct_out_max, inp);
+    let r = exchange(fd, &rq, struct_in);
+    give(fd, generation, r.is_some());
+    let Some((rp, extra)) = r else { return Err(if sel == SEL_WAIT_COMPLETIONS { NOT_OPEN } else { ABORTED }) };
+    if let Some(f) = extra { unsafe { libc::close(f) }; }
+    for (i, o) in out.iter_mut().enumerate() { *o = rp.out[i]; }
+    let mut bytes = rp.bytes;
+    bytes.truncate(struct_out_max as usize);
+    if rp.result != 0 { return Err(rp.result); }
+    if sel != SEL_OPEN_CONTEXT && rp.map_size == 0 { return Ok(bytes); }
+    let mut c = me();
+    if generation != c.generation { return Err(NOT_OPEN); }
+    if sel == SEL_OPEN_CONTEXT {
+        // The window: the region's size of this process's addresses, nothing of it mapped yet.
+        if c.window == 0 { c.window = unsafe { WINDOW(d.region_size) }.unwrap_or(0); }
+        if c.window == 0 { return Err(NO_MEMORY); }
+        if out.len() > 4 { out[3] = c.window; out[4] = d.region_size; }
+    }
+    if rp.map_size != 0 {
+        let ok = c.window != 0 && rp.map_offset <= d.region_size && rp.map_size <= d.region_size - rp.map_offset && c.region.is_some_and(|f| unsafe {
+            libc::mmap((c.window + rp.map_offset) as _, rp.map_size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_FIXED, f, rp.map_offset as i64) != libc::MAP_FAILED
+        });
+        if !ok {
+            log(&format!("androk: no mapping of the GPU region's block at {:#x} ({} bytes)", rp.map_offset, rp.map_size));
+            return Err(NO_MEMORY);
+        }
+        c.blocks.insert(rp.map_offset, rp.map_size);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wire_sizes_match_gpu_link_h() {
+        assert_eq!(super::request(4, 0, 0, 3, 0, 3, 0, 0, &[]).len(), 48 + 16 * 8);
+        let mut b = vec![0u8; super::REPLY + 5];
+        b[8] = 5;
+        b[16] = 9;
+        let r = super::decode(&b).unwrap();
+        assert_eq!((r.client, r.bytes.len()), (9, 5));
+        assert!(super::decode(&b[..super::REPLY]).is_none());
+    }
+}
