@@ -38,14 +38,16 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
         fa = desc[3];
         pa = desc[5];
     }
-    // Port actions: PSPA_SPECIAL (type 0) sets the child's special port `which`.
+    // Port actions: PSPA_SPECIAL (type 0) sets the child's special port `which`; PSPA_REGISTERED_PORTS
+    // (type 4) its registered ports in order, passed on as `which` 100, 101, 102.
     let mut ports = Vec::new();
+    let mut reg = 100;
     if pa != 0 {
         let n = unsafe { *((pa + 4) as *const i32) }.clamp(0, 4096) as u64;
         for i in 0..n {
             let act = pa + 8 + i * 24;
             let (kind, port, which) = unsafe { (*(act as *const i32), *((act + 8) as *const u32), *((act + 20) as *const i32)) };
-            if kind == 0 { ports.push((which, port)); } else { log(&format!("androk: posix_spawn port action {kind} skipped")); }
+            if kind == 0 { ports.push((which, port)); } else if kind == 4 { ports.push((reg, port)); reg += 1; } else { log(&format!("androk: posix_spawn port action {kind} skipped")); }
         }
     }
     let mut acts = Vec::new();
