@@ -54,8 +54,8 @@ def main(path, ident, ents):
     struct.pack_into('<IIII', m, c, 0x1d, 16, code_limit, len(sb))
     struct.pack_into('<II', m, 16, ncmds + 1, sizeofcmds + 16)
     fileoff = struct.unpack_from('<Q', m, linkedit + 40)[0]
-    struct.pack_into('<Q', m, linkedit + 48, (len(m) - fileoff + 0x3fff) & ~0x3fff)  # vmsize
-    struct.pack_into('<Q', m, linkedit + 56, len(m) - fileoff)  # filesize
+    struct.pack_into('<Q', m, linkedit + 32, (len(m) - fileoff + 0x3fff) & ~0x3fff)  # vmsize
+    struct.pack_into('<Q', m, linkedit + 48, len(m) - fileoff)  # filesize
     open(path, 'wb').write(m)
 
 if __name__ == '__main__':
