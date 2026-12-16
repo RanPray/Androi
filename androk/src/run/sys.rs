@@ -206,6 +206,7 @@ fn statfs_out(st: &libc::statfs, out: u64) -> R {
     w4(&mut b, 0, st.f_bsize as u32);
     w4(&mut b, 4, 1 << 20);
     for (at, v) in [(8, st.f_blocks), (16, st.f_bfree), (24, st.f_bavail), (32, st.f_files), (40, st.f_ffree)] { w8(&mut b, at, v as u64); }
+    w4(&mut b, 48, 0x0100_0001); w4(&mut b, 52, 0x1a); // f_fsid: getattrlist's ATTR_CMN_FSID (attrlist.rs)
     w4(&mut b, 60, 0x1a); // f_type: apfs
     w4(&mut b, 64, 0x0000_5000); // MNT_ROOTFS | MNT_LOCAL... as a writable local volume
     b[72..76].copy_from_slice(b"apfs");
