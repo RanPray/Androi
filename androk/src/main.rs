@@ -12,6 +12,7 @@ mod shm;
 mod codesign;
 mod iokit;
 mod iosurface;
+mod panel;
 mod names;
 mod path;
 mod attrlist;
