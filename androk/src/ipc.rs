@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -52,7 +52,8 @@ struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, he
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 #[repr(C)]
-struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64] }
+struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
+const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
 /// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -219,6 +220,17 @@ fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
     let id = id_of(t, name);
     let p = &k().ports[id as usize];
     (id != 0 && p.used != 0).then_some((p.kobj, p.kdata as usize))
+}
+/// The IOSurface table, in the shared arena with the rest of the kernel.
+pub fn surfaces() -> &'static mut crate::iosurface::Table { &mut k().surfaces }
+/// A send right to a port standing for surface id (IOSurfaceCreateMachPort). The caller holds the lock (serve).
+pub fn surface_port(id: u32) -> u32 { kernel_port_with(Kobj::IoSurface, id as u64) }
+/// The surface a port of this task stands for. The caller holds the lock (serve).
+pub fn surface_of_port(name: u32) -> Option<u32> { match kobject(me(), name) { Some((Kobj::IoSurface, id)) => Some(id as u32), _ => None } }
+/// The registry node and type of a user client's port (iokit_user_client_trap).
+pub fn connection(name: u32) -> Option<(usize, u32)> {
+    let _g = lock();
+    match kobject(me(), name) { Some((Kobj::IoConnect, d)) => Some((d & 0xffff_ffff, (d >> 32) as u32)), _ => None }
 }
 fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name_in(me(), id) }
 

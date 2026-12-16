@@ -309,10 +309,19 @@ static TIMERS: std::sync::Mutex<std::collections::BTreeMap<u32, u64>> = std::syn
 /// The timer's next generation (arming or cancelling ends the one before).
 fn timer_gen(name: u32) -> u64 { let mut t = TIMERS.lock().unwrap(); let g = t.entry(name).or_insert(0); *g += 1; *g }
 
+/// iokit_user_client_trap(connection, index, p1..p6): only IOSurfaceRoot has traps here.
+fn iokit_trap(a: [u64; 8]) -> u64 {
+    match crate::ipc::connection(a[0] as u32) {
+        Some((node, _)) if crate::iokit::reg()[node].cls == "IOSurfaceRoot" => crate::iosurface::trap(a[1] as u32, &a[2..8]) as u32 as u64,
+        _ => crate::iosurface::UNSUPPORTED as u32 as u64,
+    }
+}
+
 fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
         26 | 50 => new_port(), // mach_reply_port, thread_get_special_reply_port
+        100 => iokit_trap(a),
         27 => super::thread::port() as u64,
         28 => ipc::TASK as u64,
         29 => ipc::HOST as u64,
