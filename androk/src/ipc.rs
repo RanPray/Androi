@@ -41,7 +41,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect }
+enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher }
 
 const MAXP: usize = 1 << 16;
 const MAXT: usize = 256;
@@ -186,6 +186,32 @@ fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
+
+/// host_create_mach_voucher's recipes {key, command, previous voucher, content size; content}.
+/// Of a voucher's attributes only the bank attribute's persona is kept (libdispatch asks the
+/// adopted voucher for it); a voucher without one is the null voucher (0). After iDroid's mach.cpp.
+pub fn create_voucher(recipes: &[u8]) -> Result<u32, u32> {
+    const ALL: u32 = !0; const BANK: u32 = 3; const NO_PERSONA: u32 = !0;
+    let _g = lock();
+    let (mut persona, mut have, mut off) = (0u32, false, 0usize);
+    while off + 16 <= recipes.len() {
+        let r = |i: usize| u32_at(recipes, off + i * 4);
+        let (key, cmd, prev, size) = (r(0), r(1), r(2), r(3) as usize);
+        if size > recipes.len() - off - 16 { return Err(KERN_INVALID_ARGUMENT as u32); }
+        let bank = key == BANK;
+        if (key == ALL && cmd == 1) || (bank && (cmd == 1 || cmd == 10)) { // copy, redeem
+            match kobject(me(), prev) {
+                Some((Kobj::Voucher, p)) => { persona = p as u32; have = true; }
+                _ if bank && cmd == 10 => return Err(0x14), // KERN_INVALID_CAPABILITY: nothing to redeem
+                _ => {}
+            }
+        } else if bank && cmd == 610 { persona = NO_PERSONA; have = true; } // BANK_CREATE: this task's (none)
+        else if bank && cmd == 611 && size >= 4 { persona = u32_at(recipes, off + 16); have = true; } // modify persona
+        else if (bank || key == ALL) && cmd == 2 { have = false; } // remove
+        off += 16 + size;
+    }
+    Ok(if have { kernel_port_with(Kobj::Voucher, persona as u64) } else { 0 })
+}
 fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
 
 /// An mk_timer's expiry: the 48-byte message (header and 3 unused words) on its port.
@@ -515,6 +541,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             r
         }
         (Kobj::Host | Kobj::HostPriv, 414) | (Kobj::Task, 3413) | (Kobj::Thread, 3613) => Reply::simple(0, &[]), // set_exception_ports: kept nowhere
+        // mach_voucher_attr_command(key, command, in[], out size): the bank attribute's
+        // BANK_PERSONA_ID (3) and BANK_PERSONA_ADOPT_ANY (4).
+        (Kobj::Voucher, 5402) => {
+            let (key, cmd, n) = (arg(msg, 0), arg(msg, 1), arg(msg, 2));
+            let cap = if n <= 4096 { u32_at(msg, 44 + ((n as usize + 3) & !3)) } else { 0 };
+            if key != 3 || !(3..=4).contains(&cmd) || cap < 4 { Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
+            else { Reply::simple(0, &u32s(&[4, if cmd == 3 { kdata as u32 } else { 1 }])) }
+        }
         (Kobj::Task, 3404) => { let r = kt.registered; Reply::ports(&r.map(|id| name_in(me(), id)), PORT_SEND) } // mach_ports_lookup3
         (Kobj::Task, 3409) => Reply::port(name_in(me(), kt.special.get(arg(msg, 0) as usize).copied().unwrap_or(0)), PORT_SEND), // task_get_special_port
         (Kobj::Task, 3410) => {
