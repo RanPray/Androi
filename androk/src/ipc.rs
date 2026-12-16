@@ -715,7 +715,10 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3204) => Reply::simple(0, &recv_port().to_le_bytes()), // mach_port_allocate
         (Kobj::Task, 3206 | 3208 | 3214 | 3218) => Reply::simple(0, &[]), // deallocate, mod_refs, insert_right, set_attributes
         (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
-        (Kobj::Task, 3240) => Reply::simple(KERN_INVALID_ARGUMENT, &[]), // mach_port_is_connection_for_service: service ports are not told apart
+        // mach_port_is_connection_for_service(connection, service) -> filter_policy_id: yes, policy 0.
+        // shortcut: whether the connection port was made for that service is not kept; record it at
+        // mach_port_construct (MPO_CONNECTION_PORT) if a daemon must turn other ports away.
+        (Kobj::Task, 3240) => Reply::simple(0, &0u64.to_le_bytes()),
         (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) }
         // semaphore_create(policy, value): the semaphore traps need no state with one thread.
         (Kobj::Task, 3418) => { // semaphore_create(policy, value): the count lives in the port's seq word
