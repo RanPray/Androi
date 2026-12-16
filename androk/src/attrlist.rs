@@ -168,8 +168,58 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
     Ok(0)
 }
 
+/// setattrlist(2) on `host` (after iDroid's do_setattrlist): the access and modification times and
+/// the mode are kept; other common attributes are accepted and dropped.
+/// shortcut: no owner or immutable-flag checks (the guest runs as root); port them if apps write files.
+pub fn setattrlist(host: &std::path::Path, alist: u64, buf: u64, size: u64, follow: bool) -> Result<u64, i32> {
+    let al = unsafe { *(alist as *const [u32; 6]) };
+    if al[0] & 0xffff != 5 { return Err(crate::darwin::EINVAL); }
+    let (common, vol) = (al[1], al[2]);
+    if vol & 0x2000 != 0 { return Err(crate::darwin::ENOTSUP); } // ATTR_VOL_NAME: a volume's name is not kept
+    let data = unsafe { std::slice::from_raw_parts(buf as *const u8, size.min(1 << 16) as usize) };
+    let (mut off, mut ts, mut mode) = (0usize, [libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }; 2], None);
+    for b in 0..31 {
+        if common & (1 << b) == 0 { continue; }
+        let sz = ((CMN[b] + 3) & !3) as usize;
+        let Some(p) = data.get(off..off + sz) else { return Err(crate::darwin::EINVAL) };
+        off += sz;
+        let time = || libc::timespec { tv_sec: i64::from_le_bytes(p[..8].try_into().unwrap()) as _, tv_nsec: (i64::from_le_bytes(p[8..16].try_into().unwrap()).rem_euclid(1_000_000_000)) as _ };
+        match 1u32 << b {
+            0x400 => ts[1] = time(),   // ATTR_CMN_MODTIME
+            0x1000 => ts[0] = time(),  // ATTR_CMN_ACCTIME
+            0x20000 => mode = Some(u32::from_le_bytes(p[..4].try_into().unwrap()) & 0o7777), // ATTR_CMN_ACCESSMASK
+            _ => {}
+        }
+    }
+    let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(host.as_os_str())).map_err(|_| crate::darwin::EINVAL)?;
+    let nofollow = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+    if ts.iter().any(|t| t.tv_nsec != libc::UTIME_OMIT) && unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), nofollow) } < 0 {
+        return Err(crate::darwin::errno(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+    }
+    if let Some(m) = mode {
+        if unsafe { libc::fchmodat(libc::AT_FDCWD, c.as_ptr(), m, 0) } < 0 { return Err(crate::darwin::errno(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))); }
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn set_mod_time_and_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let f = std::env::temp_dir().join("androk-setattr-test");
+        std::fs::write(&f, b"x").unwrap();
+        // common MODTIME (16 bytes) | ACCESSMASK (4)
+        let al = [5u32, 0x400 | 0x20000, 0, 0, 0, 0];
+        let mut buf = Vec::new();
+        buf.extend(1_000_000i64.to_le_bytes());
+        buf.extend(5i64.to_le_bytes());
+        buf.extend(0o640u32.to_le_bytes());
+        super::setattrlist(&f, al.as_ptr() as u64, buf.as_ptr() as u64, buf.len() as u64, true).unwrap();
+        let md = std::fs::metadata(&f).unwrap();
+        assert_eq!((md.mtime(), md.mtime_nsec(), md.permissions().mode() & 0o7777), (1_000_000, 5, 0o640));
+    }
+
     #[test]
     fn name_type_and_size() {
         let dir = std::env::temp_dir().join("androk-attr-test");
