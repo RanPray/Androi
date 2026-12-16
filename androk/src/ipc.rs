@@ -138,11 +138,23 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     k.tasks[t].special = k.tasks[me()].special;
     k.tasks[t].registered = k.tasks[me()].registered;
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
+    set_ports(t, ports);
+    Some(t as i32)
+}
+
+/// This task's own special ports from port actions, for posix_spawn with SETEXEC: xpcproxy empties
+/// its bootstrap port and hands the job's one to the program it becomes this way.
+pub fn exec_ports(ports: &[(i32, u32)]) {
+    let _g = lock();
+    set_ports(me(), ports);
+}
+
+fn set_ports(t: usize, ports: &[(i32, u32)]) {
+    let k = k();
     for &(which, name) in ports {
         let id = id_of(me(), name);
         match which { 0..=15 => k.tasks[t].special[which as usize] = id, 100..=102 => k.tasks[t].registered[which as usize - 100] = id, _ => {} }
     }
-    Some(t as i32)
 }
 
 /// Records task `t`'s host pid and guest executable path, for csops and proc_info from other processes.

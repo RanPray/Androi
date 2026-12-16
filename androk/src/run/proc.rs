@@ -72,6 +72,7 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
         }
     }
     let setexec = flags & 0x40 != 0;
+    if setexec { crate::ipc::exec_ports(&ports); }
     let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or(35)? };
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];

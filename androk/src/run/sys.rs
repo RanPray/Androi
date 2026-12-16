@@ -364,6 +364,15 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             None => 15, // KERN_INVALID_NAME
         },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
+        // shortcut: no notification is ever sent (same as the MIG 3213 stub); deliver dead-name and no-senders when a daemon needs them.
+        77 => { if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } }; OK } // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
+        43 => { // mach_generate_activity_id(task, count, *id)
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = (a[1] as u32).max(1) as u64;
+            let id = NEXT.fetch_add(n, std::sync::atomic::Ordering::Relaxed) | (std::process::id() as u64) << 32;
+            unsafe { *(a[2] as *mut u64) = id };
+            OK
+        }
         31 | 32 => ipc::mach_msg(a), // mach_msg_trap, mach_msg_overwrite_trap
         47 => ipc::mach_msg2(a),
         70 => { // host_create_mach_voucher(host, recipes, size, voucher*)
@@ -1042,6 +1051,11 @@ fn kinfo_proc(p: u32) -> Vec<u8> {
 }
 
 fn proc_info(a: [u64; 8]) -> R {
+    match (a[0], a[2]) {
+        (2, 24 | 25) => return Err(ENOENT), // exit reasons: none kept, XNU's answer for a process without one (launchd accepts it)
+        (9, _) => return ok(0), // proc_pid_rusage: callers zero the buffer, so all-zero usage is left as is
+        _ => {}
+    }
     let (me, ppid, uid, gid, exe) = if a[0] == 2 && a[1] != 0 && a[1] as u32 != pid() {
         proc_of(a[1] as u32).ok_or(3)? // ESRCH
     } else {
@@ -1087,7 +1101,6 @@ fn proc_info(a: [u64; 8]) -> R {
         (2, 17) => { let mut b = [0u8; 56]; b[16..24].copy_from_slice(&(me as u64).to_le_bytes()); b[24..32].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 32, 1); out(&b) }
         (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
         (2, 20) => { let mut b = [0u8; 40]; b[0] = 1; b[8] = 2; out(&b) } // PROC_PIDCOALITIONINFO: resource and jetsam coalitions (after iDroid)
-        (2, 24 | 25) => Err(3), // exit reasons: none yet (ESRCH)
         (5, _) | (8, _) => ok(0), // setcontrol (thread name, ...), dirtycontrol: nothing kept
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
