@@ -828,6 +828,20 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
+        (Kobj::Task, 4804) => { // mach_vm_read(address, size): the bytes out of line (backboardd reads its clients)
+            let d = data_of(msg);
+            let (at, size) = (get64(d, 0), get64(d, 8) as usize);
+            let mut b = vec![0u8; size.min(64 << 20)];
+            let pid = k().tasks[kdata].pid;
+            let (l, r) = (libc::iovec { iov_base: b.as_mut_ptr() as _, iov_len: b.len() }, libc::iovec { iov_base: at as _, iov_len: b.len() });
+            // process_vm_readv: an unmapped address fails (KERN_INVALID_ADDRESS) instead of faulting androk.
+            if size == 0 || size > 64 << 20 || unsafe { libc::process_vm_readv(pid, &l, 1, &r, 1, 0) } != size as isize { Reply::simple(1, &[]) } else {
+            let addr = OOL.with(|k| { *k.borrow_mut() = b; k.borrow().as_ptr() as u64 });
+            let mut body = 1u32.to_le_bytes().to_vec();
+            body.extend(addr.to_le_bytes());
+            body.extend(u32s(&[1 << 24 | 1 << 8, size as u32, 0, 1, size as u32])); // OOL virtual copy, NDR, dataCnt
+            Reply { body, complex: true } }
+        }
         (Kobj::Task, 4807) => { // mach_vm_copy(src, size, dst): this task's own memory only (after iDroid)
             let d = data_of(msg);
             let (src, size, dst) = (get64(d, 0), get64(d, 8), get64(d, 16));
