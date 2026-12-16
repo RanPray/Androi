@@ -372,6 +372,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             OK
         }
         22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member
+        20 => if ipc::set_member(a[1] as u32, a[2] as u32, a[2] != 0) { OK } else { 15 }, // move_member(task, member, after): 0 = out of every set
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
             None => 15, // KERN_INVALID_NAME
@@ -763,6 +764,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             unsafe { *(a[0] as *mut [u8; 16]) = u };
             Ok((0, 0))
         }
+        // kqueue_workloop_ctl(cmd, options, params, size): workloops are made on first use by kevent_id, so create (1) and destroy (2) only check their arguments (after iDroid)
+        530 => if a[3] < 16 || a[2] == 0 || !(1..=2).contains(&a[0]) { Err(EINVAL) } else { ok(0) },
         550 => Err(ENOTSUP), // map_with_linking_np: dyld maps and links each library itself instead
         26 => if a[0] == 31 { ok(0) } else { Err(1) }, // ptrace: PT_DENY_ATTACH is accepted, as no debugger attaches (after iDroid)
         294 => { // shared_region_check_np: the cache's base; -1 means dyld is done with map_with_linking_np

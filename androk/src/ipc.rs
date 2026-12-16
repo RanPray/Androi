@@ -322,7 +322,7 @@ pub fn timer_fire(name: u32) {
 pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
     let _g = lock();
     let (m, s) = (id_of(me(), member), id_of(me(), set));
-    if m == 0 || s == 0 { return false; }
+    if m == 0 || (insert && s == 0) { return false; }
     k().ports[m as usize].set = if insert { s } else { 0 };
     // Messages already queued on the member move to the set, where its receivers look.
     // shortcut: extract leaves the member's messages in the set; XNU keeps one queue per member
