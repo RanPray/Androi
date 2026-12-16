@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
 
 /// Where messages go (androk's log) and how out-of-line memory is mapped (androk's guest memory):
 /// set by `run`, so the IPC itself has no guest and is tested on any machine.
-pub static mut LOG: fn(&str) = |s| eprintln!("{s}");
+pub static mut LOG: fn(&str) = |s| { use std::io::Write; let _ = writeln!(std::io::stderr(), "{s}"); }; // a closed stderr must not panic
 pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     let p = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
     (p != libc::MAP_FAILED).then_some(p as u64)

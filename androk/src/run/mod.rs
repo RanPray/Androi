@@ -263,9 +263,10 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 
 pub fn run(o: Options) -> Result<(), String> {
     // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
-    std::panic::set_hook(Box::new(|i| { log(&format!("androk: panic: {i}")); eprintln!("androk: panic: {i}"); }));
+    std::panic::set_hook(Box::new(|i| log(&format!("androk: panic: {i}"))));
     unsafe {
         TRACE = o.trace;
+        crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::ipc::TRACE.store(o.trace, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
             let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;
@@ -310,7 +311,6 @@ pub fn run(o: Options) -> Result<(), String> {
     if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
     unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
-        crate::ipc::LOG = log;
         crate::ipc::ON_QUEUE = kevent::wake;
         crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::MAP = |size| {
