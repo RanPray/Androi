@@ -222,7 +222,8 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     let planes = dict(&[("IOService", st("IOService")), ("IODeviceTree", st("IODeviceTree"))]);
     let root = b.add("Root", "IORegistryEntry", &["IORegistryEntry", "OSObject"], 3,
         dict(&[("IOKitBuildVersion", st("Darwin Kernel Version 24.6.0")), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(2, 32)), ("IORegistryPlanes", planes)]), None);
-    let pf = b.add("N841AP", "AppleARMPE", &["AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"], 1,
+    // IOPlatformExpertDevice in its chain: libMobileGestalt and WiFi match that class for the serial and model (iDroid's configure_platform).
+    let pf = b.add("N841AP", "AppleARMPE", &["AppleARMPE", "IODTPlatformExpert", "IOPlatformExpert", "IOPlatformExpertDevice", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOPlatformSerialNumber", st("F2LZA0N0KXKN")), ("IOPlatformUUID", st("6B0E3C9A-0841-4F2A-9C11-A1984A000001")),
             ("model", data(b"iPhone11,8\0")), ("compatible", data(b"N841AP\0iPhone11,8\0AppleARM\0")), ("IOPolledInterface", st(""))]), Some(root));
     b.service("IOResources", "IOResources", &[("IOKit", V::Bool(true)), ("IOBSD", V::Bool(true)), ("IOConsoleUsers", V::Bool(true))], pf);
@@ -560,6 +561,7 @@ fn connect_method(n: usize, _conn_type: u32, async_call: bool, d: &[u8], log: &d
         for s in oscal { o = o.u64(s); }
         return o.u64(ool_written);
     }
+    if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     match (cls, sel) {
         // aks_get_lock_state: no passcode (2), unlocked since boot (4).
         ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
