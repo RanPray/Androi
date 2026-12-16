@@ -1053,6 +1053,7 @@ fn kinfo_proc(p: u32) -> Vec<u8> {
 fn proc_info(a: [u64; 8]) -> R {
     match (a[0], a[2]) {
         (2, 24 | 25) => return Err(ENOENT), // exit reasons: none kept, XNU's answer for a process without one (launchd accepts it)
+        (15, _) => return ok(0), // PROC_INFO_CALL_SET_DYLD_IMAGES: dyld's image list is not kept
         (9, _) => return ok(0), // proc_pid_rusage: callers zero the buffer, so all-zero usage is left as is
         _ => {}
     }

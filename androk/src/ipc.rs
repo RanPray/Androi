@@ -782,7 +782,8 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
         let at = offset & !0x3fff;
         unsafe {
             std::ptr::copy_nonoverlapping(at as *const u8, (shm::BASE + off) as *mut u8, size as usize);
-            let p = libc::mmap(at as _, size as usize, (perm & 7) as i32 | libc::PROT_READ, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
+            // The owner keeps its own access: the entry's rights are for whoever maps it.
+            let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
             if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
         }
     }
