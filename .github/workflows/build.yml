@@ -334,6 +334,11 @@ jobs:
             done
             grep -a '=== tzinit\|exit code\|exit(\|errno\|path /var/db/timezone\|symlink\|readlink\|unlink\|rename' tz.log | tail -60
           fi
+          # The daemons the app turns off (rust/src/disabled-daemons.txt), as ios.rs writes them.
+          if [ -d iosroot ]; then
+            mkdir -p iosroot/private/var/db/com.apple.xpc.launchd
+            { echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'; grep -v '^#' rust/src/disabled-daemons.txt | grep . | sed 's|.*|<key>&</key><true/>|'; echo '</dict></plist>'; } > iosroot/private/var/db/com.apple.xpc.launchd/disabled.plist
+          fi
           # Stage 3: launchd (pid 1 of the ramdisk) and a daemon, with a trace tail each.
           for cmd in "/sbin/launchd" "/usr/sbin/syslogd"; do
             root=ramdisk; [ "$cmd" = /sbin/launchd ] && [ -d iosroot ] && root=iosroot
