@@ -896,7 +896,15 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         // A batch after iDroid's list: vectored I/O, poll/select, sockets, *at calls, xattr writes, ...
         120 | 411 => host(unsafe { libc::readv(fd, a[1] as _, a[2] as i32) } as i64),
-        121 | 412 => host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64),
+        121 | 412 => {
+            // os_log with OS_ACTIVITY_DT_MODE writes its lines to fd 2 this way
+            if unsafe { TRACE } && fd == 2 {
+                let iov = unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) };
+                let text: String = iov.iter().map(|v| String::from_utf8_lossy(bytes(v.iov_base as u64, (v.iov_len as u64).min(600))).into_owned()).collect();
+                log(&format!("  stderr: {}", text.replace('\n', " ")));
+            }
+            host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)
+        }
         540 | 542 => host(unsafe { libc::preadv(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
         541 | 543 => host(unsafe { libc::pwritev(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
         230 | 417 => host(unsafe { libc::poll(a[0] as *mut libc::pollfd, a[1] as _, a[2] as i32) } as i64), // same bits below 0x40
