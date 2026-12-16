@@ -94,9 +94,17 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   out-of-line memory), and the kernel's answers on the task, host and thread ports: `host_info`,
   `host_page_size`, `host_get_clock_service`, `host_get_special_port`, `task_info`,
   `task_get_special_port`, `task_set_special_port`, `mach_port_allocate` and more.
-- **launchd** starts as pid 1, sets up its signals, ports and threads, and waits for events.
-- **Not yet:** event delivery (`kevent` accepts changes but nothing fires), a receive that waits,
-  other processes (`posix_spawn`), IOKit, XPC.
+- **Mach messages between processes:** a shared memory arena holds every port and queue; port
+  sets, send-once rights, dead ports with their notifications, port guards and contexts.
+- **Events:** `kevent`, `kevent64`, `kevent_qos`, `kevent_id`: file descriptors, timers, Mach
+  ports (with receive into the event), processes, `EVFILT_USER`, workloops, and the event manager
+  thread that arms libdispatch's timers.
+- **Processes:** `posix_spawn` (with port actions and SETEXEC), `wait4`, `proc_info`, xpcproxy.
+- **launchd** starts as pid 1 and starts the system: about 360 programs, XPC services among them,
+  SpringBoard and backboardd running.
+- **IOKit:** a registry from the device tree, matching, properties, user clients for the
+  framebuffer (IOMobileFramebuffer), IOSurface, HID, and the GPU accelerator.
+- **Not yet:** drawing (the GPU driver, androgpu, is at its start), touch, sound.
   Every missing call is written to the log with its name.
 
 ## Running androk
@@ -112,6 +120,6 @@ androk runs only on arm64 Linux (an Android phone, or an arm64 computer). In the
 
 ## Next
 
-- `kevent` that delivers events (file descriptors, timers, Mach ports, workloops), so launchd
-  reads its jobs.
-- `posix_spawn` and Mach messages between processes, so launchd starts the first daemons.
+- androgpu: the accelerator's own user client and the command ring, so iOS's Metal creates a
+  device and QuartzCore draws its first frame.
+- The first frame shown in the app, then touch.
