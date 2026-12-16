@@ -43,7 +43,45 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// becomes the plain pointer (PAC keys are off: a signed pointer is the plain one); the
 /// thread-pointer reads in executable mappings rewritten. Rebases are not idempotent: a marker
 /// records that it was done.
+/// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
+/// Applied at every start (each one is checked against its word, so done ones stay).
+const CODE: [(u64, u32, u32); 1] = [
+    // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
+    // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
+    // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
+    // After iDroid's cache.go, which returns from CAMetalContextCreate at once (iOS 27).
+    (0x1_8489_b0f8, 0x1a9f_97e8, 0x5280_0028),
+];
+
+fn code_patches(dir: &Path) -> Result<(), String> {
+    for p in files(dir) {
+        let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else { continue };
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let mut h = vec![0u8; 0x200];
+        if f.read_exact(&mut h).is_err() || &h[..7] != b"dyld_v1" { continue; }
+        let (mo, mc) = (le32(&h, 0x10) as u64, le32(&h, 0x14) as u64);
+        let mut m = vec![0u8; (mc * 32) as usize];
+        f.seek(SeekFrom::Start(mo)).and_then(|_| f.read_exact(&mut m)).map_err(|e| e.to_string())?;
+        for &(addr, old, new) in &CODE {
+            for i in 0..mc as usize {
+                let (a, size, foff) = (le64(&m, i * 32), le64(&m, i * 32 + 8), le64(&m, i * 32 + 16));
+                if addr < a || addr >= a + size { continue; }
+                let at = foff + addr - a;
+                let mut w = [0u8; 4];
+                f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut w)).map_err(|e| e.to_string())?;
+                match u32::from_le_bytes(w) {
+                    x if x == old => { f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(&new.to_le_bytes())).map_err(|e| e.to_string())?; log(&format!("androk: shared cache patched at {addr:#x}")); }
+                    x if x == new => {}
+                    x => log(&format!("androk: shared cache word at {addr:#x} is {x:#x}, not patched")),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
+    code_patches(dir)?;
     let marker = dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
     if marker.exists() { return Ok(()); }
     let t = std::time::Instant::now();
