@@ -324,6 +324,18 @@ pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
     let (m, s) = (id_of(me(), member), id_of(me(), set));
     if m == 0 || s == 0 { return false; }
     k().ports[m as usize].set = if insert { s } else { 0 };
+    // Messages already queued on the member move to the set, where its receivers look.
+    // shortcut: extract leaves the member's messages in the set; XNU keeps one queue per member
+    if insert && k().ports[m as usize].head != 0 {
+        let (head, tail, count) = { let p = &mut k().ports[m as usize]; let v = (p.head, p.tail, p.count); (p.head, p.tail, p.count) = (0, 0, 0); v };
+        let q = &mut k().ports[s as usize];
+        if q.tail != 0 { unsafe { (*(q.tail as *mut MsgS)).next = head } } else { q.head = head; }
+        q.tail = tail;
+        q.count += count;
+        q.seq.fetch_add(1, Release);
+        shm::wake_all(&q.seq);
+        unsafe { ON_QUEUE() };
+    }
     true
 }
 
@@ -597,6 +609,13 @@ pub fn peek(name: u32) -> (u32, u64, i32) {
     let id = id_of(me(), name);
     let p = &k().ports[id as usize];
     (id, p.head, p.recv_task)
+}
+
+/// For the knote dump: a port's queue length, its set, and that set's queue length.
+pub fn queue_info(name: u32) -> (u32, u32, u32) {
+    let id = id_of(me(), name);
+    let p = &k().ports[id as usize];
+    (p.count, p.set, if p.set != 0 { k().ports[p.set as usize].count } else { 0 })
 }
 
 pub fn pending(name: u32) -> bool {
