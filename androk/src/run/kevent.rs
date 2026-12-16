@@ -17,6 +17,8 @@ const EV_CLEAR: u16 = 0x20;
 const EV_RECEIPT: u16 = 0x40;
 const EV_DISPATCH: u16 = 0x80;
 const EV_UDATA_SPECIFIC: u16 = 0x100;
+/// Asked for at registration ("tell me if the port vanishes"); set in an event only when it did.
+const EV_VANISHED: u16 = 0x200;
 const EV_ERROR: u16 = 0x4000;
 
 const READ: i16 = -1;
@@ -202,7 +204,7 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
 fn ready(k: &Knote, now: Instant) -> Option<Ev> {
     if !k.enabled || k.inflight { return None; }
     let mut e = k.ev;
-    e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT);
+    e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT | EV_VANISHED);
     match e.filter {
         READ | WRITE => {
             let mut p = libc::pollfd { fd: e.ident as i32, events: if e.filter == READ { libc::POLLIN } else { libc::POLLOUT }, revents: 0 };
