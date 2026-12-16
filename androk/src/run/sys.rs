@@ -354,6 +354,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             let (sec, ns) = if n == 38 { (a[1], a[2]) } else { ipc::sem_signal(a[1] as u32, false); (a[2], a[3]) };
             ipc::sem_wait(a[0] as u32, Some(std::time::Duration::new(sec as u32 as u64, ns as u32)))
         }
+        61 => { unsafe { libc::sched_yield() }; OK } // thread_switch: a yield
+        46 => match ipc::pid_of_task(a[0] as u32) { // pid_for_task(task, *pid)
+            Some(p) => { unsafe { *(a[1] as *mut i32) = guest_pid(p) as i32 }; OK }
+            None => 5,
+        },
         44 | 45 => { // task_name_for_pid, task_for_pid(task, pid, *name): launchd watches its jobs (after iDroid)
             let name = ipc::task_port_of_pid(host_pid(a[1] as i32));
             unsafe { *(a[2] as *mut u32) = name };
@@ -726,6 +731,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
         463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
+        522 => Err(ENOTSUP), // necp_session_open: no network policy sessions, as without the entitlement
         218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
@@ -1330,6 +1336,11 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             ok(0)
         }
         48 | 59 | 61 | 83 | 98 | 104 => ok(0), // F_NOCACHE, signatures (F_ADDSIGS ...), F_CHECK_LV
+        42 => { // F_PREALLOCATE: nothing reserved ahead; fst_bytesalloc <- fst_length
+            if arg != 0 { let len = unsafe { *((arg + 16) as *const u64) }; put(arg + 24, len)?; }
+            ok(0)
+        }
+        44 | 76 => ok(0), // F_RDADVISE, F_SINGLE_WRITER: hints
         45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }

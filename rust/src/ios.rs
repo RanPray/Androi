@@ -178,26 +178,40 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let sock = dir.join("gpu.sock");
     let _ = std::fs::remove_file(&sock);
     let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["-v", "--mode", "828x1792"]);
-    // An imported driver goes through libadrenotools (gpu-host --driver) in place of the phone's own.
-    if let Some((name, lib)) = driver() {
-        if exe.with_file_name("libidroid_vulkan.so").exists() {
-            line(&format!("GPU driver: {name} ({lib})"));
-            cmd.arg("--driver").arg(crate::data_dir().join("driver")).env("IDROID_VULKAN_DRIVER_NAME", &lib);
-        } else { line("this build cannot load other GPU drivers: the phone's own is used"); }
+    // Tried in turn until one takes a device (as iDroid does): the imported driver, the phone's
+    // own, then the phone's through the Vulkan 1.3 adapter (1.1 and 1.2 drivers, older Mali).
+    let loader = exe.with_file_name("libidroid_vulkan.so").exists();
+    let mut tries: Vec<(String, Option<String>, bool)> = Vec::new();
+    match driver() {
+        Some((name, lib)) if loader => tries.push((format!("driver {name}"), Some(lib), false)),
+        Some(_) => line("this build cannot load other GPU drivers: the phone's own is used"),
+        None => {}
     }
-    let child = cmd.arg(&sock).current_dir(&dir)
-        .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
-        .stdout(log.try_clone().ok()?).stderr(log).spawn();
-    let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };
-    for _ in 0..100 {
-        if sock.exists() { line("GPU host is up"); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
-        if let Ok(Some(s)) = child.try_wait() { line(&format!("GPU host ended: {s} (see gpu-host.log)")); return None; }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    tries.push(("the phone's driver".into(), None, false));
+    if loader { tries.push(("the phone's driver, Vulkan 1.3 adapter".into(), None, true)); }
+    for (what, lib, adapt) in tries {
+        let _ = std::fs::remove_file(&sock);
+        line(&format!("GPU host with {what}"));
+        let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["-v", "--mode", "828x1792"]);
+        if let Some(lib) = &lib { cmd.arg("--driver").arg(crate::data_dir().join("driver")).env("IDROID_VULKAN_DRIVER_NAME", lib); }
+        if adapt { cmd.arg("--adapt"); }
+        let child = cmd.arg(&sock).current_dir(&dir)
+            .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
+            .stdout(log.try_clone().ok()?).stderr(log.try_clone().ok()?).spawn();
+        let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };
+        let mut up = false;
+        for _ in 0..200 {
+            // The socket opens before the device: "listening on" comes once a device was taken.
+            let said = std::fs::read(crate::data_dir().join("gpu-host.log")).unwrap_or_default();
+            if said.get(from..).is_some_and(|t| t.windows(13).any(|w| w == b"listening on ")) { up = true; break; }
+            if let Ok(Some(s)) = child.try_wait() { line(&format!("GPU host ended: {s} (see gpu-host.log)")); break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if up { line("GPU host is up"); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
+        if child.try_wait().ok().flatten().is_none() { line("GPU host took no device in 20 s"); let _ = child.kill(); let _ = child.wait(); }
     }
-    line("GPU host did not open its socket in 10 s");
-    let _ = child.kill();
     None
 }
 
