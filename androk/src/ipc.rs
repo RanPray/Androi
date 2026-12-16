@@ -473,6 +473,13 @@ fn receive(m: &Msg, id: u32) -> u64 {
 }
 
 /// Whether a message waits on this receive right (for kevent).
+/// For the timeout dump, without the lock: the port a name stands for, its queue head and receiver.
+pub fn peek(name: u32) -> (u32, u64, i32) {
+    let id = id_of(me(), name);
+    let p = &k().ports[id as usize];
+    (id, p.head, p.recv_task)
+}
+
 pub fn pending(name: u32) -> bool {
     let _g = lock();
     let id = id_of(me(), name);
