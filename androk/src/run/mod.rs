@@ -262,6 +262,8 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
+    // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
+    std::panic::set_hook(Box::new(|i| { log(&format!("androk: panic: {i}")); eprintln!("androk: panic: {i}"); }));
     unsafe {
         TRACE = o.trace;
         crate::ipc::TRACE.store(o.trace, std::sync::atomic::Ordering::Relaxed);
