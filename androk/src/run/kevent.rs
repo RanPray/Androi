@@ -171,9 +171,8 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     if e.fflags & REQUEST != 0 {
         k.ev = e;
         k.enabled = true;
-        // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
-        let owned = e.ext[1] != 0 && e.ext[3] & 0xffff_fffc != 0;
-        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0 && !owned;
+        // No QoS: parked, drives no thread. An owner in the drain lock is checked live by ready().
+        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0;
         return Ok(0);
     }
     if e.fflags & SYNC_WAKE != 0 { k.triggered = true; wake(); return Ok(0); }
