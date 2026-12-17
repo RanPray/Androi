@@ -271,6 +271,22 @@ pub fn run(o: Options) -> Result<(), String> {
         // ANDROK_TRACE_FOR=a,b: trace only the processes whose program path holds one of them (a phone's log stays small).
         let t = o.trace || std::env::var("ANDROK_TRACE_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         TRACE = t;
+        // ANDROK_DUMP_FOR=name:secs: that long after start, every thread of the process logs where it is
+        // (signal 39, as the CI's timeout dump), to see what a process that hangs waits for.
+        if let Some(secs) = std::env::var("ANDROK_DUMP_FOR").ok().and_then(|v| {
+            let (n, t) = v.split_once(':')?;
+            o.argv.first().is_some_and(|p| p.contains(n)).then(|| t.parse::<u64>().ok()).flatten()
+        }) {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                log("androk: thread dump");
+                let me = libc::gettid();
+                for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+                    let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
+                    if tid != me && tid != 0 { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 39); }
+                }
+            });
+        }
         // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
         OSLOG = t || std::env::var("ANDROK_OSLOG_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
