@@ -34,6 +34,8 @@ p256 = { version = "0.13", features = ["ecdh", "pkcs8", "pem"] }
 base64 = "0.22"
 lzfse_rust = "0.2"
 flate2 = "1"
+# Bundle identifiers of the staged system apps (binary Info.plist).
+plist = { version = "1", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
