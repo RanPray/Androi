@@ -70,6 +70,23 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
   itself runs out.
 - Untested on the phone: only the local checks ran (20/20 tests, both Android targets).
 
+### 14:22 phone log (after the allocation fix, commit 49b2f3b) — the allocation errors are gone
+
+- Both errors from 11:56 are gone: `unable to make mach memory entry` **0×** (was 34) and
+  `kernel error 3` **0×** (was 40). So the vm free list + entry release works.
+- Boot still not done: SpringBoard ran its UI for 2 m 52 s (07:16:07 check-in → 07:18:59)
+  doing Workspace/FileManifest ingest of apps, then died with
+  `guest crashed: signal 5 at pc 0x18ab5e9e0` (lr 0x18ab3b2a0, main thread, frames
+  `0x18ab3aa60 0x20d06ca0c 0x20d06caac`). That is libdispatch's
+  `BUG IN LIBDISPATCH: Invalid wlh state` trap (the same one seen once before, handoff
+  open problem 3). Regression, not in the 11:56 log because it did not get that far.
+- Also seen: peakpowermanagerd printed `BUG in libdispatch: 22H124 - 612 - 0x4`.
+- SpringBoard was not respawned after the crash and nothing in the log says why; backboardd
+  stayed alive, keeping the Apple logo overlay.
+- Next: fix the workloop (wlh) state in `androk/src/run/kevent.rs` — the crash is a libdispatch
+  assert that its workloop wake state does not match what the kernel delivered through
+  `kevent_id` (syscall 375) / workloop knotes.
+
 - The 2026-12-17 10:59 phone log proved 2bbe24c2 works: chronod (pid 29193) stays alive
   through 03:58:30, no send-once/BoardServices assertion or crash.
 - The Apple logo is still stuck. SpringBoard starts (pid 28910), registers widgets, then goes
