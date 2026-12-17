@@ -32,11 +32,17 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
     let hp = host(&path)?;
     if !hp.is_file() { return Err(2); }
     let (mut flags, mut sigmask, mut fa, mut pa) = (0u16, 0u32, 0u64, 0u64);
+    let mut persona = None;
     if a[2] != 0 {
-        let desc = unsafe { std::slice::from_raw_parts(a[2] as *const u64, 6) };
+        let desc = unsafe { std::slice::from_raw_parts(a[2] as *const u64, 12) };
         if desc[1] != 0 { unsafe { flags = *(desc[1] as *const u16); sigmask = *((desc[1] + 8) as *const u32); } }
         fa = desc[3];
         pa = desc[5];
+        if desc[10] >= 16 && desc[11] != 0 {
+            let p = unsafe { std::slice::from_raw_parts(desc[11] as *const u32, 4) };
+            persona = Some([p[0], p[1], p[2], p[3]]);
+            log(&format!("androk: posix_spawn {}: persona id {} flags {:#x} uid {} gid {}", String::from_utf8_lossy(&path), p[0], p[1], p[2], p[3]));
+        }
     }
     // Port actions: PSPA_SPECIAL (type 0) sets the child's special port `which`; PSPA_REGISTERED_PORTS
     // (type 4) its registered ports in order, passed on as `which` 100, 101, 102.
@@ -74,6 +80,7 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
     let setexec = flags & 0x40 != 0;
     if setexec { crate::ipc::exec_ports(&ports); }
     let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or(35)? };
+    if let Some(p) = persona { crate::ipc::adopt_persona(task, p); }
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];
     for v in ["--shm".to_string(), crate::shm::fd().to_string(), "--task".into(), task.to_string()] { args.push(CString::new(v).unwrap()); }

@@ -50,7 +50,8 @@ const MAXN: usize = 8192;
 #[repr(C)]
 struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
+const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
@@ -133,6 +134,7 @@ fn new_task_locked() -> Option<usize> {
     let task = &mut k.tasks[t];
     task.used = 1;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
+    task.persona = NO_PERSONA;
     task.names = [0; MAXN];
     task.special = [0; 16];
     task.registered = [0; 3];
@@ -150,6 +152,7 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     k.tasks[t].special = k.tasks[me()].special;
     k.tasks[t].registered = k.tasks[me()].registered;
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
+    k.tasks[t].persona = k.tasks[me()].persona;
     set_ports(t, ports);
     Some(t as i32)
 }
@@ -200,6 +203,16 @@ pub fn tasks() -> Vec<(i32, u32, u32, String)> {
 pub fn creds() -> (u32, u32) { let t = &k().tasks[me()]; (t.uid, t.gid) }
 pub fn set_uid(u: u32) { k().tasks[me()].uid = u; }
 pub fn set_gid(g: u32) { k().tasks[me()].gid = g; }
+
+/// posix_spawn's persona attributes (_posix_spawn_persona_info: id, flags, uid, gid): the task
+/// enters the persona, with the ids the flags name (POSIX_SPAWN_PERSONA_UID/GID). After iDroid's
+/// proc.cpp adopt_persona (GPL-3.0).
+pub fn adopt_persona(t: i32, info: [u32; 4]) {
+    let task = &mut k().tasks[t as usize];
+    task.persona = info[0];
+    if info[1] & 0x10000 != 0 { task.uid = info[2]; }
+    if info[1] & 0x20000 != 0 { task.gid = info[3]; }
+}
 
 /// launchd's host pid (guest pid 1): set by launchd, read by the others for getppid and kill.
 pub fn set_init_pid(pid: i32) { k().init_pid = pid; }
@@ -358,7 +371,7 @@ pub fn set_ctx(name: u32, ctx: u64) {
 /// Of a voucher's attributes only the bank attribute's persona is kept (libdispatch asks the
 /// adopted voucher for it); a voucher without one is the null voucher (0). After iDroid's mach.cpp.
 pub fn create_voucher(recipes: &[u8]) -> Result<u32, u32> {
-    const ALL: u32 = !0; const BANK: u32 = 3; const NO_PERSONA: u32 = !0;
+    const ALL: u32 = !0; const BANK: u32 = 3;
     let _g = lock();
     let (mut persona, mut have, mut off) = (0u32, false, 0usize);
     while off + 16 <= recipes.len() {
@@ -1253,7 +1266,18 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             k.npersona -= 1;
             Ok(0)
         }
-        4 | 6 | 10 => Err(3), // GET, PIDINFO: no process is in a persona
+        op @ (4 | 6 | 10) => { // GET (own id), PIDINFO (pid*), PIDINFO by audit token
+            let about = match op {
+                4 => k.tasks[me()].pid,
+                6 => if a[3] != 0 { rd32(a[3]) as i32 } else { k.tasks[me()].pid },
+                _ => if a[3] != 0 { rd32(a[3] + 20) as i32 } else { k.tasks[me()].pid },
+            };
+            let current = k.tasks.iter().find(|t| t.used != 0 && t.pid == about).map(|t| t.persona).unwrap_or(NO_PERSONA);
+            let Some(p) = k.personas[..n].iter().find(|p| id_of(p) == current) else { return Err(3); };
+            if op == 4 { if a[3] != 0 { unsafe { *(a[3] as *mut u32) = current } } }
+            else if a[2] != 0 { unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[2] as *mut u8, 348) } }
+            Ok(0)
+        }
         5 => { // INFO by id
             let id = if a[3] != 0 { rd32(a[3]) } else { 0 };
             let p = k.personas[..n].iter().find(|p| id_of(p) == id).ok_or(3)?;
