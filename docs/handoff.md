@@ -2,6 +2,40 @@
 
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this.
 
+## How to work (the method that got this far)
+
+Follow these rules exactly. Most wasted days came from guessing.
+
+1. **Evidence first, then code.** Never change code on a hunch. Find the exact log line,
+   crash address or syscall that proves the cause, and quote it before you edit.
+2. **One cause per push.** Fix the one thing the log proves, push, and ask the owner for a new
+   log. Do not bundle five speculative fixes: when the boot changes you cannot tell which one did it.
+3. **Read the log with grep, never whole.** `androk.log` is up to 64 MB. Start from:
+   `grep -a 'guest crashed'`, `grep -a '\[BootUI\]'`, the last unique lines of one pid
+   (`grep -a '^\[PID\]   stderr' | awk '!s[substr($0,60,80)]++' | tail -30`).
+4. **Crash recipe.** Crash pc goes into `tools/re/dsc.py` (which library). If it is a `brk` trap,
+   disassemble 0x60 bytes before it with `mcdis.py`, follow the ADRP+ADD to the message string,
+   read the string. The message almost always names the real cause.
+5. **Hang recipe.** Add the process to `ANDROK_DUMP_FOR` (rust/src/ios.rs). In the dump,
+   the main thread's `guest call N` is the syscall it waits in; symbolize its `frames:`
+   to see who waits for whom. No guest call on the main thread means it is idle and waiting for
+   another process: find that process.
+6. **Check iDroid and Bergamota before inventing.** grep their source and notes for the same
+   symptom, error string or syscall. They hit most problems first. Port their fix to Rust.
+7. **Match XNU, not what seems reasonable.** Mach rights, port types, message layouts and
+   sysctl answers must be exactly what real iOS returns. A "close enough" answer makes a
+   framework assert later in a place that looks unrelated.
+8. **Smallest change.** Touch the narrowest place (one syscall arm, one table entry).
+   No refactors, no new abstractions, no cleanup of unrelated code.
+9. **Never break what works.** Before every push run the checks at the end of this file.
+   Keep existing comments. Add a comment only for a why the code cannot show.
+10. **Say what is not tested.** Every report to the owner ends with what was not checked on the
+    phone. Do not claim a fix works until a phone log shows it.
+11. **Owner rules:** answer the owner in Indonesian, short. Push only to `androk-dev`.
+    No `main`, no version bump, no Releases or tags without the owner's OK.
+12. **When you finish a session**, update this file: commits, what the phone log proved,
+    what is still broken.
+
 ## Goal now
 
 Boot iOS 18.7.2 (iPhone XR) in CPU-render mode past the Apple logo to the lock screen.
