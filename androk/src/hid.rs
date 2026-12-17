@@ -81,8 +81,8 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
     s.time = (t.tv_sec as u64 * 24_000_000 + t.tv_nsec as u64 * 3 / 125).max(s.time);
     let sender = crate::iokit::reg()[s.node].id;
-    // Each element: a header (u64 timestamp, u64 sender, u32 options, u32 attribute length,
-    // u32 event count) and an IOHIDDigitizerEventData (160 bytes).
+    // One IOHIDSystemQueueElement: a header (u64 timestamp, u64 sender, u32 options, u32 attribute
+    // length, u32 event count), then the events, each an IOHIDDigitizerEventData (160 bytes).
     let digitizer = |options: u32, depth: u8, x: f64, y: f64, index: u32, ttype: u32, identity: u32, mask: u32, child: u32| {
         let mut b = [0u8; 160];
         let w32 = |b: &mut [u8; 160], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -111,11 +111,9 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     let head_opt = ABSOLUTE | if active > 0 { OPT_RANGE | OPT_TOUCH } else { 0 };
     let hand = digitizer(head_opt | OPT_DISPLAY, 0, fx as f64, fy as f64, 0, 3, 0, change, child);
     let n = fingers.len() as u32 + 1;
-    let mut out = Vec::with_capacity(n as usize * 188);
-    for (opt, e) in std::iter::once((head_opt, hand)).chain(fingers) {
-        out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
-        out.extend(opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
-        out.extend(e);
-    }
+    let mut out = Vec::with_capacity(28 + n as usize * 160);
+    out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
+    out.extend(head_opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
+    for (_, e) in std::iter::once((head_opt, hand)).chain(fingers) { out.extend(e); }
     enqueue(s, &out);
 }

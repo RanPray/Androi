@@ -81,6 +81,7 @@ pub fn boot(androk: PathBuf) {
         install_drivers(&root);
         disable_daemons(&root);
         first_boot_done(&root);
+        stage_system_apps(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
         // Both places: on some phones /var is a real folder, not iOS's link to private/var.
         let var_link = std::fs::symlink_metadata(root.join("var")).is_ok_and(|m| m.file_type().is_symlink());
@@ -160,6 +161,13 @@ fn first_boot_done(root: &std::path::Path) {
         <key>SetupState</key><string>SetupUsingAssistant</string><key>SetupVersion</key><integer>11</integer><key>ForceNoBuddy</key><true/>\
         <key>SetupLastExit</key><date>2026-12-01T00:00:00Z</date><key>setupMigratorVersion</key><integer>13</integer>\
         <key>HSA2UpgradeMiniBuddy3Ran</key><true/><key>PaymentMiniBuddy4Ran</key><true/><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")).is_ok();
+    // As a configuration profile leaves them (SpringBoard rewrites its own plist): the boot ends at
+    // the Home Screen and never locks; and an 8-bit framebuffer, which the CPU renderer and the
+    // app's screen read (the firmware's deep one keeps alpha in a plane of its own). After iDroid.
+    let managed = root.join("private/var/Managed Preferences/mobile");
+    ok &= std::fs::create_dir_all(&managed).is_ok();
+    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDontLockEver</key><true/><key>SBDisallowGlassTime</key><true/>")).is_ok();
+    ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");
     {
@@ -169,6 +177,48 @@ fn first_boot_done(root: &std::path::Path) {
             <key>LastSystemVersion</key>{b}"))).is_ok();
     }
     if !ok { prep_log("first boot settings: not written"); }
+}
+
+/// Removable system apps (Notes, Safari, Messages, ...) wait in staged_system_apps for
+/// SystemAppMigrator, which Androi skips; each goes into a bundle container the way it installs
+/// them, so LaunchServices registers them. After iDroid's fwprep data.go (GPL-3.0). Wallpaper
+/// proxy apps are put aside, as there: PosterBoard would wake them all at boot.
+fn stage_system_apps(root: &std::path::Path) {
+    const PRUNED: [&str; 7] = ["AegirProxyApp.app", "EmojiPoster.app", "GradientPoster.app", "KaleidoscopePosterApp.app", "PridePosterApp.app",
+        "UnityPosterApp.app", "WeatherPosterApp.app"];
+    let staged = root.join("private/var/staged_system_apps");
+    let bundles = root.join("private/var/containers/Bundle/Application");
+    let Ok(rd) = std::fs::read_dir(&staged) else { return };
+    let (mut moved, mut failed) = (0, 0);
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".app") { continue; }
+        let src = e.path();
+        if PRUNED.contains(&name.as_str()) {
+            let _ = std::fs::create_dir_all(staged.join(".pruned"));
+            if std::fs::rename(&src, staged.join(".pruned").join(&name)).is_err() { failed += 1; }
+            continue;
+        }
+        let id = plist::Value::from_file(src.join("Info.plist")).ok()
+            .and_then(|v| v.as_dictionary()?.get("CFBundleIdentifier")?.as_string().map(str::to_owned));
+        let Some(id) = id else { failed += 1; continue };
+        // The same container at every boot: its UUID comes from the bundle identifier.
+        use sha2::Digest;
+        let h = sha2::Sha256::digest(id.as_bytes());
+        let hex: String = h[..16].iter().map(|b| format!("{b:02X}")).collect();
+        let uuid = format!("{}-{}-4{}-{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[16..20], &hex[20..32]);
+        let dir = bundles.join(&uuid);
+        let meta = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
+            <key>MCMMetadataActiveDPClass</key><integer>-1</integer><key>MCMMetadataContentClass</key><integer>1</integer>\
+            <key>MCMMetadataCreator</key><string>com.apple.mobile.installd</string><key>MCMMetadataIdentifier</key><string>{id}</string>\
+            <key>MCMMetadataInfo</key><dict><key>com.apple.MobileInstallation.ContentProtectionClass</key><integer>-1</integer></dict>\
+            <key>MCMMetadataOwnership</key><dict><key>gid</key><integer>33</integer><key>mode</key><string>u+rwx,g+rx,o+rx</string><key>uid</key><integer>33</integer><key>version</key><integer>1</integer></dict>\
+            <key>MCMMetadataSchemaVersion</key><integer>1</integer><key>MCMMetadataUUID</key><string>{uuid}</string><key>MCMMetadataVersion</key><integer>11</integer></dict></plist>\n");
+        let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(".com.apple.mobile_container_manager.metadata.plist"), meta).is_ok()
+            && { let _ = std::fs::remove_dir_all(dir.join(&name)); std::fs::rename(&src, dir.join(&name)).is_ok() };
+        if ok { moved += 1 } else { failed += 1 }
+    }
+    if moved + failed > 0 { prep_log(&format!("staged system apps: {moved} installed, {failed} not")); }
 }
 
 fn disable_daemons(root: &std::path::Path) {
@@ -324,5 +374,26 @@ fn watch(path: PathBuf) {
             if c.read_exact(&mut px).is_err() { break; }
             *SCREEN.lock().unwrap() = Some(Screen { w, h: hh, seq, px });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stages_a_system_app_into_a_bundle_container() {
+        let root = std::env::temp_dir().join(format!("androi-stage-{}", std::process::id()));
+        let app = root.join("private/var/staged_system_apps/Notes.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let mut d = plist::Dictionary::new();
+        d.insert("CFBundleIdentifier".into(), "com.apple.mobilenotes".into());
+        plist::Value::Dictionary(d).to_file_binary(app.join("Info.plist")).unwrap();
+        super::stage_system_apps(&root);
+        let dirs: Vec<_> = std::fs::read_dir(root.join("private/var/containers/Bundle/Application")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(dirs.len(), 1);
+        assert!(dirs[0].join("Notes.app/Info.plist").is_file());
+        let meta = std::fs::read_to_string(dirs[0].join(".com.apple.mobile_container_manager.metadata.plist")).unwrap();
+        assert!(meta.contains("com.apple.mobilenotes") && meta.contains(dirs[0].file_name().unwrap().to_str().unwrap()));
+        assert!(!app.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
