@@ -136,7 +136,6 @@ com.apple.MobileInternetSharing
 com.apple.analyticsd
 com.apple.privacyaccountingd
 com.apple.batteryintelligenced
-com.apple.powerexperienced
 com.apple.remoted
 com.apple.centaurid
 com.apple.networkserviceproxy
