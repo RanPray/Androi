@@ -347,6 +347,10 @@ pub fn run(o: Options) -> Result<(), String> {
     // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
     let mut env = o.env.clone();
     if unsafe { OSLOG } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
+    // Drawn on the CPU, Core Animation's asynchronous layers can stall or abort backboardd (iDroid's Kernel.java).
+    if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
+        env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
+    }
     let sp = stack(&exe, &o.argv, &env)?;
     handlers();
     seccomp()?;
