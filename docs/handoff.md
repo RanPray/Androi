@@ -42,34 +42,35 @@ Boot iOS 18.7.2 (iPhone XR) in CPU-render mode past the Apple logo to the lock s
 Work happens on branch `androk-dev`; every push builds an APK in GitHub Actions.
 The `gpu-bundle` job is off. Do not push to `main` or bump the version without the owner's OK.
 
-## State (commit 2bbe24c2: send-once rights get their own port name, after 0a311a0)
+## State (commit 0b43362d: posix_spawn adopts persona uid/gid, after 2bbe24c2)
 
-- SpringBoard starts, registers system apps, then goes idle; no finished-launching report yet.
-- backboardd draws the Apple logo and removes it only when SpringBoard reports
-  "finished launching" (`-[FBSystemShell _informSystemShellServiceDidFinishLaunching]` then
-  `BKSSystemShellService _tellServerWeFinishedLaunching`). That report never arrives yet.
-- The 2026-12-17 phone log proved 0a311a0 alone was not enough. chronod still crashes with the
-  same BoardServices assertion:
-  - `chronod[15849:16043] [general] *** Assertion failure in -[BSMachPortSendOnceRight initWithPort:], BSMachPortRight.m:444`
-  - `Exception thrown while encoding object of class BSAction (key: "2"): you must pass in a send-once (or dead) right or NULL`
-  - `Error encoding reply block for subscribeToExtensionsWithProviderOptions:completion:: you must pass in a send-once (or dead) right or NULL`
-  - `[15849] androk: guest crashed: signal 5 at pc 0x19d224c1c`
-- Cause: `name_in` gave a send-once right the same task-local name as the receive/send right for
-  the same port, so `mach_port_type` returned `0x3_0000` (receive/send), not `0x4_0000`.
-  Fix in androk/src/ipc.rs: send-once rights get a separate name (`name_in_right`), `port_type`
-  checks send-once before receive, `note_right`/`forget_right` track and clear it, and `localize`
-  covers the header, port descriptors and port arrays. Unit test in `ipc::tests::host_info_round_trip`
-  asserts `0x3_0000` for the receive/send name and `0x4_0000` for the send-once name.
+- The 2026-12-17 10:59 phone log proved 2bbe24c2 works: chronod (pid 29193) stays alive
+  through 03:58:30, no send-once/BoardServices assertion or crash.
+- The Apple logo is still stuck. SpringBoard starts (pid 28910), registers widgets, then goes
+  idle at 03:58:34 and never reports finished launching, so backboardd keeps the boot logo.
+- The same log proved SpringBoard runs as root instead of the mobile user (501):
+  - `[28910] androk: mkdirat = EEXIST /var/root/Library/Caches/MappedImageCache/Session`
+  - `03:58:27.622581 SpringBoard[28910:28910] [_] Called from unsupported user (0). This can only be called from user mobile(501)`
+- Cause: launchd passes `_posix_spawn_persona_info` in the posix_spawn args descriptor
+  (`desc[10]` size, `desc[11]` pointer: id, flags, uid, gid), and androk ignored it, so every task
+  stayed uid/gid 0. iDroid `proc.cpp` `adopt_persona` enters the persona and applies the ids when
+  `POSIX_SPAWN_PERSONA_UID` (0x10000) / `GID` (0x20000) are set.
+- Fix in androk/src/run/proc.rs parses `desc[10]`/`desc[11]` and logs
+  `posix_spawn <path>: persona id ... flags ... uid ... gid ...`; androk/src/ipc.rs adds a
+  `persona` field to tasks, `adopt_persona` sets id/uid/gid, `spawn_task` inherits the parent's
+  persona, and `persona()` GET/PIDINFO/PIDINFO-by-audit-token answer from the task table.
   Checks pass locally (`cargo test --release` 20/20, both Android target checks). **Untested on the phone.**
-- Still broken in the same log: backboardd `[BootUI] Current bootUI is an Apple Logo` with no
-  finished-launching; mDNSResponder (16353) signal 11 at pc 0; audiomxd (16016) and
-  PerfPowerServices (15544) signal 5 in libdispatch.
+- Still broken in the same log: no finished-launching report; backboardd
+  `Failed to create event at index=1 , eventDataMaxSize: 188 < eventDataSize: <low32 timestamp>`
+  on touches around 03:59:28-03:59:31; SpringBoard `No Metal renderer available` (CPU mode);
+  duetexpertd/mDNSResponder/audiomxd/PerfPowerServices signals.
 - Touch: fixed in 066e2c4 (one IOHIDSystemQueueElement header per event, androk/src/hid.rs). Untested.
 - "CoreAnimation: Software renderer! Simulating crash!" is only a log line; CA still draws on the CPU.
 
 ## Open problems
 
-1. If the logo still stays: read chronod's and SpringBoard's os_log in the new log (see below).
+1. In the next phone log, check `posix_spawn .* persona id` and that SpringBoard starts as
+   uid/gid 501 (no `unsupported user (0)`); then check `[BootUI]` for the logo dismissal.
 2. SpringBoard once crashed with "BUG IN LIBDISPATCH: Invalid wlh state" (libdispatch at
    0x18ab5e9e0): workloop/kevent state (`kevent_id`, syscall 375) in androk. Seen once.
 3. Other crashes: audiomxd (libdispatch trap), mDNSResponder (pc 0). Not blocking.
