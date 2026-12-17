@@ -42,7 +42,33 @@ Boot iOS 18.7.2 (iPhone XR) in CPU-render mode past the Apple logo to the lock s
 Work happens on branch `androk-dev`; every push builds an APK in GitHub Actions.
 The `gpu-bundle` job is off. Do not push to `main` or bump the version without the owner's OK.
 
-## State (commit 0b43362d: posix_spawn adopts persona uid/gid, after 2bbe24c2)
+## State (commit 0b43362d: posix_spawn adopts persona uid/gid, after 2bbe24c2; then the
+## 11:56 log's allocation exhaustion fix)
+
+### 11:56 phone log (6 minutes after Start) — still the Apple logo, but the cause is now named
+
+- Persona fix and the lsd catalog scan both finished: lsd scanned 187 apps and 185
+  ExtensionKit items by 04:51:40, installd, SpringBoard's UI scenes and backboardd's
+  `START WATCHDOG for com.apple.SpringBoard` all ran (04:52:12). No
+  `unsupported user (0)` line any more.
+- Then the kernel ran out of two things at once:
+  - `backboardd[16410] unable to make mach memory entry. (00000006)` 34× from 04:53:38
+    to 04:56:23, every ~5 s. 6 = KERN_RESOURCE_SHORTAGE from `ipc.rs::make_entry`: the
+    `entries[4096]` table was full — an entry was never freed (only created).
+  - `lsd[16653] Failed to allocate 9764864 bytes with kernel error 3.` 40× at 04:55:22,
+    then `kCSStoreAllocFailedErr` and `NSInvalidArgumentException: Unable to allocate
+    enough memory to encode data` → lsd died. 3 = KERN_NO_SPACE from `vm::alloc`: the
+    per-process address cursor `vm::NEXT` never reused a range, and `vm::release`
+    split the PROT_NONE reservation into one VMA per hole. On the phone
+    `/proc/sys/vm/max_map_count` is 65,530 VMAs: after ~65k alloc/release pairs mmap
+    fails with ENOMEM, even though 54 GiB of the guest range is still addressable.
+- Fix (this commit): `androk/src/run/vm.rs` keeps a sorted, coalescing free list: `release`
+  adds the range, `alloc` takes the lowest fitting block before moving NEXT; `ipc.rs`
+  `mach_vm_deallocate` (MIG 4801, `VM_FREE` callback set in `run/mod.rs`) and
+  `mach_port_deallocate` (trap 18 → `ipc::release_entry`) give the address space and the
+  entry slot back again. `shm::alloc_pages` still never reuses pages — next if the arena
+  itself runs out.
+- Untested on the phone: only the local checks ran (20/20 tests, both Android targets).
 
 - The 2026-12-17 10:59 phone log proved 2bbe24c2 works: chronod (pid 29193) stays alive
   through 03:58:30, no send-once/BoardServices assertion or crash.
@@ -80,13 +106,17 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 
 ## Open problems
 
-1. Persona fix verified in the 11:31 log. Next phone log: wait at least 3-5 minutes before
-   pressing ShareLogs, then check `[BootUI]` for the logo dismissal and whether SpringBoard
-   reports finished launching after lsd completes its catalog scan. Avoid pressing ShareLogs
-   while lsd is still logging `_scan*Directory`.
-2. SpringBoard once crashed with "BUG IN LIBDISPATCH: Invalid wlh state" (libdispatch at
+1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
+   must show whether SpringBoard now gets past the boot and tells backboardd it finished
+   launching (`[BootUI]` overlay dismissed), and whether lsd survives its CSStore encode.
+2. `shm::alloc_pages` (the 4 GiB kernel arena for memory entries and surfaces) still has no
+   free list. If the arena fills next, `make_entry` answers 6 again with a different cause.
+3. SpringBoard once crashed with "BUG IN LIBDISPATCH: Invalid wlh state" (libdispatch at
    0x18ab5e9e0): workloop/kevent state (`kevent_id`, syscall 375) in androk. Seen once.
-3. Other crashes: audiomxd (libdispatch trap), mDNSResponder (pc 0). Not blocking.
+4. Other crashes: audiomxd (libdispatch trap), mDNSResponder (pc 0). Not blocking.
+5. `IOSurface method 27` (set bulk attachments) answers `0xe00002c2` (BAD_ARGUMENT) 584×
+   from chronod — the input is shorter than the 0xa0 the arm expects; chronod then can't
+   write its icons. Not blocking the boot so far.
 
 ## Reading a phone log
 

@@ -17,6 +17,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
 };
 /// A free guest range of the given size (androk's allocator), for mach_vm_map anywhere.
 pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
+/// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
+pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
 /// Called when a message is queued here, so kevent can deliver it.
 pub static mut ON_QUEUE: fn() = || {};
 pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
@@ -278,6 +280,25 @@ pub fn release_iterator(name: u32) {
     k().ports[id].used = 0;
     forget_right(name);
 }
+
+/// mach_port_deallocate of a memory entry port: its name and port are free and the entry's slot
+/// goes back (backboardd makes a new entry for every surface; never giving them back filled the
+/// 4096 slots and make_entry then answered KERN_RESOURCE_SHORTAGE — "unable to make mach memory
+/// entry. (00000006)" — while the boot waited for its first frame). After iDroid's memobj.cpp
+/// port_gone: a page a client still mapped stays mapped; the slot is reused for new entries.
+pub fn release_entry(name: u32) {
+    let _g = lock();
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
+    let id = k().tasks[me()].names[i] as usize;
+    if id == 0 || k().ports[id].kobj != Kobj::MemEntry { return; }
+    let e = k().ports[id].kdata as usize;
+    if e < MAXE { k().entries[e] = Entry { off: 0, size: 0 }; }
+    k().tasks[me()].names[i] = 0;
+    k().ports[id].used = 0;
+    forget_right(name);
+}
+
 /// The kernel object a name of task t stands for.
 fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
     let id = id_of(t, name);
@@ -887,8 +908,15 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if max == 0 && kdata == me() { unsafe { libc::mprotect((addr & !0x3fff) as _, ((size + (addr & 0x3fff) + 0x3fff) & !0x3fff) as usize, (prot & 7) as i32) }; }
             Reply::simple(0, &[])
         }
-        // shortcut: mach_vm_deallocate leaves the pages mapped (the address space is large).
-        (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // deallocate, inherit, behavior_set
+        // mach_vm_deallocate(address, size): the range goes back to the allocator (lsd frees
+        // every store mapping it copies; leaving them mapped ran the address space out).
+        (Kobj::Task, 4801) if kdata == me() => {
+            let d = data_of(msg);
+            let (addr, size) = (get64(d, 0) & !0x3fff, (get64(d, 8) + 0x3fff) & !0x3fff);
+            if size != 0 { unsafe { VM_FREE(addr, size) }; }
+            Reply::simple(0, &[])
+        }
+        (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // inherit, behavior_set (and another task's deallocate)
         (Kobj::Task, 4815 | 4816) => Reply::simple(1, &[]), // mach_vm_region(_recurse): KERN_INVALID_ADDRESS, no regions told
         (Kobj::Task, 3229) => { // mach_port_set_context(name, context)
             let id = id_of(kdata, arg(msg, 0));
