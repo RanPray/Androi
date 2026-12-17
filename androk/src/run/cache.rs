@@ -45,12 +45,18 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every start (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 1] = [
+const CODE: [(u64, u32, u32); 3] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
     // After iDroid's cache.go, which returns from CAMetalContextCreate at once (iOS 27).
     (0x1_8489_b0f8, 0x1a9f_97e8, 0x5280_0028),
+    // DataMigration's _DMPerformMigration: SpringBoard asks the user session's datamigrator and
+    // waits for an answer that never comes (the system one says "Migration not necessary" to
+    // everyone else). This build is migrated (ios.rs first_boot_done): it returns YES at once.
+    // pacibsp; sub sp, sp, #96 -> mov w0, #1; ret
+    (0x1_db7f_7994, 0xd503_237f, 0x5280_0020),
+    (0x1_db7f_7998, 0xd101_83ff, 0xd65f_03c0),
 ];
 
 fn code_patches(dir: &Path) -> Result<(), String> {
