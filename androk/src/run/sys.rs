@@ -366,7 +366,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         25 => { ipc::destroy_receive(a[1] as u32); OK } // mach_port_destruct(task, name, srdelta, guard)
         41 => { ipc::set_ctx(a[1] as u32, a[2]); OK } // mach_port_guard(task, name, guard, strict)
         42 => { ipc::set_ctx(a[1] as u32, 0); OK }    // mach_port_unguard
-        18 => { ipc::release_iterator(a[1] as u32); OK } // deallocate: only an iterator's name is given back
+        18 => { // deallocate: an iterator's or a memory entry's name and port are given back
+            ipc::release_entry(a[1] as u32);
+            ipc::release_iterator(a[1] as u32);
+            OK
+        }
         19 | 21 => OK, // mod_refs, insert_right
         // Mach semaphores: signal, signal_all, signal_thread, wait, wait_signal, timedwait, timedwait_signal.
         33 | 35 => ipc::sem_signal(a[0] as u32, false),

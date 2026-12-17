@@ -337,6 +337,7 @@ pub fn run(o: Options) -> Result<(), String> {
         crate::ipc::ON_QUEUE = kevent::wake;
         crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
+        crate::ipc::VM_FREE = |addr, size| { let _ = vm::release(addr, size); };
         crate::ipc::MAP = |size| {
             let size = vm::round(size);
             let at = vm::alloc(size, vm::PAGE)?;
