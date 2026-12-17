@@ -83,7 +83,13 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 - Also seen: peakpowermanagerd printed `BUG in libdispatch: 22H124 - 612 - 0x4`.
 - SpringBoard was not respawned after the crash and nothing in the log says why; backboardd
   stayed alive, keeping the Apple logo overlay.
-- Next: fix the workloop (wlh) state in `androk/src/run/kevent.rs` — the crash is a libdispatch
+- Cause found (Claude, after the 14:22 log): the trap's dq_state is `0x6000a00002f900`, whose
+  low 32 bits are a drain-lock owner (tid 0x2f900). androk started a workloop servicer thread
+  while another thread still owned the workloop; XNU never does that, and libdispatch's drain
+  (0x18ab3b1a4, `(state & 0x6000000001) == 0x2000000001` else trap) checks it. Fix:
+  `ready()` in `androk/src/run/kevent.rs` keeps a workloop thread request waiting while
+  `*ext[1] & 0xffff_fffc != 0` (owned). Untested on the phone.
+- Was next: fix the workloop (wlh) state in `androk/src/run/kevent.rs` — the crash is a libdispatch
   assert that its workloop wake state does not match what the kernel delivered through
   `kevent_id` (syscall 375) / workloop knotes.
 
