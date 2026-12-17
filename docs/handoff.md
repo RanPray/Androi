@@ -138,6 +138,16 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 - SpringBoard failed to reach: coretelephony (12x), linkd.registry (6x), WiFiManager,
   callservicesdaemon. Not yet known whether any of them blocks "finished launching".
 
+## 14:57 log (after e1ac3c1)
+
+- 200 s dump: SpringBoard's main thread waits in `kevent_id` (375), a dispatch_sync from
+  SpringBoard via FrontBoardServices/FrontBoard into a workloop; no thread serves it.
+- Cause (likely): 7874af1 deferred every thread request while the workloop has a drain-lock
+  owner, but here the owner is the dispatch_sync waiter itself, so nothing ever served it.
+- Fix: `kevent.rs` keeps `SYNC_WAITERS` (thread port names in sync wait); an owner on that
+  list does not defer the request. Untested on the phone. If "Invalid wlh state" comes back,
+  this rule is wrong: then read XNU's `kqworkloop_update_threads_qos` / `filt_wlupdate`.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
