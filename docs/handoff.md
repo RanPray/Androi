@@ -154,6 +154,23 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
   dq_state had an owner, even the waiter itself. Now registration only checks QoS; `ready()`
   checks the owner live each poll. Untested on the phone.
 
+## 15:16 log (after 1b1085e): both waiter exemptions were wrong, reverted
+
+- "Invalid wlh state" came back in 3 processes (SpringBoard among them) once a dispatch_sync
+  waiter that owned the workloop got a servicer. So 8ca2f23 and 1b1085e are reverted; the code is
+  back to 7874af1: no crash, but SpringBoard's main thread hangs in a workloop sync wait
+  (kevent_id 375 from FrontBoardServices -> FrontBoard).
+- Real cause still open, most likely in androk's `workloop()` (kevent.rs) sync handling, not in
+  the owner rule. Suspects, to check against XNU `filt_wlattach`/`filt_wlupdate`/`filt_wlprocess`
+  and libdispatch `_dispatch_sync_waiter_redirect_or_wake`/`_dispatch_event_loop_wait_for_ownership`:
+  1. A NOTE_WL_SYNC_WAKE (maybe with EV_DELETE) that arrives before the waiter's NOTE_WL_SYNC_WAIT
+     knote exists returns ENOENT and the wake is lost; XNU never loses it.
+  2. An ownership handoff to the waiter (the owner bits become the waiter's port name) must wake
+     the waiter even without a SYNC_WAKE (NOTE_WL_DISCOVER_OWNER / END_OWNERSHIP paths).
+  3. A waiter knote's ext[1]/ext[3] staleness (ESTALE) handling.
+- Trace one process: `ANDROK_TRACE_FOR=SpringBoard` and log every WORKLOOP change in
+  `workloop()` (fflags, flags, ext[1..3], the dq_state read) to see the order of WAIT/WAKE.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log

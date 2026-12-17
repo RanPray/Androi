@@ -127,9 +127,6 @@ fn timer(e: &Ev) -> (Option<Instant>, Option<Duration>) {
     (Some(now + d), (e.flags & EV_ONESHOT == 0).then_some(d))
 }
 
-/// Port names (drain-lock form) of threads waiting in dispatch_sync on a workloop.
-static SYNC_WAITERS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-
 /// A workloop change (after iDroid's apply_workloop): thread requests, and the sync waits and wakes
 /// of dispatch_sync. Err(ident): wait until that sync knote is woken or deleted.
 fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
@@ -171,8 +168,9 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     if e.fflags & REQUEST != 0 {
         k.ev = e;
         k.enabled = true;
-        // No QoS: parked, drives no thread. An owner in the drain lock is checked live by ready().
-        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0;
+        // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
+        let owned = e.ext[1] != 0 && e.ext[3] & 0xffff_fffc != 0;
+        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0 && !owned;
         return Ok(0);
     }
     if e.fflags & SYNC_WAKE != 0 { k.triggered = true; wake(); return Ok(0); }
@@ -251,11 +249,7 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
             if !k.triggered || k.ev.fflags & 1 == 0 { return None; }
             // XNU binds no servicer while a thread owns the workloop (the drain lock's owner, low
             // 32 bits of dq_state); libdispatch traps "Invalid wlh state" on one. Wait for the owner.
-            // An owner that waits in dispatch_sync itself needs the servicer, so it does not count.
-            if k.ev.ext[1] != 0 {
-                let owner = unsafe { *(k.ev.ext[1] as *const u64) } as u32 & 0xffff_fffc;
-                if owner != 0 && !SYNC_WAITERS.lock().unwrap().contains(&owner) { return None; }
-            }
+            if k.ev.ext[1] != 0 && unsafe { *(k.ev.ext[1] as *const u64) } & 0xffff_fffc != 0 { return None; }
         }
         MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
         PROC => {
@@ -356,8 +350,6 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                 Err(ident) => {
                     // dispatch_sync: wait for the owner's SYNC_WAKE, or for the knote to go.
                     drop(g);
-                    let me = super::thread::port() as u32 & 0xffff_fffc;
-                    SYNC_WAITERS.lock().unwrap().push(me);
                     let mut g2 = state();
                     loop {
                         let s2 = g2.as_mut().unwrap();
@@ -370,8 +362,6 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                         }
                     }
                     g = g2;
-                    let mut w = SYNC_WAITERS.lock().unwrap();
-                    if let Some(i) = w.iter().position(|&t| t == me) { w.swap_remove(i); }
                     0
                 }
             }
