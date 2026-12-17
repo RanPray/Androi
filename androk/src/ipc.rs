@@ -91,16 +91,27 @@ fn id_of(t: usize, name: u32) -> u32 {
     k().tasks[t].names[i]
 }
 
-/// Task t's name for port id: the one it has, or a new one.
-fn name_in(t: usize, id: u32) -> u32 {
+/// Task t's name for port id with the kind of right: the one it has, or a new one.
+/// A send-once right gets its own name, as in XNU, so mach_port_type can tell it apart.
+fn name_in_right(t: usize, id: u32, once: bool) -> u32 {
     if id == 0 { return 0; }
+    let mut g = ONCE.lock().unwrap();
     let names = &mut k().tasks[t].names;
-    if let Some(i) = names.iter().skip(1).position(|&v| v == id) { return ((i as u32 + 1) << 8) | 3; }
+    for j in 1..MAXN {
+        let n = ((j as u32) << 8) | 3;
+        if names[j] == id && (!once || j >= 6) && g.as_ref().is_some_and(|s| s.contains(&n)) == once { return n; }
+    }
     match names.iter().skip(6).position(|&v| v == 0) {
-        Some(i) => { names[i + 6] = id; ((i as u32 + 6) << 8) | 3 }
+        Some(i) => {
+            names[i + 6] = id;
+            let n = ((i as u32 + 6) << 8) | 3;
+            if !once { if let Some(s) = g.as_mut() { s.remove(&n); } }
+            n
+        }
         None => { log("androk: port name space full"); 0 }
     }
 }
+fn name_in(t: usize, id: u32) -> u32 { name_in_right(t, id, false) }
 
 /// Sets up the shared table (once) and a task for this process: `task` made by the parent, or new.
 pub fn init(task: Option<i32>) {
@@ -224,6 +235,7 @@ pub fn drop_thread_port(name: u32) {
     if id == 0 || !matches!(k.ports[id].kobj, Kobj::Thread) { return; }
     k.tasks[me()].names[i] = 0;
     k.ports[id].used = 0;
+    forget_right(name);
 }
 
 /// A port for a kernel object: the same object keeps its port (and so its name in this task),
@@ -251,6 +263,7 @@ pub fn release_iterator(name: u32) {
     if id == 0 || k().ports[id].kobj != Kobj::IoIterator { return; }
     k().tasks[me()].names[i] = 0;
     k().ports[id].used = 0;
+    forget_right(name);
 }
 /// The kernel object a name of task t stands for.
 fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
@@ -399,16 +412,17 @@ pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
     true
 }
 
-/// _kernelrpc_mach_port_type: receive and send rights for a port this task receives on, send otherwise.
+/// _kernelrpc_mach_port_type: send-once names are checked first, then dead names; receive
+/// and send rights for a port this task receives on, send otherwise.
 pub fn port_type(name: u32) -> Option<u32> {
     let _g = lock();
     let id = id_of(me(), name);
     if id == 0 { return None; }
     let p = &k().ports[id as usize];
     let once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
-    Some(if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 }
-        else if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
-        else if once { 0x4_0000 } else { 0x1_0000 })
+    Some(if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
+        else if once { 0x4_0000 }
+        else if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 } else { 0x1_0000 })
 }
 
 /// mach_msg_trap / mach_msg_overwrite_trap: (msg, option, send_size, rcv_size, rcv_name, timeout).
@@ -554,23 +568,29 @@ fn note_right(t: usize, name: u32, d: u32) {
     if t != me() || name == 0 { return; }
     let mut g = ONCE.lock().unwrap();
     let s = g.get_or_insert_with(Default::default);
-    if d == 18 { s.insert(name); } else if d == 17 { s.remove(&name); }
+    if d == 18 { s.insert(name); } else { s.remove(&name); }
+}
+fn forget_right(name: u32) {
+    if let Some(s) = ONCE.lock().unwrap().as_mut() { s.remove(&name); }
 }
 
 fn localize(msg: &mut [u8], t: usize) {
-    let v = name_in(t, u32_at(msg, 8));
+    let hd = u32_at(msg, 0);
+    let v = name_in_right(t, u32_at(msg, 8), hd & 0x1f == 18);
     put32(msg, 8, v);
-    note_right(t, v, u32_at(msg, 0) & 0x1f);
+    note_right(t, v, hd & 0x1f);
     let v = name_in(t, u32_at(msg, 12));
     put32(msg, 12, v);
-    if u32_at(msg, 0) & COMPLEX == 0 { return; }
+    if hd & COMPLEX == 0 { return; }
     descriptors(msg, |kind, d| match kind {
         0 => {
             let id = u32_at(d, 0);
             if d[10] == 16 && id != 0 { k().ports[id as usize].recv_task = t as i32; } // MOVE_RECEIVE: the receiver owns the port now
-            put32(d, 0, name_in(t, id));
-            d[10] = received_right(d[10]);
-            note_right(t, u32_at(d, 0), d[10] as u32);
+            let right = received_right(d[10]);
+            let name = name_in_right(t, id, right == 18);
+            put32(d, 0, name);
+            d[10] = right;
+            note_right(t, name, right as u32);
         }
         1 | 3 => {
             let (b, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
@@ -580,9 +600,11 @@ fn localize(msg: &mut [u8], t: usize) {
         }
         2 => {
             let (b, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
+            let right = received_right(d[10]);
+            let once = right == 18;
             if d[10] == 16 && b != 0 { for i in 0..n as usize { let id = unsafe { *(b as *const u32).add(i) }; if id != 0 { k().ports[id as usize].recv_task = t as i32; } } }
-            let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { unsafe { *(at as *mut u32).add(i) = name_in(t, *(b as *const u32).add(i)) } }).unwrap_or(0) } else { 0 };
-            d[10] = received_right(d[10]);
+            let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { let name = name_in_right(t, unsafe { *(b as *const u32).add(i) }, once); unsafe { *(at as *mut u32).add(i) = name }; note_right(t, name, right as u32); }).unwrap_or(0) } else { 0 };
+            d[10] = right;
             shm::free(b as *mut u8);
             d[0..8].copy_from_slice(&at.to_le_bytes());
         }
@@ -1159,6 +1181,17 @@ mod tests {
         assert_eq!(t.join().unwrap(), 0);
         assert_eq!(sem_signal(sem, true), 0); // nobody waits: nothing banked
         assert_eq!(sem_wait(sem, Some(std::time::Duration::ZERO)), 49);
+
+        // A send-once right for a port this task receives on gets its own name, so mach_port_type
+        // tells it apart from the receive/send name (BoardServices checks before encoding a reply).
+        let port = recv_port();
+        let once = name_in_right(me(), id_of(me(), port), true);
+        note_right(me(), once, 18);
+        assert_ne!(port, once);
+        assert_eq!(name_in(me(), id_of(me(), port)), port);
+        assert_eq!(name_in_right(me(), id_of(me(), port), true), once);
+        assert_eq!(port_type(port), Some(0x3_0000));
+        assert_eq!(port_type(once), Some(0x4_0000));
 
         // Personas: the system proxy by type, the mobile user's by id; no process is in one.
         let mut ids = [0u32; 4];
