@@ -245,7 +245,12 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
         }
         TIMER => { if k.deadline? > now { return None; } e.data = 1; }
         USER => { if !k.triggered { return None; } }
-        WORKLOOP => { if !k.triggered || k.ev.fflags & 1 == 0 { return None; } }
+        WORKLOOP => {
+            if !k.triggered || k.ev.fflags & 1 == 0 { return None; }
+            // XNU binds no servicer while a thread owns the workloop (the drain lock's owner, low
+            // 32 bits of dq_state); libdispatch traps "Invalid wlh state" on one. Wait for the owner.
+            if k.ev.ext[1] != 0 && unsafe { *(k.ev.ext[1] as *const u64) } & 0xffff_fffc != 0 { return None; }
+        }
         MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
         PROC => {
             let mut fired = 0;
