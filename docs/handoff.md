@@ -127,6 +127,17 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 - Touch: fixed in 066e2c4 (one IOHIDSystemQueueElement header per event, androk/src/hid.rs). Untested.
 - "CoreAnimation: Software renderer! Simulating crash!" is only a log line; CA still draws on the CPU.
 
+## 14:41 log (after 7874af1)
+
+- No SpringBoard crash any more; still the Apple logo. SpringBoard logs until 07:37:46, then the
+  whole system is silent for 4 minutes.
+- The 90 s thread dump (07:36:41) came *before* SpringBoard went quiet, so its `ulock_wait2`
+  (ControlCenterServices waiting on a CoreServices/LaunchServices lock) was mid-boot, not the
+  final hang. The dump now runs at 200 s for SpringBoard and backboardd (`rust/src/ios.rs`).
+  Next log: read SpringBoard's main thread there and symbolize its `frames:`.
+- SpringBoard failed to reach: coretelephony (12x), linkd.registry (6x), WiFiManager,
+  callservicesdaemon. Not yet known whether any of them blocks "finished launching".
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
