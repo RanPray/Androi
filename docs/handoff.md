@@ -148,6 +148,12 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
   list does not defer the request. Untested on the phone. If "Invalid wlh state" comes back,
   this rule is wrong: then read XNU's `kqworkloop_update_threads_qos` / `filt_wlupdate`.
 
+## 15:07 log (after 8ca2f23)
+
+- Same sync wait, no crash. REQUEST registration also parked a request (triggered=false) when
+  dq_state had an owner, even the waiter itself. Now registration only checks QoS; `ready()`
+  checks the owner live each poll. Untested on the phone.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
