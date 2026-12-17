@@ -405,7 +405,10 @@ pub fn port_type(name: u32) -> Option<u32> {
     let id = id_of(me(), name);
     if id == 0 { return None; }
     let p = &k().ports[id as usize];
-    Some(if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 } else { 0x1_0000 })
+    let once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
+    Some(if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 }
+        else if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
+        else if once { 0x4_0000 } else { 0x1_0000 })
 }
 
 /// mach_msg_trap / mach_msg_overwrite_trap: (msg, option, send_size, rcv_size, rcv_name, timeout).
@@ -545,9 +548,19 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
 /// A right as the receiver gets it: copy and make become move (as XNU's copyout).
 fn received_right(d: u8) -> u8 { match d { 16 => 16, 18 | 21 => 18, 0 => 0, _ => 17 } }
 
+/// Names this task got as send-once rights (mach_port_type tells them apart; BoardServices checks).
+static ONCE: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+fn note_right(t: usize, name: u32, d: u32) {
+    if t != me() || name == 0 { return; }
+    let mut g = ONCE.lock().unwrap();
+    let s = g.get_or_insert_with(Default::default);
+    if d == 18 { s.insert(name); } else if d == 17 { s.remove(&name); }
+}
+
 fn localize(msg: &mut [u8], t: usize) {
     let v = name_in(t, u32_at(msg, 8));
     put32(msg, 8, v);
+    note_right(t, v, u32_at(msg, 0) & 0x1f);
     let v = name_in(t, u32_at(msg, 12));
     put32(msg, 12, v);
     if u32_at(msg, 0) & COMPLEX == 0 { return; }
@@ -557,6 +570,7 @@ fn localize(msg: &mut [u8], t: usize) {
             if d[10] == 16 && id != 0 { k().ports[id as usize].recv_task = t as i32; } // MOVE_RECEIVE: the receiver owns the port now
             put32(d, 0, name_in(t, id));
             d[10] = received_right(d[10]);
+            note_right(t, u32_at(d, 0), d[10] as u32);
         }
         1 | 3 => {
             let (b, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
