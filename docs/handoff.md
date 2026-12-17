@@ -42,7 +42,7 @@ Boot iOS 18.7.2 (iPhone XR) in CPU-render mode past the Apple logo to the lock s
 Work happens on branch `androk-dev`; every push builds an APK in GitHub Actions.
 The `gpu-bundle` job is off. Do not push to `main` or bump the version without the owner's OK.
 
-## State (commit `androk: send-once rights get their own port name`, after 0a311a0)
+## State (commit 2bbe24c2: send-once rights get their own port name, after 0a311a0)
 
 - SpringBoard starts, registers system apps, then goes idle; no finished-launching report yet.
 - backboardd draws the Apple logo and removes it only when SpringBoard reports
