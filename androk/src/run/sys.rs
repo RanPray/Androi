@@ -830,7 +830,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 => {
-            if unsafe { super::OSLOG } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); }
+            // Logged, and not also written: a chatty daemon would fill the app's pipe and wait on it.
+            if unsafe { super::OSLOG } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); return ok(a[2]); }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
@@ -1106,6 +1107,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 let iov = unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) };
                 let text: String = iov.iter().map(|v| String::from_utf8_lossy(bytes(v.iov_base as u64, (v.iov_len as u64).min(600))).into_owned()).collect();
                 log(&format!("  stderr: {}", text.replace('\n', " ")));
+                return ok(iov.iter().map(|v| v.iov_len as u64).sum());
             }
             host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)
         }
