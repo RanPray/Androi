@@ -42,16 +42,28 @@ Boot iOS 18.7.2 (iPhone XR) in CPU-render mode past the Apple logo to the lock s
 Work happens on branch `androk-dev`; every push builds an APK in GitHub Actions.
 The `gpu-bundle` job is off. Do not push to `main` or bump the version without the owner's OK.
 
-## State (commit 0a311a0)
+## State (commit `androk: send-once rights get their own port name`, after 0a311a0)
 
-- SpringBoard starts, registers 40 system apps, builds the lock screen, then goes idle.
+- SpringBoard starts, registers system apps, then goes idle; no finished-launching report yet.
 - backboardd draws the Apple logo and removes it only when SpringBoard reports
   "finished launching" (`-[FBSystemShell _informSystemShellServiceDidFinishLaunching]` then
   `BKSSystemShellService _tellServerWeFinishedLaunching`). That report never arrives yet.
-- Main suspect: chronod trapped (signal 5 in BoardServices). Its log said
-  "you must pass in a send-once (or dead) right" while answering SpringBoard's
-  `subscribeToExtensionsWithProviderOptions:completion:`. Fixed in 0a311a0:
-  `ipc::port_type` (androk/src/ipc.rs) now reports send-once rights. **Untested on the phone.**
+- The 2026-12-17 phone log proved 0a311a0 alone was not enough. chronod still crashes with the
+  same BoardServices assertion:
+  - `chronod[15849:16043] [general] *** Assertion failure in -[BSMachPortSendOnceRight initWithPort:], BSMachPortRight.m:444`
+  - `Exception thrown while encoding object of class BSAction (key: "2"): you must pass in a send-once (or dead) right or NULL`
+  - `Error encoding reply block for subscribeToExtensionsWithProviderOptions:completion:: you must pass in a send-once (or dead) right or NULL`
+  - `[15849] androk: guest crashed: signal 5 at pc 0x19d224c1c`
+- Cause: `name_in` gave a send-once right the same task-local name as the receive/send right for
+  the same port, so `mach_port_type` returned `0x3_0000` (receive/send), not `0x4_0000`.
+  Fix in androk/src/ipc.rs: send-once rights get a separate name (`name_in_right`), `port_type`
+  checks send-once before receive, `note_right`/`forget_right` track and clear it, and `localize`
+  covers the header, port descriptors and port arrays. Unit test in `ipc::tests::host_info_round_trip`
+  asserts `0x3_0000` for the receive/send name and `0x4_0000` for the send-once name.
+  Checks pass locally (`cargo test --release` 20/20, both Android target checks). **Untested on the phone.**
+- Still broken in the same log: backboardd `[BootUI] Current bootUI is an Apple Logo` with no
+  finished-launching; mDNSResponder (16353) signal 11 at pc 0; audiomxd (16016) and
+  PerfPowerServices (15544) signal 5 in libdispatch.
 - Touch: fixed in 066e2c4 (one IOHIDSystemQueueElement header per event, androk/src/hid.rs). Untested.
 - "CoreAnimation: Software renderer! Simulating crash!" is only a log line; CA still draws on the CPU.
 
