@@ -59,8 +59,19 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
   `posix_spawn <path>: persona id ... flags ... uid ... gid ...`; androk/src/ipc.rs adds a
   `persona` field to tasks, `adopt_persona` sets id/uid/gid, `spawn_task` inherits the parent's
   persona, and `persona()` GET/PIDINFO/PIDINFO-by-audit-token answer from the task table.
-  Checks pass locally (`cargo test --release` 20/20, both Android target checks). **Untested on the phone.**
-- Still broken in the same log: no finished-launching report; backboardd
+  Checks pass locally (`cargo test --release` 20/20, both Android target checks).
+- The 2026-12-17 11:31 phone log proved the persona fix works:
+  - `posix_spawn /System/Library/CoreServices/SpringBoard.app/SpringBoard: persona id 200 flags 0x70000 uid 501 gid 501`
+  - no `unsupported user (0)` line; SpringBoard now runs as mobile (501).
+  - chronod and backboardd stay alive; backboardd reaches `startup complete` at 04:29:09.
+- 11:31 log still shows the Apple logo. SpringBoard's main thread sits in `ulock_wait2`
+  (guest call 544) with libdispatch frames; lsd is scanning the whole app/extension catalog
+  (`Scanned 187 apps in /Applications`, `Scanned 185 items in ExtensionKit extensions dir`)
+  and spams `container_set_data_protection_for_current_user: error = 0→(72) UNSUPPORTED` 825×.
+  The log ends at 04:31:00.583, the exact second lsd finishes the ExtensionKit scan; in the
+  10:59 log SpringBoard resumed ~11 s after that scan finished. The app's ShareLogs fired at
+  04:31:00.911, so the capture is ~10 s too early to see whether SpringBoard resumes.
+- Still broken in the old 10:59 log: no finished-launching report; backboardd
   `Failed to create event at index=1 , eventDataMaxSize: 188 < eventDataSize: <low32 timestamp>`
   on touches around 03:59:28-03:59:31; SpringBoard `No Metal renderer available` (CPU mode);
   duetexpertd/mDNSResponder/audiomxd/PerfPowerServices signals.
@@ -69,8 +80,10 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 
 ## Open problems
 
-1. In the next phone log, check `posix_spawn .* persona id` and that SpringBoard starts as
-   uid/gid 501 (no `unsupported user (0)`); then check `[BootUI]` for the logo dismissal.
+1. Persona fix verified in the 11:31 log. Next phone log: wait at least 3-5 minutes before
+   pressing ShareLogs, then check `[BootUI]` for the logo dismissal and whether SpringBoard
+   reports finished launching after lsd completes its catalog scan. Avoid pressing ShareLogs
+   while lsd is still logging `_scan*Directory`.
 2. SpringBoard once crashed with "BUG IN LIBDISPATCH: Invalid wlh state" (libdispatch at
    0x18ab5e9e0): workloop/kevent state (`kevent_id`, syscall 375) in androk. Seen once.
 3. Other crashes: audiomxd (libdispatch trap), mDNSResponder (pc 0). Not blocking.
