@@ -191,7 +191,7 @@ fn exit_thread() -> ! {
     if unsafe { libc::gettid() == libc::getpid() } {
         loop { unsafe { libc::pause() }; } // the main thread: exiting it would leave a zombie
     }
-    crate::ipc::drop_thread_port(port());
+    super::kevent::thread_exited(port());
     // shortcut: the guest stack stays (libpthread keeps the pthread_t on it in its thread list) and so
     // do the host thread's stack and thread-locals; park workers when churn costs too much.
     unsafe { libc::syscall(libc::SYS_exit, 0) };
