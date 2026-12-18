@@ -55,7 +55,7 @@ const MAXN: usize = 8192;
 #[repr(C)]
 struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32, trace_request: u32 }
 #[repr(C)]
-struct TaskS { used: u8, chrono_boot_fallback: bool, _p: [u8; 2], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], chrono_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
@@ -149,7 +149,7 @@ fn new_task_locked() -> Option<usize> {
     let t = (0..MAXT).find(|&t| k.tasks[t].used == 0)?;
     let task = &mut k.tasks[t];
     task.used = 1;
-    task.chrono_boot_fallback = false;
+    task.chrono_boot_until = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
     task.names = [0; MAXN];
@@ -189,6 +189,16 @@ fn set_ports(t: usize, ports: &[(i32, u32)]) {
     }
 }
 
+const SPRINGBOARD_EXE: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+const CHRONOD_EXE: &str = "/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod";
+const CHRONO_BOOT_SECS: u64 = 300;
+
+fn monotonic_seconds() -> u64 {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now); }
+    now.tv_sec as u64
+}
+
 /// Records task `t`'s host pid and guest executable path, for csops and proc_info from other processes.
 pub fn set_task(t: i32, pid: i32, p: &str) {
     let _g = lock();
@@ -197,6 +207,7 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
     let n = p.len().min(255);
     task.exe[..n].copy_from_slice(&p.as_bytes()[..n]);
     task.exe[n] = 0;
+    task.chrono_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + CHRONO_BOOT_SECS } else { 0 };
 }
 
 /// The guest executable path of the process with host pid `pid`.
@@ -575,7 +586,7 @@ fn run(m: &Msg) -> u64 {
             let Some(id) = receive_id(m.rcv_name) else {
                 return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
             };
-            skip_chrono_boot_request(id);
+            while skip_chrono_boot_request(id) {}
             let p = &k().ports[id as usize];
             if p.head != 0 { return receive(m, id); }
             (id, p.seq.load(Acquire), p.trace_request, p.special_reply)
@@ -934,40 +945,39 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
     true
 }
 
-/// Let SpringBoard recover from the initial ChronoServices RPC that hangs on this boot path.
-fn skip_chrono_boot_request(id: u32) {
-    const CHRONOD: &[u8] = b"/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod";
-    const SPRINGBOARD: &[u8] = b"/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+/// Fail the observed ChronoServices RPC during the startup window so a retry cannot keep boot waiting.
+fn skip_chrono_boot_request(id: u32) -> bool {
     const XPC_SYNC_REQUEST: u32 = 0x4000_0000;
+    const BOOT_REQUEST_LEN: u32 = 456;
     const SYNC_REQUEST_KEY: &[u8] = b"bsxpc_CIDr\0";
     let receiver = me();
     let executable_is = |task: usize, expected: &[u8]| {
         let exe = &k().tasks[task].exe;
         exe.starts_with(expected) && exe[expected.len()] == 0
     };
-    if !executable_is(receiver, CHRONOD) { return; }
+    if !executable_is(receiver, CHRONOD_EXE.as_bytes()) { return false; }
 
     let first = k().ports[id as usize].head as *mut MsgS;
-    if first.is_null() { return; }
+    if first.is_null() { return false; }
     let (sender, len, next, trace) = unsafe { ((*first).sender, (*first).len, (*first).next, (*first).trace) };
-    if sender < 0 { return; }
+    if sender < 0 || len != BOOT_REQUEST_LEN { return false; }
     let sender = sender as usize;
-    if k().tasks[sender].chrono_boot_fallback || !executable_is(sender, SPRINGBOARD) { return; }
+    let until = k().tasks[sender].chrono_boot_until;
+    if until == 0 || monotonic_seconds() >= until { return false; }
 
     let msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) };
     if u32_at(msg, 20) != XPC_SYNC_REQUEST || u32_at(msg, 0) & (COMPLEX | 0x1f) != PORT_SEND_ONCE {
-        return;
+        return false;
     }
     let Some(prefix) = msg.get(24..len.min(128) as usize) else { return };
     if !prefix.starts_with(b"CPX@") || !prefix.windows(SYNC_REQUEST_KEY.len()).any(|b| b == SYNC_REQUEST_KEY) {
-        return;
+        return false;
     }
     let reply = u32_at(msg, 8);
     let p = &k().ports[reply as usize];
-    if !p.special_reply || p.recv_task != sender as i32 || !notify_send_once(reply) { return; }
+    if !p.special_reply || p.recv_task != sender as i32 || !notify_send_once(reply) { return false; }
 
     // The server never receives the abandoned reply right, so there can be no late reply.
-    k().tasks[sender].chrono_boot_fallback = true;
     let port = &mut k().ports[id as usize];
     port.head = next;
     if next == 0 { port.tail = 0; }
@@ -975,6 +985,7 @@ fn skip_chrono_boot_request(id: u32) {
     trace_message(trace, "discarded: ChronoServices boot fallback", id, msg);
     log(&format!("androk: ChronoServices boot fallback sent notification to reply port {reply}"));
     shm::free(first.cast());
+    true
 }
 
 /// Takes the first message of port id into m's buffer, with the lock held.
@@ -1065,7 +1076,7 @@ pub fn pending(name: u32) -> bool {
 pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32) {
     let _g = lock();
     let Some(id) = receive_id(name) else { return (RCV_TIMED_OUT, 0) };
-    skip_chrono_boot_request(id);
+    while skip_chrono_boot_request(id) {}
     if k().ports[id as usize].head == 0 { return (RCV_TIMED_OUT, 0); }
     let m = Msg { options, buf, send_size: 0, rcv_size: size, rcv_name: name, header: [0; 6], timeout_ms: 0 };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize];
@@ -1586,43 +1597,54 @@ mod tests {
         TRACE.store(was_tracing, Relaxed);
         assert_eq!(k().ports[id_of(me(), reply) as usize].trace_request, 0);
 
-        // The observed ChronoServices startup RPC returns a failed reply once, without
-        // delivering it to chronod. A later call with the same shape is still delivered.
+        // A retry of the recorded RPC fails during startup. The same request is
+        // delivered after the temporary fallback expires.
         let (server, startup_reply) = (new_port(), new_special_reply_port());
         let (server_id, startup_reply_id, client, previous_exe) = {
             let _g = lock();
             let server_id = id_of(me(), server);
             let startup_reply_id = id_of(me(), startup_reply);
             let client = new_task_locked().unwrap();
-            let springboard = b"/System/Library/CoreServices/SpringBoard.app/SpringBoard";
-            k().tasks[client].exe[..springboard.len()].copy_from_slice(springboard);
+            k().tasks[client].chrono_boot_until = monotonic_seconds() + CHRONO_BOOT_SECS;
             let previous_exe = k().tasks[me()].exe;
             k().tasks[me()].exe = [0; 256];
-            let chrono = b"/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod";
-            k().tasks[me()].exe[..chrono.len()].copy_from_slice(chrono);
+            k().tasks[me()].exe[..CHRONOD_EXE.len()].copy_from_slice(CHRONOD_EXE.as_bytes());
             k().ports[startup_reply_id as usize].recv_task = client as i32;
             (server_id, startup_reply_id, client, previous_exe)
         };
         let payload = b"CPX@bsxpc_CIDr\0";
-        let mut request = bytemuck(&[PORT_SEND_ONCE | PORT_SEND << 8, (24 + payload.len()) as u32, startup_reply_id, server_id, 0, 0x4000_0000]).to_vec();
+        let mut request = bytemuck(&[PORT_SEND_ONCE | PORT_SEND << 8, 456, startup_reply_id, server_id, 0, 0x4000_0000]).to_vec();
         request.extend_from_slice(payload);
+        request.resize(456, 0);
+        let mut chrono_out = [0u32; 128];
+        for _ in 0..2 {
+            {
+                let _g = lock();
+                k().ports[startup_reply_id as usize].recv_task = client as i32;
+                assert!(enqueue_from(server_id, request.clone(), client as i32));
+            }
+            assert_eq!(receive_into(server, chrono_out.as_mut_ptr() as u64, 512, 0).0, RCV_TIMED_OUT);
+            assert!(!pending(server));
+            {
+                let _g = lock();
+                k().ports[startup_reply_id as usize].recv_task = me() as i32;
+            }
+            assert_eq!(receive_into(startup_reply, out.as_mut_ptr() as u64, 128, 0).0, 0);
+            assert_eq!(out[5], 71);
+            assert!(!pending(startup_reply));
+        }
         {
             let _g = lock();
-            assert!(enqueue_from(server_id, request.clone(), client as i32));
+            k().tasks[client].chrono_boot_until = monotonic_seconds();
+            k().ports[startup_reply_id as usize].recv_task = client as i32;
             assert!(enqueue_from(server_id, request, client as i32));
         }
-        assert_eq!(receive_into(server, out.as_mut_ptr() as u64, 128, 0).0, 0);
-        assert_eq!(out[5], 0x4000_0000);
-        assert!(!pending(server));
+        assert_eq!(receive_into(server, chrono_out.as_mut_ptr() as u64, 512, 0).0, 0);
+        assert_eq!(chrono_out[5], 0x4000_0000);
         {
             let _g = lock();
-            assert!(k().tasks[client].chrono_boot_fallback);
             k().tasks[me()].exe = previous_exe;
-            k().ports[startup_reply_id as usize].recv_task = me() as i32;
         }
-        assert_eq!(receive_into(startup_reply, out.as_mut_ptr() as u64, 128, 0).0, 0);
-        assert_eq!(out[5], 71);
-        assert!(!pending(startup_reply));
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
