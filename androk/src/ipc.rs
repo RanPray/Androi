@@ -240,6 +240,17 @@ pub fn pid_of_task(name: u32) -> Option<i32> {
 }
 /// A new thread's port.
 pub fn thread_port() -> u32 { let _g = lock(); kernel_port(Kobj::Thread) }
+/// Translate a dispatch drain-lock name to a live thread port in this task.
+pub fn workloop_owner(name: u32) -> Option<u32> {
+    let _g = lock();
+    // Every name androk assigns has generation bits 3, which libdispatch masks out.
+    let name = name | 3;
+    let t = me();
+    match kobject(t, name) {
+        Some((Kobj::Thread, task)) if task == t => Some(name),
+        _ => None,
+    }
+}
 /// A thread's port goes with the thread: its name and the port are free again.
 pub fn drop_thread_port(name: u32) {
     let _g = lock();

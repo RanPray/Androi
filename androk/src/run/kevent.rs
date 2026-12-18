@@ -58,7 +58,9 @@ struct State {
     poller: bool,
     /// Workloops (kevent_id) and the ones a thread serves now: one thread each, as XNU.
     loops: std::collections::HashSet<i64>,
-    serving: std::collections::HashSet<i64>,
+    // Port 0 while the new servicer is starting, or for the event manager.
+    serving: HashMap<i64, u32>,
+    owners: HashMap<i64, u32>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -127,36 +129,66 @@ fn timer(e: &Ev) -> (Option<Instant>, Option<Duration>) {
     (Some(now + d), (e.flags & EV_ONESHOT == 0).then_some(d))
 }
 
+const REQUEST: u32 = 0x1;
+
+fn redrive_request(list: &mut [Knote], kq: i64) {
+    if let Some(k) = list.iter_mut().find(|k| k.ev.filter == WORKLOOP && k.ev.ident == kq as u64 && k.ev.fflags & REQUEST != 0 && k.enabled) {
+        k.ev.ext[3] &= !0xffff_fffc;
+        k.triggered = (k.ev.qos as u32 >> 8) & 0x3fff != 0;
+    }
+    wake();
+}
+
+/// Release any workloop ownership before its thread port name can be reused.
+pub fn thread_exited(port: u32) {
+    let mut g = state();
+    if let Some(s) = g.as_mut() {
+        let kqs = &mut s.kqs;
+        s.owners.retain(|kq, owner| {
+            if *owner != port { return true; }
+            if let Some(list) = kqs.get_mut(kq) {
+                redrive_request(list, *kq);
+            }
+            false
+        });
+    }
+    crate::ipc::drop_thread_port(port);
+}
+
 /// A workloop change (after iDroid's apply_workloop): thread requests, and the sync waits and wakes
 /// of dispatch_sync. Err(ident): wait until that sync knote is woken or deleted.
 fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
-    const REQUEST: u32 = 0x1;
     const SYNC_WAIT: u32 = 0x4;
     const SYNC_WAKE: u32 = 0x8;
     const IGNORE_ESTALE: u32 = 0x100;
     const INTERMEDIATE: u32 = 0x200;
     const END_OWNERSHIP: u32 = 0x20;
+    const DISCOVER_OWNER: u32 = 0x80;
     if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
-    let stale = if e.ext[1] != 0 {
-        let cur = unsafe { *(e.ext[1] as *const u64) };
-        cur & e.ext[2] != e.ext[3] & e.ext[2]
-    } else {
-        false
-    };
-    let list = s.kqs.entry(kq).or_default();
-    let at = list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == e.ident);
-    // XNU: no servicer thread while a thread owns the workloop (a dispatch_sync waiter that took
-    // the drain); its END_OWNERSHIP lets a parked request drive one again.
-    if e.fflags & END_OWNERSHIP != 0 {
-        if let Some(k) = list.iter_mut().find(|k| k.ev.filter == WORKLOOP && k.ev.ident == kq as u64 && k.ev.fflags & REQUEST != 0 && k.enabled) {
-            k.ev.ext[3] &= !0xffff_fffc;
-            k.triggered = (k.ev.qos as u32 >> 8) & 0x3fff != 0;
-            wake();
+    let current = (e.ext[1] != 0).then(|| unsafe { *(e.ext[1] as *const u64) });
+    let stale = current.is_some_and(|cur| cur & e.ext[2] != e.ext[3] & e.ext[2]);
+
+    let previous = s.owners.get(&kq).copied();
+    let mut owner = previous;
+    if !stale && e.fflags & DISCOVER_OWNER != 0 {
+        if let Some(name) = current.map(|cur| (cur as u32) & !3).filter(|&name| name != 0) {
+            let Some(port) = crate::ipc::workloop_owner(name) else { return Ok(105) }; // EOWNERDEAD
+            owner = (s.serving.get(&kq) != Some(&port)).then_some(port);
         }
     }
+    let ended = e.fflags & END_OWNERSHIP != 0 && owner == Some(thread::port());
+    if ended { owner = None; }
+    if let Some(port) = owner {
+        s.owners.insert(kq, port);
+    } else if s.owners.remove(&kq).is_some() || ended {
+        if let Some(list) = s.kqs.get_mut(&kq) { redrive_request(list, kq); }
+    }
+
     // A stale update still applies END_OWNERSHIP, even when ESTALE is suppressed.
     if stale { return Ok(if e.fflags & IGNORE_ESTALE != 0 { 0 } else { 70 }); }
     if e.fflags & (REQUEST | SYNC_WAKE | SYNC_WAIT) == 0 { return Ok(0); } // ownership updates
+    let list = s.kqs.entry(kq).or_default();
+    let at = list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == e.ident);
     if e.flags & EV_DELETE != 0 && e.fflags & SYNC_WAIT == 0 {
         return Ok(match at { Some(i) => { list.remove(i); wake(); 0 } None if e.fflags & SYNC_WAKE != 0 => 2, None => 0 });
     }
@@ -410,9 +442,9 @@ fn poller() {
         let mut g = state();
         let s = g.as_mut().unwrap();
         let now = Instant::now();
-        let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains(k)).collect();
+        let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains_key(k) && !s.owners.contains_key(k)).collect();
         kqs.push(-1);
-        if !s.serving.contains(&MGR) { kqs.push(MGR); }
+        if !s.serving.contains_key(&MGR) { kqs.push(MGR); }
         // Every queue with something ready gets its turn: one whose events vanish before they are
         // collected must not keep the others (the workqueue's among them) waiting.
         let mut started = false;
@@ -431,13 +463,16 @@ fn poller() {
                 let mut flags = 0x0008_0000; // KEVENT
                 if kq == MGR {
                     flags |= 0x0010_0000; // EVENT_MANAGER: one at a time
-                    s.serving.insert(kq);
+                    s.serving.insert(kq, 0);
                 } else if kq != -1 {
                     flags |= 0x0040_0000; // WORKLOOP: the workloop's id sits just before the list
                     unsafe { *((list - 8) as *mut i64) = kq };
-                    s.serving.insert(kq);
+                    s.serving.insert(kq, 0);
                 }
                 thread::start_kevent(stack, list, n, flags, Box::new(move || {
+                    if kq != -1 && kq != MGR {
+                        if let Some(s) = state().as_mut() { s.serving.insert(kq, thread::port()); }
+                    }
                     MINE.with(|m| *m.borrow_mut() = ids);
                     LOOP.with(|l| l.set(if kq == -1 { 0 } else { kq }));
                 }));
@@ -467,13 +502,15 @@ pub fn returned(changes: u64, n: u64) {
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
     let kq = LOOP.with(|l| l.replace(0));
-    let kq = match kq { 0 => -1, MGR => { s.serving.remove(&MGR); -1 } k => { s.serving.remove(&k); k } };
+    let serving = kq;
+    let kq = match kq { 0 | MGR => -1, kq => kq };
     for i in 0..n.min(64) {
         let e = read(374, changes + i * 72);
         if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
         // shortcut: a sync wait among a returning thread's changes does not wait (it is leaving).
         if e.filter == WORKLOOP { let _ = workloop(s, kq, e); } else { change(s, kq, e); }
     }
+    s.serving.remove(&serving);
     let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
     for (kq, id) in mine {
         if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
