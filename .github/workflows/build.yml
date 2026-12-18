@@ -7,10 +7,13 @@ on:
   workflow_dispatch:
 
 jobs:
+  cargo-checks:
+    uses: ./.github/workflows/cargo-checks.yml
+
   build:
-    # The GPU parts come from these jobs' caches; build the APK even if one of them failed.
-    needs: [gpu-host, gpu-bundle]
-    if: ${{ !cancelled() }}
+    # Cargo checks gate the APK. GPU build failures can still fall back to cached or CPU rendering.
+    needs: [cargo-checks, gpu-host, gpu-bundle]
+    if: ${{ !cancelled() && needs.cargo-checks.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
