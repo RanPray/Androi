@@ -444,6 +444,24 @@ request 28's handler. Enable chronod's trace and correlate its send and receive
 by TID and local/global reply port. This is a diagnostic change. It preserves
 the workloop and lock semantics while the missing downstream reply is located.
 
+## ChronoServices boot fallback
+
+The phone logs repeatedly show SpringBoard's initial synchronous XPC request
+with the `bsxpc_CIDr` field reaching chronod without a reply. The underlying
+dependency inside chronod is still unresolved. For the test APK, the emulator
+fails the first matching inline request per SpringBoard task before delivering
+it to chronod. It matches the executable paths, synchronous XPC message and
+field, and a live special reply port owned by SpringBoard. It queues
+`MACH_NOTIFY_SEND_ONCE` for that reply port so the client can take its existing
+error path. Later requests proceed normally. This intentionally fails one
+ChronoServices RPC and does not fix chronod itself.
+
+The IPC regression exercises the synchronous request, notification and a
+subsequent request on the same port. On the phone, look for
+`ChronoServices boot fallback`, SpringBoard's corresponding reply message 71,
+and whether backboardd removes the boot overlay. Boot completion and the
+visible effect of failing that ChronoServices RPC still require a phone test.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
