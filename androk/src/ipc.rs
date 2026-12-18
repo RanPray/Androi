@@ -1543,8 +1543,12 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
 mod tests {
     use super::*;
 
+    /// The IPC tables are one process-wide kernel; the tests share them, so they run one at a time.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn host_info_round_trip() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         init(None);
         let reply = recv_port();
         // host_info(HOST_BASIC_INFO, 12) as libc sends it: header, NDR, flavor, count.
@@ -1813,6 +1817,7 @@ mod tests {
         // launchd's runtime_add_mport moves each service port into a port set with
         // mach_port_move_member(task, member, set); a message to that member must then be
         // found by a kevent MACHPORT knote on the set (which is how the job is dispatched).
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         init(None);
         let (set, member) = (recv_port(), recv_port());
         assert!(set_member(member, set, true)); // what trap 20 does for a non-null `after`
