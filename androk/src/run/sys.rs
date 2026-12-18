@@ -343,7 +343,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
         26 => new_port(), // mach_reply_port
-        50 => crate::ipc::new_special_reply_port(), // thread_get_special_reply_port
+        50 => u64::from(crate::ipc::new_special_reply_port()), // thread_get_special_reply_port
         100 => iokit_trap(a),
         27 => super::thread::port() as u64,
         28 => ipc::TASK as u64,
