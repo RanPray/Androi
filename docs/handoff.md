@@ -481,6 +481,27 @@ The IPC regression exercises two rejected requests and a delivered request
 after expiry. This remains a boot workaround; boot completion and the
 underlying chronod dependency are unverified.
 
+## Dec 18 phone test after repeated ChronoServices fallback
+
+In `androi-logs-20261218-130924-7790834290455554712.zip`, both ChronoServices
+fallbacks activate (9815–9816 and 200024–200025). SpringBoard posts
+`SBSpringBoardDidLaunchNotification` at 208673, but the Apple logo remains.
+Its main thread then waits on workloop `0x2863e2e00` (208709–208714, 212203).
+Servicer port `0x28103`, TID 21137, waits on reply port 23335 (212256).
+Its request 758 is queued on port 23516 (88800), whose receive right is
+carried by transfer 756 to launchd's on-demand endpoint 4796 (88745–88746).
+Neither the transfer's delivery nor the receive-right arrival appears in the
+capture. The service lookup preceding it is in the CoreMedia routing family.
+
+During the five-minute SpringBoard startup window, bound a synchronous inline
+XPC call sent to an in-transit port. After 20 seconds of reply wait, cancel the
+queued request and send MACH_NOTIFY_SEND_ONCE if the destination is still in
+transit and the original request is still queued. A request whose destination
+has acquired an owner remains on the normal reply path. The abandoned request
+is removed before a server can receive it, and other messages in the queue
+remain. This does not correct why launchd never handed off this receive right.
+The phone must confirm whether the next boot gets past this wait and the logo.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
