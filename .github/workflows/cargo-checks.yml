@@ -1,0 +1,36 @@
+name: Cargo checks
+
+on:
+  workflow_call:
+
+jobs:
+  androk-tests:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: androk
+      - name: Test androk
+        working-directory: androk
+        run: cargo +stable test --release
+
+  android-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust and Android target
+        run: rustup toolchain install stable --profile minimal --target aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            androk
+            rust
+      - name: Check androk for Android
+        working-directory: androk
+        run: cargo +stable check --release --target aarch64-linux-android
+      - name: Check the app library for Android
+        working-directory: rust
+        run: cargo +stable check --release --lib --target aarch64-linux-android
