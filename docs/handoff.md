@@ -171,6 +171,96 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 - Trace one process: `ANDROK_TRACE_FOR=SpringBoard` and log every WORKLOOP change in
   `workloop()` (fflags, flags, ext[1..3], the dq_state read) to see the order of WAIT/WAKE.
 
+## 15:16 suspects checked against XNU and libdispatch (analysis only, no code change)
+
+Sources read (apple-oss-distributions): XNU `bsd/kern/kern_event.c` (`filt_wlupdate`,
+`filt_wlattach`, `filt_wlupdate_sync_ipc`, `filt_wlprocess`) + `bsd/sys/event_private.h`
+(the kevent contract); libdispatch `src/event/event_kevent.c`
+(`_dispatch_kq_fill_workloop_sync_event`, `_dispatch_kevent_workloop_drain_error`,
+`_dispatch_sync_ipc_handoff_begin/end`).
+
+What libdispatch actually sends (`ident` = waiter tid for sync knotes, `wlh` for the request):
+- SYNC_WAIT:  `EV_ADD|EV_DISABLE`, fflags `NOTE_WL_SYNC_WAIT`, ext[1]=0
+- SYNC_WAKE:  `EV_ADD|EV_DISABLE`, fflags `SYNC_WAKE|DISCOVER_OWNER`, mask 0, ext[1]=`&dq_state`
+- SYNC_END:   `EV_DELETE|EV_ENABLE`, fflags `SYNC_WAKE|END_OWNERSHIP`, ext[1]=0
+- DISCOVER:   `EV_ADD|EV_DISABLE`, `SYNC_WAKE|DISCOVER_OWNER|IGNORE_ESTALE`, mask = role|recv_sync_wait|uncontended
+- FAKE:       `EV_ADD|EV_DISABLE`, `SYNC_WAKE` only
+- REQUEST:    `EV_ADD`, `THREAD_REQUEST|...`, ext[1]=`&dq_state`, mask, value
+- RETARGET:   `EV_ADD|EV_DELETE|EV_ENABLE`, `THREAD_REQUEST|END_OWNERSHIP`
+- SYNC_IPC:   begin `EV_ADD|EV_DISABLE`, `NOTE_WL_SYNC_IPC|IGNORE_ESTALE`, ext[1]=`&port`/`&addr`, mask `~0`;
+  end `EV_ADD|EV_DELETE|EV_ENABLE`, `NOTE_WL_SYNC_IPC`
+
+Contract (`event_private.h`):
+- SYNC_WAIT: "If the NOTE_WL_SYNC_WAKE bit is already set then the caller is not blocked, else it
+  blocks until it is set."
+- SYNC_WAKE: "can only be set once, trying it again will fail with EALREADY."
+- END_OWNERSHIP: "If the update is successful (including deletions) or returns ESTALE, and the
+  caller thread ... is currently owning the workloop, then ownership is forgotten."
+- IGNORE_ESTALE: masks the error, "the operation itself didn't happen ... This modifier doesn't
+  affect NOTE_WL_END_OWNERSHIP."
+
+Verdicts on the three suspects in the 15:16 section:
+1. SYNC_WAKE arriving before the SYNC_WAIT knote returns ENOENT and loses the wake: REFUTED as the
+   failure mode. SYNC_WAKE is `EV_ADD|EV_DISABLE`, not `EV_DELETE`; androk attaches a knote with
+   `triggered=true` and a later SYNC_WAIT consumes it (`if k.triggered { k.triggered=false; return 0 }`),
+   same as XNU's sticky bit. SYNC_END's `EV_DELETE` with no knote does answer ENOENT, and
+   libdispatch's error table explicitly allows that (it redrives). One small deviation: XNU would
+   answer EALREADY on a second SYNC_WAKE, androk answers 0; libdispatch's default branch crashes on
+   unexpected errors, so keep answering 0.
+2. An ownership handoff must wake the waiter without SYNC_WAKE: REFUTED. In XNU `filt_wlupdate`,
+   `needs_wake` is only set for `NOTE_WL_SYNC_WAKE` (touch) or when dropping a SYNC_WAIT knote that
+   never saw its WAKE (drop). A pure owner change only updates the turnstile inheritor and
+   `KQWL_UTQ_REDRIVE_EVENTS` (a servicer push), never `waitq_wakeup64_thread` on the waiter.
+3. ESTALE handling: CONFIRMED divergent, three parts in androk's `workloop()` (kevent.rs):
+   a. ESTALE returns 70 from the top of `workloop()` before END_OWNERSHIP is applied. XNU still
+      clears ownership on ESTALE, even under IGNORE_ESTALE. So an ESTALE `THREAD_REQUEST|END_OWNERSHIP`
+      (DISPATCH_WORKLOOP_RETARGET) leaves the owner never forgotten; the REQUEST was parked at
+      registration (`triggered=false`) and nothing re-triggers it -> no servicer.
+   b. END_OWNERSHIP is not gated on the caller owning the workloop. XNU:
+      `new_owner = (fflags & END_OWNERSHIP) && new_owner == current_thread() ? THREAD_NULL : new_owner`,
+      where the owner is `udata & ~3` from the copyin'd dq_state translated with
+      `port_name_to_thread(name, PORT_INTRANS_THREAD_IN_CURRENT_TASK)` (EOWNERDEAD if not a thread
+      port of this task). androk clears the request knote's ext[3] owner bits for whoever asks.
+      That is the rule 8ca2f23/1b1085e broke: a servicer/owner decision made without the real owner.
+   c. androk keeps no per-workloop owner (`State` = kqs, next, poller, loops, serving). XNU's
+      `kqwl_owner` is set by DISCOVER_OWNER from the copyin'd dq_state (`if already tracked as
+      servicer, don't also track as owner`) and cleared by END_OWNERSHIP. androk drops pure
+      ownership updates: `if e.fflags & (REQUEST|SYNC_WAKE|SYNC_WAIT) == 0 { return 0 }` returns
+      before DISCOVER_OWNER (0x80) is looked at; the only owner info it uses is the registration
+      snapshot ext[3] and the live `dq_state` read in `ready()`.
+
+New suspect found while checking:
+4. `NOTE_WL_SYNC_IPC` (0x80000000) is dropped completely. XNU's `filt_wlattach` case
+   `NOTE_WL_SYNC_IPC` calls `filt_wlupdate_sync_ipc` (allocates the kqueue turnstile, attaches a
+   knote on the mach port, runs the copyin/ESTALE debounce). androk's early
+   `(REQUEST|SYNC_WAKE|SYNC_WAIT) == 0` matches nothing for it, so no knote exists, no ESTALE is
+   reported and the port handoff never fires. libdispatch `_dispatch_sync_ipc_handoff_begin` only
+   tolerates rc 0 or ENOENT, and `_dispatch_kevent_workloop_poke_drain` expects SYNC_IPC events to
+   come back as ENOENT. A dispatch_sync over an IPC handoff (FrontBoardServices -> FrontBoard)
+   is exactly the kind of wait in this hang.
+
+Where the waiter actually sits:
+- 14:41 dump: SpringBoard main thread last syscall `544` = `ulock_wait2` (androk/src/run/sys.rs),
+  a userspace futex (`dsc_event` / unfair lock), not `375` (`kevent_id`). A waiter told it owns the
+  drain but whose `_dispatch_waiter_wake` never ran (or a stale owner) shows 544. Check whether the
+  15:16 dump says 375 or 544 for the hung thread before touching `workloop()` again.
+
+Next for whoever picks this up:
+1. Fresh log with `ANDROK_TRACE_FOR=SpringBoard` and `ANDROK_DUMP_FOR=SpringBoard:90`. Both are
+   hardcoded in `rust/src/ios.rs` (`.env("ANDROK_TRACE_FOR", "peakpower")`,
+   `.env("ANDROK_DUMP_FOR", "SpringBoard:200,backboardd:200")`), so the trace target has to be
+   edited there, and a 200 s dump only appears if the log runs that long.
+2. From the dump, the main thread's `guest call N` (375 vs 544) and, for 375, the `ident` it is
+   blocked on.
+3. In the trace (`change kq ... filter -17 flags ... fflags ... qos ... ext [...]`, printed before
+   `workloop()` in kevent.rs, no result code yet), follow that workloop kq: any REQUEST
+   (fflags&1) with END_OWNERSHIP (0x20), any SYNC_IPC (0x80000000), any SYNC_WAIT (0x4) with no
+   later SYNC_WAKE (0x8). Adding the returned error to that trace line is a zero-behaviour change.
+4. Fix order, one cause per push: (i) apply END_OWNERSHIP even when the update is ESTALE;
+   (ii) per-workloop owner from DISCOVER_OWNER, END_OWNERSHIP only from the owning thread;
+   (iii) SYNC_IPC attach/delete and ESTALE; (iv) re-test 7874af1's `ready()`/REQUEST owner
+   gating against the real owner state.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
@@ -179,7 +269,9 @@ The `gpu-bundle` job is off. Do not push to `main` or bump the version without t
 2. `shm::alloc_pages` (the 4 GiB kernel arena for memory entries and surfaces) still has no
    free list. If the arena fills next, `make_entry` answers 6 again with a different cause.
 3. SpringBoard once crashed with "BUG IN LIBDISPATCH: Invalid wlh state" (libdispatch at
-   0x18ab5e9e0): workloop/kevent state (`kevent_id`, syscall 375) in androk. Seen once.
+   0x18ab5e9e0): workloop/kevent state (`kevent_id`, syscall 375) in androk. Seen once, and again
+   after 8ca2f23/1b1085e. See the section above: END_OWNERSHIP must only be honoured for the thread
+   that really owns the workloop, and must still be honoured on ESTALE.
 4. Other crashes: audiomxd (libdispatch trap), mDNSResponder (pc 0). Not blocking.
 5. `IOSurface method 27` (set bulk attachments) answers `0xe00002c2` (BAD_ARGUMENT) 584×
    from chronod — the input is shorter than the 0xa0 the arm expects; chronod then can't
