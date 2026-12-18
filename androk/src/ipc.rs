@@ -388,10 +388,15 @@ fn destroy_receive_id(id: u32) {
         p.recv_task = k().ports[to as usize].recv_task;
         let h = [PORT_SEND_ONCE << 8 | COMPLEX, 40, 0, to, 0, 69, 1, id, 0, 16 << 16];
         enqueue_from(to, bytemuck(&h).to_vec(), -1);
+        p.seq.fetch_add(1, Release);
+        shm::wake_all(&p.seq);
         return;
     }
     let mut at = p.head;
     (p.head, p.tail, p.count, p.recv_task) = (0, 0, 0, DEAD);
+    // Wake a receiver blocked on the destroyed right so it leaves mach_msg (PORT_CHANGED).
+    p.seq.fetch_add(1, Release);
+    shm::wake_all(&p.seq);
     let mut replies = Vec::new();
     while at != 0 {
         let next = unsafe { (*(at as *const MsgS)).next };
@@ -1586,6 +1591,24 @@ mod tests {
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, reply as u64, 0, 0, 0]), 0);
         assert_eq!((out[3], out[5]), (reply, 71));
         assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), SEND_INVALID_DEST);
+
+        // A receiver already blocked on a receive right leaves mach_msg when another thread
+        // destroys the right, instead of sleeping on its futex forever.
+        let blocked = recv_port();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let mut out = [0u32; 32];
+            ready_tx.send(()).unwrap();
+            let r = mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, blocked as u64, 0, 0, 0]);
+            done_tx.send(r).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        destroy_receive(blocked);
+        let r = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        assert_eq!(r.expect("destroyed receive right left its receiver blocked"), RCV_PORT_CHANGED);
+        waiter.join().unwrap();
 
         // MACH_NOTIFY_PORT_DESTROYED: the receive right goes to the notify port instead.
         let (svc, back) = (recv_port(), recv_port());

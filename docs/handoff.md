@@ -502,6 +502,49 @@ is removed before a server can receive it, and other messages in the queue
 remain. This does not correct why launchd never handed off this receive right.
 The phone must confirm whether the next boot gets past this wait and the logo.
 
+## Dec 18 phone test after stalled transit cancellation
+
+In `androi-logs-20261218-182437-5736269849423120598` (APK from this
+branch, `dbf94a79`), 14 SpringBoard in-transit requests expire
+(219429–224378) and the repeated ChronoServices fallback fires 5 times
+(10488, 207618, 221306, 221455, 221859). SpringBoard's main thread waits
+in kevent_id on workloop `0x2863e2d80` for ident `0x403` until its
+servicer TID 24093 sends the end-of-ownership change at 221041–221048,
+and `workloop sync resumed ... tid 18880` at 221050. SpringBoard then
+keeps running (the 20-second `FigXPCRemoteClientCreate failed with
+error=-16155` retry continues through 11:24:16), but in this capture it
+never posts `SBSpringBoardDidLaunchNotification` or lockcomplete, the
+BootUI overlay added at 49618 is never removed, and the 200 s dump shows
+no `Invalid wlh state` or `unable to make mach memory entry` lines. New
+crash: duetexpertd PID 24485, signal 5 at `pc 0x1d0df2a4c` (216173).
+
+Chronod's main thread is still waiting on workloop `0x286186980` for
+ident `0x403` (88035–88039); the ownership change reports servicer port
+`0x13703` = TID 23690, and no `workloop sync resumed kq 0x286186980`
+line appears. TID 23690's trace shows why it never services the
+workloop: it sends requests with special reply port `0x1bc03` and
+blocks receiving on it (e.g. 88040–88045). At 99041 it enters
+`mach_msg2_trap receive on 0x1bc03 tid 23690 options 0x40700020e: may
+wait`; at 99046 another chronod thread destroys that receive right with
+`_kernelrpc_mach_port_destruct_trap(0x103, 0x1bc03, 0x0)`. The 200 s
+dump still reports `guest call -47 tid 23690 ... wait: Mach receive
+name 0x1bc03 options 0x40700020e` (220269). Only after the dump signal
+interrupts its futex does `mach_msg2_trap(..., 0x40700020e, 0x0)` return
+`0x10004006` (MACH_RCV_PORT_CHANGED) and the thread deallocates `0x1bc03`
+(220271–220272). `destroy_receive_id` in androk/src/ipc.rs set
+`recv_task = DEAD` without advancing the port's `seq` or waking its
+futex waiters, so a thread blocked in `ipc::run` receive on a destroyed
+right slept until an unrelated signal.
+
+The fix bumps `seq` and calls `wake_all` after `destroy_receive_id`
+changes the receiver, in both the dead-right and port-destroyed-notify
+paths. A regression test in `ipc::tests` blocks one thread in `mach_msg`
+receive on a port, destroys the right from the main thread, and asserts
+the receiver returns `RCV_PORT_CHANGED` within two seconds. Not yet
+tested on a phone: next boot should show chronod's servicer leaving the
+destroyed reply port promptly, chronod's workloop sync resuming, and
+whether SpringBoard then reports launch and removes the BootUI overlay.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
