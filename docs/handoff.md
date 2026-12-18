@@ -326,6 +326,25 @@ the owner before and after the update, the servicer, and the sampled debounce
 value and result. The phone dump includes TID and port alongside guest calls.
 The ownership trace changes logging only.
 
+## Dec 18 diagnostic APK phone test
+
+In `androi-logs-20261218-101101-6952695203588853085.zip`, the 200-second dump
+shows SpringBoard PID 23425 still in kevent_id on its main thread (`0x403`).
+On workloop `0x28a6c9c80`, a previous waiter successfully resumed and ended
+ownership at lines 74372–74382. The next wait starts at lines 74387–74392 with
+neither a tracked owner nor a servicer. A subsequent THREAD_REQUEST is accepted
+at lines 74396–74399 with snapshot `0x6000a400000401`. Its debounce mask does
+not cover owner bits, but androk used those bits from the snapshot to clear the
+knote's activation. No later wake or servicer for that workloop appears in the
+capture. The dump lists another owned workloop, `0x28639ba00`, separately.
+
+The follow-up retains accepted QoS requests as pending and defers delivery with
+the existing tracked owner and live drain-lock checks. The ARM64 regression test
+covers an owner bit pattern in an accepted request, suppressed delivery while the
+lock is held and delivery after the live lock clears. The log does not capture
+when the live drain lock for the hung request cleared. Check on the phone
+whether this workloop resumes and whether the Apple logo is dismissed.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
