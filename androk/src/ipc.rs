@@ -53,9 +53,9 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32, trace_request: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32 }
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], chrono_boot_until: u64 }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
@@ -91,7 +91,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0; p.trace_request = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0;
             return k.next_port;
         }
     }
@@ -149,7 +149,7 @@ fn new_task_locked() -> Option<usize> {
     let t = (0..MAXT).find(|&t| k.tasks[t].used == 0)?;
     let task = &mut k.tasks[t];
     task.used = 1;
-    task.chrono_boot_until = 0;
+    task.springboard_boot_until = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
     task.names = [0; MAXN];
@@ -191,7 +191,11 @@ fn set_ports(t: usize, ports: &[(i32, u32)]) {
 
 const SPRINGBOARD_EXE: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 const CHRONOD_EXE: &str = "/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod";
-const CHRONO_BOOT_SECS: u64 = 300;
+const SPRINGBOARD_BOOT_SECS: u64 = 300;
+const BOOT_TRANSIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+const MACH_RCV_TIMEOUT: u64 = 0x100;
+const MACH_RCV_SYNC_WAIT: u64 = 0x4000;
+const XPC_SYNC_REQUEST: u32 = 0x4000_0000;
 
 fn monotonic_seconds() -> u64 {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -207,7 +211,7 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
     let n = p.len().min(255);
     task.exe[..n].copy_from_slice(&p.as_bytes()[..n]);
     task.exe[n] = 0;
-    task.chrono_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + CHRONO_BOOT_SECS } else { 0 };
+    task.springboard_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + SPRINGBOARD_BOOT_SECS } else { 0 };
 }
 
 /// The guest executable path of the process with host pid `pid`.
@@ -578,7 +582,8 @@ fn run(m: &Msg) -> u64 {
     }
     if m.options & 2 == 0 { return 0; }
     // A receive waits until a message comes (on a shared futex), or for MACH_RCV_TIMEOUT's time.
-    let end = (m.options & 0x100 != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
+    let end = (m.options & MACH_RCV_TIMEOUT != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
+    let mut transit_end: Option<std::time::Instant> = None;
     let mut waiting = false;
     loop {
         let (id, seq, trace_request, special_reply) = {
@@ -587,8 +592,15 @@ fn run(m: &Msg) -> u64 {
                 return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
             };
             while skip_chrono_boot_request(id) {}
+            if k().ports[id as usize].head != 0 { return receive(m, id); }
+            let now = std::time::Instant::now();
+            if !waiting && end.is_none() && m.options & MACH_RCV_SYNC_WAIT != 0 && k().ports[id as usize].boot_sync_dest != 0 {
+                transit_end = Some(now + BOOT_TRANSIT_WAIT);
+            } else if transit_end.is_some_and(|deadline| now >= deadline) {
+                transit_end = None;
+                if cancel_boot_transit_request(id) { return receive(m, id); }
+            }
             let p = &k().ports[id as usize];
-            if p.head != 0 { return receive(m, id); }
             (id, p.seq.load(Acquire), p.trace_request, p.special_reply)
         };
         let left = match end {
@@ -608,6 +620,7 @@ fn run(m: &Msg) -> u64 {
             let tid = unsafe { libc::gettid() };
             log(&format!("androk: Mach trace {trace_request} Reply wait tid {tid} name {:#x} port {id} options {:#x}", m.rcv_name, m.options));
         }
+        let left = transit_end.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now())).or(left);
         waiting = true;
         shm::wait(&k().ports[id as usize].seq, seq, left);
     }
@@ -659,7 +672,19 @@ fn send(m: &Msg) -> u64 {
     // Received remote is the sender's reply port, so it takes the reply's right; local the destination's.
     let h = [(bits & !0x1f1f1f) | as_rcv(ld) | (as_rcv(rd) << 8), size, local, remote, 0, id];
     msg[..24].copy_from_slice(bytemuck(&h));
-    let queued = enqueue_from(dest, globalize(msg), me() as i32);
+    let sender = me();
+    let reply = id_of(sender, local);
+    let queued = enqueue_from(dest, globalize(msg), sender as i32);
+    if queued && as_rcv(ld) == PORT_SEND_ONCE && reply != 0 {
+        let kernel = k();
+        let eligible = id == XPC_SYNC_REQUEST && bits & COMPLEX == 0
+            && kernel.ports[dest as usize].recv_task == IN_TRANSIT
+            && monotonic_seconds() < kernel.tasks[sender].springboard_boot_until;
+        let port = &mut kernel.ports[reply as usize];
+        if port.special_reply && port.recv_task == sender as i32 {
+            port.boot_sync_dest = if eligible { dest } else { 0 };
+        }
+    }
     if rd == PORT_SEND_ONCE {
         if !queued { return SEND_NO_BUFFER; }
         take_send_once(remote);
@@ -945,9 +970,38 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
     true
 }
 
+/// Cancel only an undelivered inline call whose destination still has no receiver.
+fn cancel_boot_transit_request(reply: u32) -> bool {
+    let dest = std::mem::take(&mut k().ports[reply as usize].boot_sync_dest);
+    if dest == 0 || k().ports[dest as usize].recv_task != IN_TRANSIT { return false; }
+
+    let mut node = k().ports[dest as usize].head;
+    let mut previous = 0;
+    while node != 0 {
+        let header = unsafe { &*(node as *const MsgS) };
+        let next = header.next;
+        let msg = unsafe { std::slice::from_raw_parts((node as *const u8).add(MSG_HEADER), header.len as usize) };
+        if header.sender == me() as i32 && u32_at(msg, 8) == reply && u32_at(msg, 20) == XPC_SYNC_REQUEST
+            && u32_at(msg, 0) & (COMPLEX | 0x1f) == PORT_SEND_ONCE
+        {
+            if !notify_send_once(reply) { return false; }
+            let port = &mut k().ports[dest as usize];
+            if previous == 0 { port.head = next; } else { unsafe { (*(previous as *mut MsgS)).next = next; } }
+            if port.tail == node { port.tail = previous; }
+            port.count -= 1;
+            trace_message(header.trace, "discarded: startup port still in transit", dest, msg);
+            log(&format!("androk: SpringBoard startup request to port {dest} expired in transit; notified reply {reply}"));
+            shm::free(node as *mut u8);
+            return true;
+        }
+        previous = node;
+        node = next;
+    }
+    false
+}
+
 /// Fail the observed ChronoServices RPC during the startup window so a retry cannot keep boot waiting.
 fn skip_chrono_boot_request(id: u32) -> bool {
-    const XPC_SYNC_REQUEST: u32 = 0x4000_0000;
     const BOOT_REQUEST_LEN: u32 = 456;
     const SYNC_REQUEST_KEY: &[u8] = b"bsxpc_CIDr\0";
     let receiver = me();
@@ -962,7 +1016,7 @@ fn skip_chrono_boot_request(id: u32) -> bool {
     let (sender, len, next, trace) = unsafe { ((*first).sender, (*first).len, (*first).next, (*first).trace) };
     if sender < 0 || len != BOOT_REQUEST_LEN { return false; }
     let sender = sender as usize;
-    let until = k().tasks[sender].chrono_boot_until;
+    let until = k().tasks[sender].springboard_boot_until;
     if until == 0 || monotonic_seconds() >= until { return false; }
 
     let msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) };
@@ -1011,6 +1065,7 @@ fn receive(m: &Msg, id: u32) -> u64 {
         return RCV_TOO_LARGE;
     }
     unlink(p);
+    if p.special_reply { p.boot_sync_dest = 0; }
     let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) }.to_vec();
     shm::free(first as *mut u8);
     trace_message(trace, "delivered", id, &msg);
@@ -1605,7 +1660,7 @@ mod tests {
             let server_id = id_of(me(), server);
             let startup_reply_id = id_of(me(), startup_reply);
             let client = new_task_locked().unwrap();
-            k().tasks[client].chrono_boot_until = monotonic_seconds() + CHRONO_BOOT_SECS;
+            k().tasks[client].springboard_boot_until = monotonic_seconds() + SPRINGBOARD_BOOT_SECS;
             let previous_exe = k().tasks[me()].exe;
             k().tasks[me()].exe = [0; 256];
             k().tasks[me()].exe[..CHRONOD_EXE.len()].copy_from_slice(CHRONOD_EXE.as_bytes());
@@ -1635,7 +1690,7 @@ mod tests {
         }
         {
             let _g = lock();
-            k().tasks[client].chrono_boot_until = monotonic_seconds();
+            k().tasks[client].springboard_boot_until = monotonic_seconds();
             k().ports[startup_reply_id as usize].recv_task = client as i32;
             assert!(enqueue_from(server_id, request, client as i32));
         }
@@ -1645,6 +1700,37 @@ mod tests {
             let _g = lock();
             k().tasks[me()].exe = previous_exe;
         }
+
+        // A stalled transit request is removed without dropping its neighbors. Once the
+        // receive right is installed the pending request must be left to the real server.
+        let (transit, reply) = (new_port(), new_special_reply_port());
+        {
+            let _g = lock();
+            let dest = id_of(me(), transit);
+            let reply = id_of(me(), reply);
+            let sender = me() as i32;
+            let traffic = |id| bytemuck(&[PORT_SEND << 8, 24, 0, dest, 0, id]).to_vec();
+            let request = bytemuck(&[PORT_SEND_ONCE | PORT_SEND << 8, 24, reply, dest, 0, XPC_SYNC_REQUEST]).to_vec();
+            assert!(enqueue_from(dest, traffic(88), sender));
+            assert!(enqueue_from(dest, request, sender));
+            assert!(enqueue_from(dest, traffic(89), sender));
+            k().ports[reply as usize].boot_sync_dest = dest;
+            assert!(!cancel_boot_transit_request(reply));
+
+            k().ports[dest as usize].recv_task = IN_TRANSIT;
+            k().ports[reply as usize].boot_sync_dest = dest;
+            assert!(cancel_boot_transit_request(reply));
+            assert!(!cancel_boot_transit_request(reply));
+            assert_eq!(k().ports[dest as usize].count, 2);
+            k().ports[dest as usize].recv_task = sender;
+        }
+        assert_eq!(receive_into(reply, out.as_mut_ptr() as u64, 128, 0).0, 0);
+        assert_eq!(out[5], 71);
+        for id in [88, 89] {
+            assert_eq!(receive_into(transit, out.as_mut_ptr() as u64, 128, 0).0, 0);
+            assert_eq!(out[5], id);
+        }
+        assert!(!pending(transit));
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
