@@ -137,10 +137,12 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
     const INTERMEDIATE: u32 = 0x200;
     const END_OWNERSHIP: u32 = 0x20;
     if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
-    if e.ext[1] != 0 {
+    let stale = if e.ext[1] != 0 {
         let cur = unsafe { *(e.ext[1] as *const u64) };
-        if cur & e.ext[2] != e.ext[3] & e.ext[2] { return Ok(if e.fflags & IGNORE_ESTALE != 0 { 0 } else { 70 }); } // ESTALE
-    }
+        cur & e.ext[2] != e.ext[3] & e.ext[2]
+    } else {
+        false
+    };
     let list = s.kqs.entry(kq).or_default();
     let at = list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == e.ident);
     // XNU: no servicer thread while a thread owns the workloop (a dispatch_sync waiter that took
@@ -152,6 +154,8 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
             wake();
         }
     }
+    // A stale update still applies END_OWNERSHIP, even when ESTALE is suppressed.
+    if stale { return Ok(if e.fflags & IGNORE_ESTALE != 0 { 0 } else { 70 }); }
     if e.fflags & (REQUEST | SYNC_WAKE | SYNC_WAIT) == 0 { return Ok(0); } // ownership updates
     if e.flags & EV_DELETE != 0 && e.fflags & SYNC_WAIT == 0 {
         return Ok(match at { Some(i) => { list.remove(i); wake(); 0 } None if e.fflags & SYNC_WAKE != 0 => 2, None => 0 });
