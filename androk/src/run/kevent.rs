@@ -447,6 +447,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                 Ok(err) => err,
                 Err(ident) => {
                     // dispatch_sync: wait for the owner's SYNC_WAKE, or for the knote to go.
+                    super::sys::WAIT.with(|c| c.set(Some(super::sys::WaitDetails::Workloop { kq, ident })));
                     drop(g);
                     let mut g2 = state();
                     loop {

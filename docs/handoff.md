@@ -408,6 +408,24 @@ request handler from an abandoned reply. Verify trace 28's equivalent on the
 next phone boot. Send-once abandonment by chronod is a hypothesis, and boot
 completion remains unverified.
 
+## Dec 18 phone test after send-once notification fix
+
+In `androi-logs-20261218-121326-5401450376508864416.zip`, chronod PID 30610
+copies out the transferred port 5777 (androk.log 6713–6714) and consumes request
+28 (8061). There is still no reply or send-once notification for that request.
+SpringBoard owner port `0x1003` maps to TID 30276 and is waiting for the reply
+on port 3443 (3580 and 148755). SpringBoard's main thread remains in
+`kevent_id` on workloop `0x286154600` (148159–148174 and 148661).
+
+Chronod is alive. Its main thread is itself in `kevent_id` (149042), and
+several chronod worker threads are in `ulock_wait2` with the same guest stack.
+The dump does not identify the chronod workloop or the lock addresses, and it
+does not prove these workers are processing request 28. The follow-up dump
+records the workloop and waiter, the ulock operation, address, expected value
+and timeout, and Mach receive names. Process workloop owners and servicers
+are printed for all configured phone dumps, including chronod. There is no
+new boot behavior change in this diagnostic commit.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log

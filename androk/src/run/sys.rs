@@ -280,12 +280,33 @@ fn msg(fd: i32, m: u64, flags: u64, send: bool) -> R {
 
 fn new_port() -> u64 { ipc::new_port() as u64 }
 
+#[derive(Clone, Copy)]
+pub enum WaitDetails {
+    Workloop { kq: i64, ident: u64 },
+    Ulock { op: u64, addr: u64, expected: u64, timeout_ns: u64 },
+    Mach { port: u64, options: u64 },
+}
+
+impl std::fmt::Display for WaitDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Workloop { kq, ident } => write!(f, "workloop {kq:#x} waiter {ident:#x}"),
+            Self::Ulock { op, addr, expected, timeout_ns } => {
+                write!(f, "ulock op {op:#x} addr {addr:#x} expected {expected:#x} timeout_ns {timeout_ns}")
+            }
+            Self::Mach { port, options } => write!(f, "Mach receive name {port:#x} options {options:#x}"),
+        }
+    }
+}
+
 thread_local! {
     /// The guest's pc, lr, frame pointer and x16 at its last system call (for the dump).
     pub static LAST: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
+    pub static WAIT: std::cell::Cell<Option<WaitDetails>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn call(m: &mut libc::mcontext_t) {
+    WAIT.with(|c| c.set(None));
     LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
     let x = &mut m.regs;
     let num = x[16];
@@ -301,7 +322,11 @@ pub fn call(m: &mut libc::mcontext_t) {
     if (num as i64) < 0 {
         let n = (num as i64).unsigned_abs();
         // The trace shows a call that may wait before it does, so a hang names its call.
-        if unsafe { TRACE } && matches!(n, 31 | 32 | 47) && x[1] & 2 != 0 { log(&format!("mach {} receive on {:#x}: may wait", crate::names::mach(n), if n == 47 { x[5] >> 32 } else { x[4] })); }
+        if matches!(n, 31 | 32 | 47) && x[1] & 2 != 0 {
+            let port = if n == 47 { x[5] >> 32 } else { x[4] };
+            WAIT.with(|c| c.set(Some(WaitDetails::Mach { port, options: x[1] })));
+            if unsafe { TRACE } { log(&format!("mach {} receive on {port:#x}: may wait", crate::names::mach(n))); }
+        }
         let kr = mach(n, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
         if unsafe { TRACE } { log(&format!("mach {}({:#x}, {:#x}, {:#x}) = {kr:#x}", crate::names::mach(n), x[0], x[1], x[2])); }
         x[0] = kr;
@@ -1014,6 +1039,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // ulock_wait(op, addr, value, timeout_us) / ulock_wait2(op, addr, value, timeout_ns): a futex on the low 32 bits
         515 | 544 => {
             let ns = if n == 515 { a[3].saturating_mul(1000) } else { a[3] };
+            WAIT.with(|c| c.set(Some(WaitDetails::Ulock { op: a[0], addr: a[1], expected: a[2], timeout_ns: ns })));
             let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
             // The low byte of op is the type: 2 UNFAIR_LOCK, 4 UNFAIR_LOCK64_SHARED; 3, 4, 6 are shared across processes.
             let ty = a[0] & 0xff;

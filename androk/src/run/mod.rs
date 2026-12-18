@@ -217,7 +217,11 @@ extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     log(&format!("androk: thread {tid} port {port:#x} at pc {:#x} lr {:#x} x16 {:#x}{}", m.pc, m.regs[30], m.regs[16], frames(m.regs[29])));
     // In androk's own code (a call that waits): where the guest made that call.
     let (pc, lr, fp, x16) = sys::LAST.with(|c| c.get());
-    if pc != 0 && !vm::inside(m.pc, 4) { log(&format!("androk:   guest call {} tid {tid} port {port:#x} at pc {pc:#x} lr {lr:#x}{}", x16 as i64, frames(fp))); }
+    if pc != 0 && !vm::inside(m.pc, 4) {
+        let wait = sys::WAIT.with(|c| c.get());
+        let detail = wait.map_or_else(String::new, |wait| format!(" wait: {wait}"));
+        log(&format!("androk:   guest call {} tid {tid} port {port:#x} at pc {pc:#x} lr {lr:#x}{detail}{}", x16 as i64, frames(fp)));
+    }
     if sig == 38 {
         kevent::dump();
         let me = unsafe { libc::gettid() };
@@ -284,7 +288,7 @@ pub fn run(o: Options) -> Result<(), String> {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 log("androk: thread dump");
-                if TRACE { kevent::dump_ownership(); }
+                kevent::dump_ownership();
                 let me = libc::gettid();
                 for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
                     let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
