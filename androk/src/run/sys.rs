@@ -325,7 +325,10 @@ pub fn call(m: &mut libc::mcontext_t) {
         if matches!(n, 31 | 32 | 47) && x[1] & 2 != 0 {
             let port = if n == 47 { x[5] >> 32 } else { x[4] };
             WAIT.with(|c| c.set(Some(WaitDetails::Mach { port, options: x[1] })));
-            if unsafe { TRACE } { log(&format!("mach {} receive on {port:#x}: may wait", crate::names::mach(n))); }
+            if unsafe { TRACE } {
+                let tid = unsafe { libc::gettid() };
+                log(&format!("mach {} receive on {port:#x} tid {tid} options {:#x}: may wait", crate::names::mach(n), x[1]));
+            }
         }
         let kr = mach(n, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]);
         if unsafe { TRACE } { log(&format!("mach {}({:#x}, {:#x}, {:#x}) = {kr:#x}", crate::names::mach(n), x[0], x[1], x[2])); }

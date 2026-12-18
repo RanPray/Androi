@@ -610,10 +610,12 @@ pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 fn send(m: &Msg) -> u64 {
     let [bits, _, remote, local, _, id] = m.header;
     if TRACE.load(Relaxed) {
-        let pid = id_of(me(), remote) as usize;
-        let p = &k().ports[pid.min(MAXP - 1)];
-        let task = if p.recv_task >= 0 { k().tasks[p.recv_task as usize].pid } else { 0 };
-        log(&format!("send id {id} ({}) to {remote:#x} (port {pid}, set {}, receiver pid {task}), reply {local:#x}, {} bytes", crate::names::mig(id), p.set, m.send_size));
+        let dest = id_of(me(), remote);
+        let reply = id_of(me(), local);
+        let p = &k().ports[dest as usize];
+        let receiver_pid = if p.recv_task >= 0 { k().tasks[p.recv_task as usize].pid } else { 0 };
+        let tid = unsafe { libc::gettid() };
+        log(&format!("send id {id} ({}) tid {tid} to {remote:#x} (port {dest}, set {}, receiver pid {receiver_pid}), reply {local:#x} (port {reply}), {} bytes", crate::names::mig(id), p.set, m.send_size));
         if p.kobj == Kobj::None {
             let n = m.send_size.min(128) as usize;
             let b = unsafe { std::slice::from_raw_parts(m.buf as *const u8, n) };
