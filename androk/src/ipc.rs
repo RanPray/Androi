@@ -32,6 +32,7 @@ pub const CLOCK: u32 = 0x503;
 
 const SEND_INVALID_DEST: u64 = 0x1000_0003;
 const SEND_INVALID_HEADER: u64 = 0x1000_0010;
+const SEND_NO_BUFFER: u64 = 0x1000_000d;
 const RCV_INVALID_NAME: u64 = 0x1000_4002;
 const RCV_TIMED_OUT: u64 = 0x1000_4003;
 const RCV_TOO_LARGE: u64 = 0x1000_4004;
@@ -111,9 +112,11 @@ fn name_in_right(t: usize, id: u32, once: bool) -> u32 {
     if id == 0 { return 0; }
     let mut g = ONCE.lock().unwrap();
     let names = &mut k().tasks[t].names;
-    for j in 1..MAXN {
-        let n = ((j as u32) << 8) | 3;
-        if names[j] == id && (!once || j >= 6) && g.as_ref().is_some_and(|s| s.contains(&n)) == once { return n; }
+    if !once {
+        for j in 1..MAXN {
+            let n = ((j as u32) << 8) | 3;
+            if names[j] == id && !g.as_ref().is_some_and(|s| s.contains(&n)) { return n; }
+        }
     }
     match names.iter().skip(6).position(|&v| v == 0) {
         Some(i) => {
@@ -386,13 +389,16 @@ fn destroy_receive_id(id: u32) {
         shm::free(at as *mut u8);
         at = next;
     }
-    for r in replies {
-        // mach_send_once_notification_t: the header (to the send-once right) and the NDR record.
-        let h = [PORT_SEND_ONCE << 8, 32, 0, r, 0, 71];
-        let mut m = bytemuck(&h).to_vec();
-        m.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
-        enqueue_from(r, m, -1);
-    }
+    for reply in replies { notify_send_once(reply); }
+}
+
+fn notify_send_once(id: u32) {
+    if id == 0 || k().ports[id as usize].recv_task == DEAD { return; }
+    // mach_send_once_notification_t: the header and the NDR record.
+    let h = [PORT_SEND_ONCE << 8, 32, 0, id, 0, 71];
+    let mut msg = bytemuck(&h).to_vec();
+    msg.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+    enqueue_from(id, msg, -1);
 }
 
 /// mach_port_request_notification(MACH_NOTIFY_PORT_DESTROYED): `notify` names a send-once right.
@@ -638,7 +644,11 @@ fn send(m: &Msg) -> u64 {
     // Received remote is the sender's reply port, so it takes the reply's right; local the destination's.
     let h = [(bits & !0x1f1f1f) | as_rcv(ld) | (as_rcv(rd) << 8), size, local, remote, 0, id];
     msg[..24].copy_from_slice(bytemuck(&h));
-    enqueue(dest, globalize(msg));
+    let queued = enqueue_from(dest, globalize(msg), me() as i32);
+    if rd == PORT_SEND_ONCE {
+        if !queued { return SEND_NO_BUFFER; }
+        take_send_once(remote);
+    }
     0
 }
 
@@ -682,6 +692,28 @@ fn note_right(t: usize, name: u32, d: u32) {
 }
 fn forget_right(name: u32) {
     if let Some(s) = ONCE.lock().unwrap().as_mut() { s.remove(&name); }
+}
+
+/// Consume a local send-once name with the IPC lock held.
+fn take_send_once(name: u32) -> Option<u32> {
+    let mut once = ONCE.lock().unwrap();
+    if !once.as_mut().is_some_and(|names| names.remove(&name)) { return None; }
+    let id = id_of(me(), name);
+    if id == 0 { return None; }
+    k().tasks[me()].names[(name >> 8) as usize] = 0;
+    Some(id)
+}
+
+fn drop_send_once_locked(name: u32) {
+    if let Some(id) = take_send_once(name) {
+        notify_send_once(id);
+    }
+}
+
+/// Deallocating an unused reply right wakes the client with MACH_NOTIFY_SEND_ONCE.
+pub fn drop_send_once(name: u32) {
+    let _g = lock();
+    drop_send_once_locked(name);
 }
 
 fn localize(msg: &mut [u8], t: usize) {
@@ -865,11 +897,9 @@ fn trace_message(trace: MsgTrace, action: &str, queue: u32, msg: &[u8]) {
 }
 
 /// Queues a message (global form) on port id, with the lock held.
-fn enqueue(id: u32, msg: Vec<u8>) { enqueue_from(id, msg, me() as i32) }
-
-fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
-    if id == 0 || k().ports[id as usize].kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
-    let Some(b) = shm::alloc(MSG_HEADER + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
+fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
+    if id == 0 || k().ports[id as usize].kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return false; }
+    let Some(b) = shm::alloc(MSG_HEADER + msg.len()) else { log("androk: kernel memory full, message dropped"); return false };
     let mut moved = false;
     if sender >= 0 {
         let msg_id = u32_at(&msg, 20);
@@ -897,6 +927,7 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
     shm::wake_all(&p.seq);
     trace_message(trace, "queued", id, &msg);
     unsafe { ON_QUEUE() };
+    true
 }
 
 /// Takes the first message of port id into m's buffer, with the lock held.
@@ -1110,7 +1141,17 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             Reply::simple(0, &u32s(&[d.as_secs() as u32, d.subsec_nanos()]))
         }
         (Kobj::Task, 3204) => Reply::simple(0, &recv_port().to_le_bytes()), // mach_port_allocate
-        (Kobj::Task, 3206 | 3208 | 3214 | 3218) => Reply::simple(0, &[]), // deallocate, mod_refs, insert_right, set_attributes
+        (Kobj::Task, 3206) => {
+            if kdata == me() { drop_send_once_locked(arg(msg, 0)); }
+            Reply::simple(0, &[])
+        }
+        (Kobj::Task, 3208) => {
+            if kdata == me() && arg(msg, 1) == 2 && arg(msg, 2) as i32 == -1 {
+                drop_send_once_locked(arg(msg, 0));
+            }
+            Reply::simple(0, &[])
+        }
+        (Kobj::Task, 3214 | 3218) => Reply::simple(0, &[]), // insert_right, set_attributes
         (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
         // mach_port_is_connection_for_service(connection, service) -> filter_policy_id: yes, policy 0.
         // shortcut: whether the connection port was made for that service is not kept; record it at
@@ -1514,9 +1555,28 @@ mod tests {
         note_right(me(), once, 18);
         assert_ne!(port, once);
         assert_eq!(name_in(me(), id_of(me(), port)), port);
-        assert_eq!(name_in_right(me(), id_of(me(), port), true), once);
+        let another = name_in_right(me(), id_of(me(), port), true);
+        note_right(me(), another, PORT_SEND_ONCE);
+        assert_ne!(another, once);
         assert_eq!(port_type(port), Some(0x3_0000));
         assert_eq!(port_type(once), Some(0x4_0000));
+
+        // A normal reply consumes just its own right and never generates a notification.
+        buf[..6].copy_from_slice(&[18, 24, once, 0, 0, 87]);
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), SEND_INVALID_DEST);
+        drop_send_once(once);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
+        assert_eq!(out[5], 87);
+        assert!(!pending(port));
+
+        // Deallocating another received right for the same port is independently observable.
+        drop_send_once(another);
+        assert_eq!(port_type(another), None);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
+        assert_eq!(out[5], 71);
+        drop_send_once(another);
+        assert!(!pending(port));
 
         // Personas: the system proxy by type, the mobile user's by id; no process is in one.
         let mut ids = [0u32; 4];
