@@ -545,6 +545,63 @@ tested on a phone: next boot should show chronod's servicer leaving the
 destroyed reply port promptly, chronod's workloop sync resuming, and
 whether SpringBoard then reports launch and removes the BootUI overlay.
 
+## Dec 18 phone test after the destroyed-right wake fix (20:52 log)
+
+In `androi-logs-20261218-205200-7853986955353263326` (APK with `50b3b24d`),
+the previous fix did its job: chronod's workloop `0x286186980` resumes
+(`workloop sync resumed kq 0x286186980 ident 0x403 tid 31765`, 26 times
+for chronod), and the 20 s `0x1bc03` timeout pattern is gone. The boot
+is still stuck at the Apple logo: `SBSpringBoardDidLaunch`, `DidLaunch`
+and `lockcomplete` never appear, the BootUI overlay added at 41549 is
+never removed, and `FigXPCRemoteClientCreate failed with error=-16155`
+keeps repeating every 20 s (13:49:58–13:51:38).
+
+What now blocks: SpringBoard (and chronod) keep handing their new
+receive right to launchd's service ports and nothing ever picks it up.
+E.g. line 91844 `Mach receive right 32813 left task 22 in message
+1999646836 to port 4769`, 91845 `Mach trace 728 Transfer queued msg
+0x77303074 task 22 tid 1006 dest 4769 owner task 0 queue 4769 reply 0`
+— owner task 0 is launchd, and that message is never delivered. The
+same happens for 4686 (7×), 4745 (5×), 711 (2×), 649, 4769, 16618,
+628, 34837, 41057, 39127, 40783, 40916, 41227, 41636, 44650, 44843,
+45332 (38 transfers queued to launchd; the 62 others are delivered
+after launchd hands the port on to a job). After 20 s the boot-transit
+cancel in `ipc.rs` fires: 217736 `Request discarded: startup port still
+in transit`, 217737 `SpringBoard startup request to port 32813 expired
+in transit; notified reply 28498` (12×).
+
+Decisive detail: of 668 traced sends to launchd-owned ports, every one
+logs `set 0` (e.g. 1108 `to 0xc03 (port 591, set 0, receiver pid
+31490)`), and launchd's deliveries only ever land on port 591 with
+`queue 591` — never on a set. In XNU launchd receives the jobmgr port
+and every on-demand job's MachService port through `demand_port_set`
+(`runtime_add_mport` → `mach_port_move_member`), a message in a member
+wakes the `EVFILT_MACHPORT` knote on the set, and
+`mportset_callback` starts the job (`job_dispatch`) which then
+receives the port. In our kernel that set membership never appears:
+so the knote on the set never fires, `mportset_callback` is never
+called (and `mach_port_get_set_status`, MIG 3211, is not implemented
+either), the job for `com.apple.coremedia.systemcontroller.xpc` /
+`com.apple.biome.access.user` / `com.apple.mediaremoted.xpc` etc. never
+starts, and the client's transfer message sits in the port's queue
+until the 20 s cancel. Our port-set support itself works when it is
+built with `insert_member` (SpringBoard's set 40277 receives a message
+to member 40275: 214861 `recv id 0 on port 40277 from task 22`), so the
+suspect is the one path nobody traced uses: `mach_port_move_member`
+(trap 20), which launchd's `runtime_add_mport` calls (its syscall
+trace is off, so nothing about it is in the log).
+
+This commit only adds what is needed to prove or disprove that on the
+next phone log, plus a regression test: `run::sys` logs every
+`move_member` call and its result (`androk: move_member member .. after
+.. -> ok/failed`), and `ipc::tests::move_member_puts_the_port_in_the_set_queue`
+checks that a member put in a set by `set_member` (what trap 20 does)
+routes its messages to the set's queue, wakes a waiter there, and
+leaves the set again when `after` is 0. No behaviour change. Not yet
+tested on a phone: the next log should show whether launchd calls
+`move_member` (and whether it fails), and whether the service ports
+then get a nonzero `set` and get delivered.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log

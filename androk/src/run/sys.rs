@@ -437,7 +437,12 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             OK
         }
         22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member
-        20 => if ipc::set_member(a[1] as u32, a[2] as u32, a[2] != 0) { OK } else { 15 }, // move_member(task, member, after): 0 = out of every set
+        20 => { // move_member(task, member, after): 0 = out of every set
+            let r = ipc::set_member(a[1] as u32, a[2] as u32, a[2] != 0);
+            // launchd is not syscall-traced; without this, a failed move_member is invisible.
+            log(&format!("androk: move_member member {:#x} after {:#x} -> {}", a[1], a[2], if r { "ok" } else { "failed" }));
+            if r { OK } else { 15 }
+        }
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
             None => 15, // KERN_INVALID_NAME

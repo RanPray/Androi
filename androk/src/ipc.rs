@@ -1807,6 +1807,32 @@ mod tests {
         assert_eq!(&info[344..348], &501u32.to_le_bytes());
         assert_eq!(persona(&[4, 0, 0, 0, 0, 0]), Err(3));
     }
+
+    #[test]
+    fn move_member_puts_the_port_in_the_set_queue() {
+        // launchd's runtime_add_mport moves each service port into a port set with
+        // mach_port_move_member(task, member, set); a message to that member must then be
+        // found by a kevent MACHPORT knote on the set (which is how the job is dispatched).
+        init(None);
+        let (set, member) = (recv_port(), recv_port());
+        assert!(set_member(member, set, true)); // what trap 20 does for a non-null `after`
+        assert!(pending(set) == false);
+        let mut msg = [0u32; 6];
+        msg[..6].copy_from_slice(&[19, 24, member, 0, 0, 91]);
+        let p = msg.as_mut_ptr() as u64;
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), 0);
+        assert!(pending(set), "a message to a set member wakes the set's knote");
+        let mut out = [0u32; 32];
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, set as u64, 0, 0, 0]), 0);
+        assert_eq!(out[5], 91);
+        assert!(!pending(set));
+        // after == 0 leaves every set again (machservice_ignore when the job starts).
+        assert!(set_member(member, set, false));
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), 0);
+        assert!(!pending(set));
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, member as u64, 0, 0, 0]), 0);
+        assert_eq!(out[5], 91);
+    }
 }
 
 /// struct kpersona_info (v2): id, type, gid, gmuid, name, uid.
