@@ -384,6 +384,30 @@ with their syscall trace disabled. It records header metadata only. A reply
 wait without a tagged request appears with number zero. The new trace does not
 change the guest-visible message or its scheduling.
 
+## Dec 18 phone test with cross-process Mach trace
+
+In `androi-logs-20261218-110043-2595829302893892635.zip` SpringBoard PID
+21780 waits in kevent_id on workloop `0x286154600` (lines 152794–152810).
+The owner is port `0x1003`, TID 21834, blocked in mach_msg2 (153651–153654).
+Trace 26 shows check-in reach chronod PID 22008 (6759), which takes receive
+right 5780 (6760). Trace 28 queues the XPC request to 5780 (3599),
+SpringBoard waits on reply port 2795 (3602), and chronod consumes the request
+(7565). Trace 28 has no reply queue or delivery entry in the rest of the
+capture. An earlier request on the same reply port, trace 17, completes
+(2577, 2593–2594). This locates the gap after chronod's IPC receive. The
+capture does not show why its handler finishes without an observed response.
+
+A delivered message's unused send-once reply right previously vanished without
+a notification: Mach port deallocate and send-once mod_refs were stubs.
+The fix sends MACH_NOTIFY_SEND_ONCE (message 71) when that right is dropped,
+and consumes it silently when a real reply uses it. Each received send-once
+right gets its own name. The regression test verifies the normal and abandoned
+reply paths without reusing another outstanding right for the same port.
+A chronod thread dump is enabled at 200 seconds to distinguish a live stuck
+request handler from an abandoned reply. Verify trace 28's equivalent on the
+next phone boot. Send-once abandonment by chronod is a hypothesis, and boot
+completion remains unverified.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
