@@ -426,6 +426,24 @@ and timeout, and Mach receive names. Process workloop owners and servicers
 are printed for all configured phone dumps, including chronod. There is no
 new boot behavior change in this diagnostic commit.
 
+## Dec 18 phone test with wait addresses
+
+In `androi-logs-20261218-122540-578479661548744251.zip`, request 28 is
+delivered to chronod PID 16758 on global port 5768 (7164). There is no reply
+to SpringBoard's port 3166. SpringBoard's main thread waits on workloop
+`0x286154600`; owner port `0x1803` is TID 16526 in Mach receive
+(153633–153658). Chronod's main thread waits on workloop `0x286196900`.
+Its servicer port `0x12a03` maps to TID 20733 and is waiting on local Mach
+port `0x14103` (154076–154125). Five chronod workers are waiting on the
+same unfair lock at `0x286074f20`, with expected word `0x12a02`, which
+encodes that same owner `0x12a03`.
+
+The prior APK traces SpringBoard's outbound traffic only; it cannot map
+chronod's local receive name to an outbound request or confirm it belongs to
+request 28's handler. Enable chronod's trace and correlate its send and receive
+by TID and local/global reply port. This is a diagnostic change. It preserves
+the workloop and lock semantics while the missing downstream reply is located.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
