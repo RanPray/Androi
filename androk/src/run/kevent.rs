@@ -228,7 +228,10 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
     }
     let ended = e.fflags & END_OWNERSHIP != 0 && owner == Some(caller);
     if ended { owner = None; }
-    if unsafe { super::TRACE } && (stale || e.fflags & (DISCOVER_OWNER | END_OWNERSHIP | SYNC_WAIT | SYNC_WAKE) != 0) {
+    if unsafe { super::TRACE } && (stale
+        || e.fflags & (DISCOVER_OWNER | END_OWNERSHIP | SYNC_WAIT | SYNC_WAKE) != 0
+        || (e.fflags & REQUEST != 0 && e.ext[3] & 0xffff_fffc != 0))
+    {
         let tid = unsafe { libc::gettid() };
         log(&format!(
             "  workloop ownership kq {kq:#x} ident {:#x} fflags {:#x} tid {tid} caller {caller:#x} owner {previous:#x?} -> {owner:#x?} servicer {servicer:#x?} dq_state {current:#x?} expected {:#x} mask {:#x} stale {stale} ended {ended}",
@@ -261,9 +264,9 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
     if e.fflags & REQUEST != 0 {
         k.ev = *e;
         k.enabled = true;
-        // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
-        let owned = e.ext[1] != 0 && e.ext[3] & 0xffff_fffc != 0;
-        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0 && !owned;
+        // Keep the request pending while owned. Delivery checks the tracked and live owners.
+        // The debounce mask need not compare the owner bits in this request's snapshot.
+        k.triggered = (e.qos as u32 >> 8) & 0x3fff != 0;
         return Ok(0);
     }
     if e.fflags & SYNC_WAKE != 0 { k.triggered = true; wake(); return Ok(0); }
@@ -610,5 +613,35 @@ mod proc_tests {
         assert!(super::proc_gone(pid)); // a zombie until reaped
         c.wait().unwrap();
         assert!(super::proc_gone(pid));
+    }
+}
+
+#[cfg(test)]
+mod workloop_tests {
+    use super::*;
+
+    #[test]
+    fn request_with_owner_in_snapshot_stays_pending_until_live_unlock() {
+        let mut state = State::default();
+        let kq = 0x1000;
+        let owner = u64::from(crate::ipc::THREAD);
+        let dq_state = std::cell::Cell::new(owner);
+        let mut request = Ev {
+            ident: kq as u64,
+            filter: WORKLOOP,
+            flags: EV_ADD | EV_ENABLE,
+            fflags: REQUEST,
+            qos: 0x800,
+            ext: [0, dq_state.as_ptr() as u64, 1, owner],
+            ..Ev::default()
+        };
+
+        assert_eq!(workloop(&mut state, kq, &mut request), Ok(0));
+        let knote = &state.kqs[&kq][0];
+        assert!(ready(knote, Instant::now()).is_none());
+
+        // The owner bits clear without a second kevent or END_OWNERSHIP notification.
+        dq_state.set(owner & 3);
+        assert!(ready(knote, Instant::now()).is_some());
     }
 }
