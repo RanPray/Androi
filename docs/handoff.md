@@ -261,6 +261,52 @@ Next for whoever picks this up:
    (iii) SYNC_IPC attach/delete and ESTALE; (iv) re-test 7874af1's `ready()`/REQUEST owner
    gating against the real owner state.
 
+## Workloop fixes staged from androk-dev 17b02151
+
+The phone attachment `androi-logs-20261217-151653-647124087864604898.zip`
+contains a run matching the 15:16 crash symptoms. In `androk.log`, line 317 identifies
+SpringBoard as PID 7588. Backboardd reports the Apple Logo and selects SpringBoard
+at lines 4497 and 4676. SpringBoard then traps at line 7349 (signal 5,
+PC `0x18ab5e9e0`, LR `0x18ab3b2a0`), the PC recorded above for the libdispatch
+workloop failure. The dump starting at line 8858 is for backboardd (PID 7614).
+The archive has no SpringBoard thread dump or WORKLOOP change trace for PID 7588.
+It cannot distinguish syscall 375 from 544 on the reverted build.
+
+Local commits, in order (remote `androk-dev` was at `17b02151` when checked):
+
+- `bbb0a68` enables `ANDROK_TRACE_FOR=SpringBoard` and keeps both 200 second dumps.
+- `8faea11` releases ownership before returning ESTALE or suppressing it with IGNORE_ESTALE.
+- `dbe6470` records the discovered thread port per workloop, excludes the bound servicer
+  from ownership and honors END_OWNERSHIP only for the owner. The existing live drain-lock
+  check on request delivery remains in place.
+- `ac03092` resolves SYNC_IPC to a Mach port and registers a passive knote. Add,
+  touch and delete debounce the guest value. Stale changes leave the attachment in place,
+  and a stale add creates no attachment. The trace includes the result of WORKLOOP changes.
+
+The local Cloud attempt had no Cargo or phone toolchain. The GitHub Actions
+branch `ci/androk-workloop-checks` subsequently ran the ARM64 androk tests and both
+Android target checks. All three checks passed for each cause after the SYNC_IPC
+compile correction:
+
+| Change | GitHub commit | Actions run |
+| --- | --- | --- |
+| END_OWNERSHIP on ESTALE | `68b97ce4` | [50208371583](https://github.com/RanPray/Androi/actions/runs/50208371583) |
+| Track the owner | `5356b853` | [50208525594](https://github.com/RanPray/Androi/actions/runs/50208525594) |
+| SYNC_IPC with Mach trap return type corrected | `67fdcc6e` | [50208796465](https://github.com/RanPray/Androi/actions/runs/50208796465) |
+
+The first SYNC_IPC run failed with E0308 in `sys.rs`: the Mach trap returns
+a `u64` but the new port helper returns a `u32`. The follow-up widens the port name
+before returning it. The APK job now requires the reusable Cargo workflow to pass.
+The changes are on the CI branch. The `androk-dev` branch is still at `17b02151`.
+No post-fix phone log is available. Whether SpringBoard gets past the Apple logo
+is still open. SYNC_IPC has attachment and debounce semantics in androk, but full
+XNU turnstile inheritance and sync-link chain state are still missing.
+
+In the next phone log, grep the SpringBoard PID for `filter -17`, `workloop .*result`,
+the main thread's last guest syscall and its stack. `Err(ident)` in the workloop
+trace is entry into the sync-knote wait path, not a Darwin errno. Compare with
+backboardd's `[BootUI]` overlay and check whether the libdispatch trap comes back.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
