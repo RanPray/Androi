@@ -462,6 +462,25 @@ subsequent request on the same port. On the phone, look for
 and whether backboardd removes the boot overlay. Boot completion and the
 visible effect of failing that ChronoServices RPC still require a phone test.
 
+## Dec 18 phone test with the one-time ChronoServices fallback
+
+In `androi-logs-20261218-125019-1746117302315417452.zip`, trace 60 is rejected
+by the fallback and SpringBoard receives message 71 (9606–9607, 9691).
+SpringBoard continues and posts the lockcomplete notification (199119).
+Its main thread later makes another 456-byte synchronous XPC request to
+chronod on the same destination (trace 1341, 201815–201821). Chronod consumes
+it and does not reply in the capture. The 200-second dump shows SpringBoard's
+main thread blocked on that reply port (202449), after getting past the
+original workloop stall.
+
+The follow-up applies the fallback to repeated requests that match the
+observed ChronoServices message envelope and startup payload signature within
+the first 300 seconds of SpringBoard startup. Other request shapes continue
+through IPC, and the same requests are delivered after the window expires.
+The IPC regression exercises two rejected requests and a delivered request
+after expiry. This remains a boot workaround; boot completion and the
+underlying chronod dependency are unverified.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
