@@ -307,6 +307,25 @@ the main thread's last guest syscall and its stack. `Err(ident)` in the workloop
 trace is entry into the sync-knote wait path, not a Darwin errno. Compare with
 backboardd's `[BootUI]` overlay and check whether the libdispatch trap comes back.
 
+## Dec 18 phone test and follow-up workloop trace
+
+The APK containing all three changes still shows the Apple logo. In
+`androi-logs-20261218-094413-8002299896019839913.zip`, SpringBoard PID 28542
+survives through the 200 second dump. Its main thread is in `kevent_id` (375),
+waiting on workloop `0x286154600`, ident `0x403` (androk.log lines 116319–116323
+and 116628–116632). The preceding discover operation names `0x1003`.
+No later SYNC_WAKE or END_OWNERSHIP appears for this workloop in the capture.
+An early thread_selfid trace associates port `0x1003` with host TID 28591,
+but its dump contains only host registers. That association does not rule out
+port reuse or identify the owner's wait. SYNC_IPC was observed on a different
+workloop and is not yet tied to this stall.
+
+For the next run, grep `workloop ownership`, `workloop sync resumed` and
+`workloop owners`. Ownership lines identify the caller's TID and Mach port,
+the owner before and after the update, the servicer, and the sampled debounce
+value and result. The phone dump includes TID and port alongside guest calls.
+The ownership trace changes logging only.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log

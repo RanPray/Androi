@@ -211,15 +211,30 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
     let current = (e.ext[1] != 0).then(|| unsafe { *(e.ext[1] as *const u64) });
     let stale = current.is_some_and(|cur| cur & e.ext[2] != e.ext[3] & e.ext[2]);
 
-    let mut owner = s.owners.get(&kq).copied();
+    let previous = s.owners.get(&kq).copied();
+    let servicer = s.serving.get(&kq).copied();
+    let caller = thread::port();
+    let mut owner = previous;
     if !stale && e.fflags & DISCOVER_OWNER != 0 {
         if let Some(name) = current.map(|cur| (cur as u32) & !3).filter(|&name| name != 0) {
-            let Some(port) = crate::ipc::workloop_owner(name) else { return Ok(105) }; // EOWNERDEAD
-            owner = (s.serving.get(&kq) != Some(&port)).then_some(port);
+            let Some(port) = crate::ipc::workloop_owner(name) else {
+                if unsafe { super::TRACE } {
+                    log(&format!("  workloop {kq:#x} caller {caller:#x} invalid owner {name:#x}: EOWNERDEAD"));
+                }
+                return Ok(105);
+            };
+            owner = (servicer != Some(port)).then_some(port);
         }
     }
-    let ended = e.fflags & END_OWNERSHIP != 0 && owner == Some(thread::port());
+    let ended = e.fflags & END_OWNERSHIP != 0 && owner == Some(caller);
     if ended { owner = None; }
+    if unsafe { super::TRACE } && (stale || e.fflags & (DISCOVER_OWNER | END_OWNERSHIP | SYNC_WAIT | SYNC_WAKE) != 0) {
+        let tid = unsafe { libc::gettid() };
+        log(&format!(
+            "  workloop ownership kq {kq:#x} ident {:#x} fflags {:#x} tid {tid} caller {caller:#x} owner {previous:#x?} -> {owner:#x?} servicer {servicer:#x?} dq_state {current:#x?} expected {:#x} mask {:#x} stale {stale} ended {ended}",
+            e.ident, e.fflags, e.ext[3], e.ext[2],
+        ));
+    }
     if let Some(port) = owner {
         s.owners.insert(kq, port);
     } else if s.owners.remove(&kq).is_some() || ended {
@@ -441,6 +456,10 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                             Some(_) => g2 = WAKE.wait(g2).unwrap_or_else(|e| e.into_inner()),
                         }
                     }
+                    if unsafe { super::TRACE } {
+                        let tid = unsafe { libc::gettid() };
+                        log(&format!("  workloop sync resumed kq {kq:#x} ident {ident:#x} tid {tid}"));
+                    }
                     g = g2;
                     0
                 }
@@ -526,6 +545,13 @@ fn poller() {
         if started { continue; }
         let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
     }
+}
+
+/// Record the owners and servicers at the same time as the phone's thread dump.
+pub fn dump_ownership() {
+    let Ok(g) = STATE.try_lock() else { return log("androk: workloop state is locked") };
+    let Some(s) = g.as_ref() else { return };
+    log(&format!("androk: workloop owners {:x?}, servicers {:x?}", s.owners, s.serving));
 }
 
 /// The timeout dump: every knote, and for Mach ports what their queue holds.
