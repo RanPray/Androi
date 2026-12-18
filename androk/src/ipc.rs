@@ -969,7 +969,7 @@ fn skip_chrono_boot_request(id: u32) -> bool {
     if u32_at(msg, 20) != XPC_SYNC_REQUEST || u32_at(msg, 0) & (COMPLEX | 0x1f) != PORT_SEND_ONCE {
         return false;
     }
-    let Some(prefix) = msg.get(24..len.min(128) as usize) else { return };
+    let prefix = &msg[24..128];
     if !prefix.starts_with(b"CPX@") || !prefix.windows(SYNC_REQUEST_KEY.len()).any(|b| b == SYNC_REQUEST_KEY) {
         return false;
     }
