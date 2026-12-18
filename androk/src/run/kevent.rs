@@ -51,6 +51,13 @@ struct Knote {
     exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
 }
 
+/// An IPC handoff is a passive knote attached to the port object. It carries no drain event.
+#[derive(Debug)]
+struct SyncIpcKnote {
+    port: u32,
+    value: u64,
+}
+
 #[derive(Default)]
 struct State {
     kqs: HashMap<i64, Vec<Knote>>,
@@ -61,6 +68,7 @@ struct State {
     // Port 0 while the new servicer is starting, or for the event manager.
     serving: HashMap<i64, u32>,
     owners: HashMap<i64, u32>,
+    sync_ipc: HashMap<(i64, u64), SyncIpcKnote>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -130,6 +138,42 @@ fn timer(e: &Ev) -> (Option<Instant>, Option<Duration>) {
 }
 
 const REQUEST: u32 = 0x1;
+const IGNORE_ESTALE: u32 = 0x100;
+const SYNC_IPC: u32 = 0x8000_0000;
+const UPDATE_QOS: u32 = 0x10;
+const DISCOVER_OWNER: u32 = 0x80;
+
+fn sync_ipc(s: &mut State, kq: i64, e: &mut Ev) -> i32 {
+    let key = (kq, e.ident);
+    if e.ext[1] != 0 {
+        // The guest address can disappear during handoff. Copy it without faulting the emulator.
+        let mut value = 0u64;
+        let local = libc::iovec { iov_base: std::ptr::from_mut(&mut value).cast(), iov_len: 8 };
+        let remote = libc::iovec { iov_base: e.ext[1] as *mut libc::c_void, iov_len: 8 };
+        if unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) } != 8 {
+            return 14; // EFAULT
+        }
+        let expected = std::mem::replace(&mut e.ext[3], value);
+        if let Some(knote) = s.sync_ipc.get_mut(&key) { knote.value = value; }
+        if value & e.ext[2] != expected & e.ext[2] {
+            return if e.fflags & IGNORE_ESTALE != 0 { 0 } else { 70 };
+        }
+    }
+    if e.flags & EV_DELETE != 0 {
+        return if s.sync_ipc.remove(&key).is_some() { 0 } else { 2 };
+    }
+    let port = u32::try_from(e.ident).ok().and_then(crate::ipc::sync_ipc_port);
+    if let Some(knote) = s.sync_ipc.get(&key) {
+        if port == Some(knote.port) { return 0; }
+        // A vanished or replaced right no longer refers to the original attachment.
+        s.sync_ipc.remove(&key);
+    }
+    if e.flags & EV_ADD == 0 { return 2; }
+    if e.flags & EV_DISABLE == 0 || e.fflags & (UPDATE_QOS | DISCOVER_OWNER) != 0 { return 22; }
+    let Some(port) = port else { return 2 };
+    s.sync_ipc.insert(key, SyncIpcKnote { port, value: e.ext[3] });
+    0
+}
 
 fn redrive_request(list: &mut [Knote], kq: i64) {
     if let Some(k) = list.iter_mut().find(|k| k.ev.filter == WORKLOOP && k.ev.ident == kq as u64 && k.ev.fflags & REQUEST != 0 && k.enabled) {
@@ -157,19 +201,17 @@ pub fn thread_exited(port: u32) {
 
 /// A workloop change (after iDroid's apply_workloop): thread requests, and the sync waits and wakes
 /// of dispatch_sync. Err(ident): wait until that sync knote is woken or deleted.
-fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
+fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
     const SYNC_WAIT: u32 = 0x4;
     const SYNC_WAKE: u32 = 0x8;
-    const IGNORE_ESTALE: u32 = 0x100;
     const INTERMEDIATE: u32 = 0x200;
     const END_OWNERSHIP: u32 = 0x20;
-    const DISCOVER_OWNER: u32 = 0x80;
+    if e.fflags & SYNC_IPC != 0 { return Ok(sync_ipc(s, kq, e)); }
     if e.fflags & INTERMEDIATE != 0 { return Ok(0); } // a QoS hint only
     let current = (e.ext[1] != 0).then(|| unsafe { *(e.ext[1] as *const u64) });
     let stale = current.is_some_and(|cur| cur & e.ext[2] != e.ext[3] & e.ext[2]);
 
-    let previous = s.owners.get(&kq).copied();
-    let mut owner = previous;
+    let mut owner = s.owners.get(&kq).copied();
     if !stale && e.fflags & DISCOVER_OWNER != 0 {
         if let Some(name) = current.map(|cur| (cur as u32) & !3).filter(|&name| name != 0) {
             let Some(port) = crate::ipc::workloop_owner(name) else { return Ok(105) }; // EOWNERDEAD
@@ -196,13 +238,13 @@ fn workloop(s: &mut State, kq: i64, e: Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None });
             list.len() - 1
         }
     };
     let k = &mut list[i];
     if e.fflags & REQUEST != 0 {
-        k.ev = e;
+        k.ev = *e;
         k.enabled = true;
         // No QoS, or an owner found in the queue's drain lock (low 32 bits): parked, drives no thread.
         let owned = e.ext[1] != 0 && e.ext[3] & 0xffff_fffc != 0;
@@ -377,11 +419,13 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     let mut out = 0u64;
     let room = a[4];
     for i in 0..a[2] {
-        let e = read(n, a[1] + i * size);
+        let mut e = read(n, a[1] + i * size);
         if unsafe { super::TRACE } { log(&format!("  change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x} qos {:#x} ext {:x?}", e.ident, e.filter, e.flags, e.fflags, e.qos, e.ext)); }
         let s = g.as_mut().unwrap();
         let err = if e.filter == WORKLOOP {
-            match workloop(s, kq, e) {
+            let result = workloop(s, kq, &mut e);
+            if unsafe { super::TRACE } { log(&format!("  workloop {kq:#x} ident {:#x} result {result:?}", e.ident)); }
+            match result {
                 Ok(err) => err,
                 Err(ident) => {
                     // dispatch_sync: wait for the owner's SYNC_WAKE, or for the knote to go.
@@ -494,6 +538,9 @@ pub fn dump() {
             log(&format!("androk: knote kq {kq:#x} ident {:#x} filter {} flags {:#x} enabled {} inflight {}{port}", k.ev.ident, k.ev.filter, k.ev.flags, k.enabled, k.inflight));
         }
     }
+    for (&(kq, name), knote) in &s.sync_ipc {
+        log(&format!("androk: sync IPC knote kq {kq:#x} name {name:#x} port {} value {:#x}", knote.port, knote.value));
+    }
     log(&format!("androk: kevent serving {:?}, loops {:?}, poller {}", s.serving, s.loops, s.poller));
 }
 
@@ -505,10 +552,17 @@ pub fn returned(changes: u64, n: u64) {
     let serving = kq;
     let kq = match kq { 0 | MGR => -1, kq => kq };
     for i in 0..n.min(64) {
-        let e = read(374, changes + i * 72);
+        let mut e = read(374, changes + i * 72);
         if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
         // shortcut: a sync wait among a returning thread's changes does not wait (it is leaving).
-        if e.filter == WORKLOOP { let _ = workloop(s, kq, e); } else { change(s, kq, e); }
+        if e.filter == WORKLOOP {
+            let result = workloop(s, kq, &mut e);
+            if unsafe { super::TRACE } {
+                log(&format!("  return workloop {kq:#x} ident {:#x} ext {:x?} result {result:?}", e.ident, e.ext));
+            }
+        } else {
+            change(s, kq, e);
+        }
     }
     s.serving.remove(&serving);
     let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
