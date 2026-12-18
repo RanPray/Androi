@@ -602,6 +602,47 @@ tested on a phone: the next log should show whether launchd calls
 `move_member` (and whether it fails), and whether the service ports
 then get a nonzero `set` and get delivered.
 
+## Dec 19: the move_member test says no (22:20 log + CI stage3)
+
+`androi-logs-20261218-222039-6952177358022464707` (APK befbd2a3, CI
+run 50322767762) still stuck at the same point: 14 `SpringBoard
+startup request to port X expired in transit` (239988–244373), 24
+stuck transfers to launchd-owned ports (4845 `com.apple.coremedia.systemcontroller.xpc`
+9×, 4880 5×, 711 `com.apple.mediaremoted.xpc` 2× …), 8
+`FigXPCRemoteClientCreate failed -16155`, no `SBSpringBoardDidLaunch`.
+And the diagnostic answer: `androk: move_member` appears **zero** times
+in the log, so launchd never calls mach_port_move_member (trap 20).
+The port-set idea was wrong.
+
+The CI build of the same commit uploads the launchd run with `--trace`
+(artifact `androk-logs`, `stage3-launchd.log`, 194 MB), and it shows
+the same picture with full visibility:
+- launchd (pid 2434) calls neither move_member, insert_member nor
+  mach_port_allocate; only backboardd (2483) and init_data_protection
+  call them.
+- launchd's 138 distinct EVFILT_MACHPORT knotes are on IOKit/other
+  ports (0x1403 6242×, 0xe03 1171×); 6191 `return change … filter -8`
+  prove knotes do fire — but `kevent_id` always returns 0 events
+  (6876 calls).
+- CI also leaves 93 of 1867 transfers stuck on owner task 0. E.g. port
+  887 = `com.apple.identityservicesd.<…>` looked up by tccd (trace 1234
+  → reply rights (887,19)), then 235548 `Mach trace 1370 Transfer
+  queued … dest 887 owner task 0` — never delivered. launchd never
+  mentions port 887 in any syscall. The job identityservicesd (task 37)
+  runs and has checked in other names (884 arrived in task 37) but not
+  this one.
+So the 18:52/20:52 "port set" theory is dead; this is a reproducible
+CI bug (Linux, full trace) — the place to debug it next.
+
+What changed in this commit: no behaviour fix, only diagnostics for the
+next phone log, and a test fix.
+- `run::sys` trap 77: `mach_port_request_notification` now logs every
+  request whose id is not 69 (PORT_DESTROYED): CI launchd asks for
+  SEND_POSSIBLE (66) 151× and we never deliver it.
+- `ipc::tests` now serializes its two tests with a mutex: the new
+  move_member test and `host_info_round_trip` share the global kernel
+  and raced (2 of 5 full runs failed before).
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
