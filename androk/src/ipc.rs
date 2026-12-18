@@ -35,9 +35,11 @@ const SEND_INVALID_HEADER: u64 = 0x1000_0010;
 const RCV_INVALID_NAME: u64 = 0x1000_4002;
 const RCV_TIMED_OUT: u64 = 0x1000_4003;
 const RCV_TOO_LARGE: u64 = 0x1000_4004;
+const RCV_PORT_CHANGED: u64 = 0x1000_4006;
 const COMPLEX: u32 = 0x8000_0000;
 const MIG_BAD_ID: i32 = -303;
 const KERN_INVALID_ARGUMENT: i32 = 4;
+const PORT_RECEIVE: u8 = 16;
 const PORT_SEND: u32 = 17;
 const PORT_SEND_ONCE: u32 = 18;
 
@@ -50,7 +52,7 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, _p: u8, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 const NO_PERSONA: u32 = u32::MAX;
@@ -79,7 +81,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
             return k.next_port;
         }
     }
@@ -331,6 +333,8 @@ fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name
 
 /// A port whose receive right is gone: sends to it fail.
 const DEAD: i32 = -2;
+/// A receive right carried by an enqueued message, between the sender and receiver.
+const IN_TRANSIT: i32 = -3;
 
 /// The receive right `name` is destroyed (mach_port_destruct, mod_refs -1 on the receive right): its
 /// queued messages go, the send-once reply right of each gets MACH_NOTIFY_SEND_ONCE (as XNU's
@@ -342,8 +346,13 @@ pub fn destroy_receive(name: u32) {
     let _g = lock();
     let id = id_of(me(), name);
     if id == 0 { return; }
+    let p = &k().ports[id as usize];
+    if p.kobj != Kobj::None || p.recv_task != me() as i32 || p.set != 0 { return; }
+    destroy_receive_id(id);
+}
+
+fn destroy_receive_id(id: u32) {
     let p = &mut k().ports[id as usize];
-    if p.kobj != Kobj::None || p.set != 0 { return; }
     if p.pd != 0 {
         // MACH_NOTIFY_PORT_DESTROYED: the receive right and its queue go to the notify port's
         // receiver (launchd takes back a service port this way), not to death.
@@ -358,8 +367,11 @@ pub fn destroy_receive(name: u32) {
     let mut replies = Vec::new();
     while at != 0 {
         let next = unsafe { (*(at as *const MsgS)).next };
-        let h = unsafe { std::slice::from_raw_parts((at + 16) as *const u32, 6) };
-        if h[0] & 0x1f == PORT_SEND_ONCE && h[2] != 0 { replies.push(h[2]); }
+        let len = unsafe { (*(at as *const MsgS)).len } as usize;
+        let msg = unsafe { std::slice::from_raw_parts_mut((at + 16) as *mut u8, len) };
+        let reply = u32_at(msg, 8);
+        if u32_at(msg, 0) & 0x1f == PORT_SEND_ONCE && reply != 0 { replies.push(reply); }
+        discard_moved_rights(msg);
         shm::free(at as *mut u8);
         at = next;
     }
@@ -538,21 +550,28 @@ fn run(m: &Msg) -> u64 {
     if m.options & 2 == 0 { return 0; }
     // A receive waits until a message comes (on a shared futex), or for MACH_RCV_TIMEOUT's time.
     let end = (m.options & 0x100 != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
+    let mut waiting = false;
     loop {
-        let seq = {
+        let (id, seq) = {
             let _g = lock();
-            let id = id_of(me(), m.rcv_name);
-            if id == 0 || k().ports[id as usize].kobj != Kobj::None { return RCV_INVALID_NAME; }
+            let Some(id) = receive_id(m.rcv_name) else {
+                return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
+            };
             let p = &k().ports[id as usize];
             if p.head != 0 { return receive(m, id); }
-            p.seq.load(Acquire)
+            (id, p.seq.load(Acquire))
         };
         let left = match end {
             Some(e) => { let now = std::time::Instant::now(); if now >= e { return RCV_TIMED_OUT; } Some(e - now) }
             None => None,
         };
-        let p = &k().ports[id_of(me(), m.rcv_name) as usize];
-        shm::wait(&p.seq, seq, left);
+        let port = &k().ports[id as usize];
+        if !waiting && TRACE.load(Relaxed) && port.special_reply {
+            let tid = unsafe { libc::gettid() };
+            log(&format!("androk: Mach reply wait tid {tid} name {:#x} port {id} options {:#x}", m.rcv_name, m.options));
+        }
+        waiting = true;
+        shm::wait(&port.seq, seq, left);
     }
 }
 
@@ -657,7 +676,7 @@ fn localize(msg: &mut [u8], t: usize) {
     descriptors(msg, |kind, d| match kind {
         0 => {
             let id = u32_at(d, 0);
-            if d[10] == 16 && id != 0 { k().ports[id as usize].recv_task = t as i32; } // MOVE_RECEIVE: the receiver owns the port now
+            if d[10] == PORT_RECEIVE && id != 0 { finish_receive_move(id, t); }
             let right = received_right(d[10]);
             let name = name_in_right(t, id, right == 18);
             put32(d, 0, name);
@@ -674,7 +693,12 @@ fn localize(msg: &mut [u8], t: usize) {
             let (b, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
             let right = received_right(d[10]);
             let once = right == 18;
-            if d[10] == 16 && b != 0 { for i in 0..n as usize { let id = unsafe { *(b as *const u32).add(i) }; if id != 0 { k().ports[id as usize].recv_task = t as i32; } } }
+            if d[10] == PORT_RECEIVE && b != 0 {
+                for i in 0..n as usize {
+                    let id = unsafe { *(b as *const u32).add(i) };
+                    if id != 0 { finish_receive_move(id, t); }
+                }
+            }
             let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { let name = name_in_right(t, unsafe { *(b as *const u32).add(i) }, once); unsafe { *(at as *mut u32).add(i) = name }; note_right(t, name, right as u32); }).unwrap_or(0) } else { 0 };
             d[10] = right;
             shm::free(b as *mut u8);
@@ -705,15 +729,99 @@ fn descriptors(msg: &mut [u8], mut f: impl FnMut(u8, &mut [u8])) {
     }
 }
 
+/// Detach the port from its source task's set and recover its queued messages.
+fn detach_moved_port(id: u32) {
+    let ports = &mut k().ports;
+    let set = std::mem::take(&mut ports[id as usize].set);
+    if set == 0 || set == id { return; }
+    let mut node = ports[set as usize].head;
+    let mut prev = 0;
+    while node != 0 {
+        let msg = unsafe { &mut *(node as *mut MsgS) };
+        let next = msg.next;
+        let dest = unsafe { *((node + 16 + 12) as *const u32) };
+        if dest == id {
+            let queue = &mut ports[set as usize];
+            if prev == 0 { queue.head = next; } else { unsafe { (*(prev as *mut MsgS)).next = next; } }
+            if queue.tail == node { queue.tail = prev; }
+            queue.count -= 1;
+
+            let port = &mut ports[id as usize];
+            msg.next = 0;
+            if port.tail == 0 { port.head = node; } else { unsafe { (*(port.tail as *mut MsgS)).next = node; } }
+            port.tail = node;
+            port.count += 1;
+        } else {
+            prev = node;
+        }
+        node = next;
+    }
+}
+
+fn begin_receive_move(id: u32, sender: i32, carrier: u32, msg_id: u32) {
+    if id == 0 { return; }
+    let port = &k().ports[id as usize];
+    if port.kobj != Kobj::None || port.recv_task != sender { return; }
+    detach_moved_port(id);
+    let port = &mut k().ports[id as usize];
+    port.recv_task = IN_TRANSIT;
+    port.trace_move = TRACE.load(Relaxed);
+    port.seq.fetch_add(1, Release);
+    shm::wake_all(&port.seq);
+    if port.trace_move {
+        log(&format!("androk: Mach receive right {id} left task {sender} in message {msg_id} to port {carrier}"));
+    }
+}
+
+fn finish_receive_move(id: u32, receiver: usize) {
+    let port = &mut k().ports[id as usize];
+    port.recv_task = receiver as i32;
+    if std::mem::take(&mut port.trace_move) {
+        log(&format!("androk: Mach receive right {id} arrived in task {receiver}"));
+    }
+}
+
+fn moved_rights(msg: &mut [u8], mut visit: impl FnMut(u32)) {
+    if u32_at(msg, 0) & COMPLEX == 0 { return; }
+    descriptors(msg, |kind, d| {
+        if d[10] != PORT_RECEIVE { return; }
+        match kind {
+            0 => visit(u32_at(d, 0)),
+            2 => {
+                let addr = u64::from_le_bytes(d[0..8].try_into().unwrap());
+                let count = u32_at(d, 12) as usize;
+                if addr != 0 {
+                    for i in 0..count {
+                        visit(unsafe { *(addr as *const u32).add(i) });
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn discard_moved_rights(msg: &mut [u8]) {
+    moved_rights(msg, |id| {
+        if id != 0 && k().ports[id as usize].recv_task == IN_TRANSIT {
+            destroy_receive_id(id);
+        }
+    });
+}
+
 /// Queues a message (global form) on port id, with the lock held.
 fn enqueue(id: u32, msg: Vec<u8>) { enqueue_from(id, msg, me() as i32) }
 
-fn enqueue_from(id: u32, msg: Vec<u8>, sender: i32) {
+fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
+    if id == 0 || k().ports[id as usize].kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
+    let Some(b) = shm::alloc(16 + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
+    if sender >= 0 {
+        let msg_id = u32_at(&msg, 20);
+        moved_rights(&mut msg, |port| begin_receive_move(port, sender, id, msg_id));
+    }
     // A member of a port set: its messages are received from the set.
     let id = match k().ports[id as usize].set { 0 => id, s => s };
     let p = &mut k().ports[id as usize];
-    if id == 0 || p.kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
-    let Some(b) = shm::alloc(16 + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
     unsafe {
         let m = &mut *(b as *mut MsgS);
         m.next = 0;
@@ -741,7 +849,12 @@ fn receive(m: &Msg, id: u32) -> u64 {
         // header with the trailer). Without it the message is lost.
         if m.options & 4 != 0 {
             if m.rcv_size >= 8 { unsafe { *((m.buf + 4) as *mut u32) = len + tsize } }
-        } else { unlink(p); shm::free(first as *mut u8); }
+        } else {
+            unlink(p);
+            let msg = unsafe { std::slice::from_raw_parts_mut((first as *mut u8).add(16), len as usize) };
+            discard_moved_rights(msg);
+            shm::free(first as *mut u8);
+        }
         return RCV_TOO_LARGE;
     }
     unlink(p);
@@ -787,17 +900,23 @@ pub fn queue_info(name: u32) -> (u32, u32, u32) {
     (p.count, p.set, if p.set != 0 { k().ports[p.set as usize].count } else { 0 })
 }
 
+fn receive_id(name: u32) -> Option<u32> {
+    let task = me();
+    let id = id_of(task, name);
+    let port = &k().ports[id as usize];
+    (id != 0 && port.kobj == Kobj::None && port.recv_task == task as i32).then_some(id)
+}
+
 pub fn pending(name: u32) -> bool {
     let _g = lock();
-    let id = id_of(me(), name);
-    id != 0 && k().ports[id as usize].head != 0
+    receive_id(name).is_some_and(|id| k().ports[id as usize].head != 0)
 }
 
 /// Receives the first message into buf (kevent's MACH_RCV_MSG): the result code and the size used.
 pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32) {
     let _g = lock();
-    let id = id_of(me(), name);
-    if id == 0 || k().ports[id as usize].head == 0 { return (RCV_TIMED_OUT, 0); }
+    let Some(id) = receive_id(name) else { return (RCV_TIMED_OUT, 0) };
+    if k().ports[id as usize].head == 0 { return (RCV_TIMED_OUT, 0); }
     let m = Msg { options, buf, send_size: 0, rcv_size: size, rcv_name: name, header: [0; 6], timeout_ms: 0 };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((options >> 24) & 7) as usize];
     // Too large: the size to ask for, from the message still queued.
@@ -1250,6 +1369,34 @@ mod tests {
         assert_eq!((out[5], out[7] != 0), (69, true));
         buf[..7].copy_from_slice(&[19, 28, svc, 0, 0, 80, 0]);
         assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
+
+        // A right in transit still accepts sends. The old port set must relinquish queued messages.
+        let (moved, set, carrier) = (new_port(), new_port(), new_port());
+        assert!(set_member(moved, set, true));
+        buf[..7].copy_from_slice(&[19, 28, moved, 0, 0, 81, 1]);
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
+        assert!(pending(set));
+        buf[..10].copy_from_slice(&[COMPLEX | 19, 40, carrier, 0, 0, 82, 1, moved, 0, 16 << 16]);
+        assert_eq!(mach_msg([p, 1, 40, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(port_type(moved), Some(0x1_0000));
+        assert!(!pending(set));
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, moved as u64, 0, 0, 0]), RCV_INVALID_NAME);
+        buf[..7].copy_from_slice(&[19, 28, moved, 0, 0, 83, 2]);
+        assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, carrier as u64, 0, 0, 0]), 0);
+        assert_eq!(out[7], moved);
+        assert_eq!(port_type(moved), Some(0x3_0000));
+        for (msg_id, value) in [(81, 1), (83, 2)] {
+            assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, moved as u64, 0, 0, 0]), 0);
+            assert_eq!((out[5], out[6]), (msg_id, value));
+        }
+
+        // A carrier discarded before copyout destroys the in-transit receive right.
+        let (moved, carrier) = (new_port(), new_port());
+        buf[..10].copy_from_slice(&[COMPLEX | 19, 40, carrier, 0, 0, 84, 1, moved, 0, 16 << 16]);
+        assert_eq!(mach_msg([p, 1, 40, 0, 0, 0, 0, 0]), 0);
+        destroy_receive(carrier);
+        assert_eq!(port_type(moved), Some(0x10_0000));
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };

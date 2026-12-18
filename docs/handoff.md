@@ -345,6 +345,29 @@ lock is held and delivery after the live lock clears. The log does not capture
 when the live drain lock for the hung request cleared. Check on the phone
 whether this workloop resumes and whether the Apple logo is dismissed.
 
+## Dec 18 phone test after keeping workloop requests pending
+
+In `androi-logs-20261218-103506-3397842651801303792.zip`, SpringBoard PID
+22321 reaches several successful workloop wakeups. The late hang is on
+workloop `0x286154600`, whose drain lock is owned by port `0x1803`
+(androk.log lines 144186–144202). The dump identifies that owner as TID 22438
+and shows it in `mach_msg2_trap` (72671–72676). Its stack address range traces
+to an XPC check-in taking a MOVE_RECEIVE descriptor for `0x2d03` to launchd
+(3272–3278). Later XPC sends to that port still report SpringBoard itself
+as the receiver, including the synchronous request with reply port `0x1d03`
+(3377–3380). This does not establish whether launchd read the carrier or
+whether a reply was sent.
+
+The IPC change moves the receive right into transit when the carrier is queued.
+The source can send but cannot receive on that port while the right is in
+transit. Existing messages are recovered from the source port set, receive
+ownership changes on copyout, and discarding the carrier releases its
+in-transit receive rights. The regression test covers sends before and during
+transit and FIFO receive after copyout, plus a discarded carrier. Follow the
+port's global ID in `Mach receive right ... left/arrived` and the owner's TID
+in `Mach reply wait` in the next phone log. Whether this clears the boot
+hang still requires a phone run.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
