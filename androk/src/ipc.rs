@@ -50,7 +50,7 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, _p: [u8; 2], recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, _p: u8, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 const NO_PERSONA: u32 = u32::MAX;
@@ -79,7 +79,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
             return k.next_port;
         }
     }
@@ -388,6 +388,33 @@ pub fn kernel_notify(id: u32) {
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
+
+/// A special reply port can accept a workloop attachment through a send-once right.
+pub fn new_special_reply_port() -> u32 {
+    let _g = lock();
+    let name = recv_port();
+    let id = id_of(me(), name);
+    if id != 0 { k().ports[id as usize].special_reply = true; }
+    name
+}
+
+/// Resolve the Mach object that a sync-IPC knote attaches to.
+pub fn sync_ipc_port(name: u32) -> Option<u32> {
+    let _g = lock();
+    let task = me();
+    let id = id_of(task, name);
+    let port = &k().ports[id as usize];
+    if id == 0 || port.used == 0 || port.kobj != Kobj::None || port.recv_task < 0 {
+        return None;
+    }
+    let send_once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
+    if port.special_reply {
+        send_once.then_some(id)
+    } else {
+        (!send_once && port.recv_task == task as i32).then_some(id)
+    }
+}
+
 
 /// mach_port_construct's context: the receiver reads it back in the trailer.
 pub fn new_port_ctx(ctx: u64) -> u32 { let _g = lock(); let n = recv_port(); let id = id_of(me(), n); k().ports[id as usize].ctx = ctx; n }

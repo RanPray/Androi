@@ -342,7 +342,8 @@ fn iokit_trap(a: [u64; 8]) -> u64 {
 fn mach(n: u64, a: [u64; 8]) -> u64 {
     const OK: u64 = 0;
     match n {
-        26 | 50 => new_port(), // mach_reply_port, thread_get_special_reply_port
+        26 => new_port(), // mach_reply_port
+        50 => crate::ipc::new_special_reply_port(), // thread_get_special_reply_port
         100 => iokit_trap(a),
         27 => super::thread::port() as u64,
         28 => ipc::TASK as u64,
