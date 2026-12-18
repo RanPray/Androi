@@ -368,6 +368,22 @@ port's global ID in `Mach receive right ... left/arrived` and the owner's TID
 in `Mach reply wait` in the next phone log. Whether this clears the boot
 hang still requires a phone run.
 
+## Correlating the blocked Mach request across processes
+
+Grep the next phone log for `Mach trace`, then use the trace number and TID
+from the workloop owner's `Reply wait` line. A synchronous request sent by a
+traced process and its special-port reply share a number across processes.
+`queued` identifies the sender, global destination, queue and receiver task.
+`delivered` identifies the receiving task. Buffer failures, discards and
+receive timeouts are also logged. A traced MOVE_RECEIVE carrier gets its own
+transfer number. Match its destination and the global receive-right ID from
+the existing `Mach receive right ... left/arrived` lines.
+
+The correlation follows messages through shared androk IPC, including servers
+with their syscall trace disabled. It records header metadata only. A reply
+wait without a tagged request appears with number zero. The new trace does not
+change the guest-visible message or its scheduling.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log

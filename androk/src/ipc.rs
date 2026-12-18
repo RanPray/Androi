@@ -52,20 +52,29 @@ const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32, trace_request: u32 }
 #[repr(C)]
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
+struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
 /// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Entry { off: u64, size: u64 }
 const MAXE: usize = 4096;
+#[repr(u8)]
+#[derive(Clone, Copy, Debug)]
+enum TraceKind { Request, Reply, Transfer }
+
 #[repr(C)]
-struct MsgS { next: u64, len: u32, sender: i32 } // sender: task index, -1 = the kernel
+#[derive(Clone, Copy)]
+struct MsgTrace { number: u32, kind: TraceKind }
+
+#[repr(C)]
+struct MsgS { next: u64, len: u32, sender: i32, trace: MsgTrace } // sender: task index, -1 = the kernel
+const MSG_HEADER: usize = std::mem::size_of::<MsgS>();
 
 fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
 fn lock() -> shm::Guard<'static> { k().lock.lock() }
@@ -81,7 +90,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.set = 0; p.pd = 0; p.trace_request = 0;
             return k.next_port;
         }
     }
@@ -368,7 +377,9 @@ fn destroy_receive_id(id: u32) {
     while at != 0 {
         let next = unsafe { (*(at as *const MsgS)).next };
         let len = unsafe { (*(at as *const MsgS)).len } as usize;
-        let msg = unsafe { std::slice::from_raw_parts_mut((at + 16) as *mut u8, len) };
+        let msg = unsafe { std::slice::from_raw_parts_mut((at as *mut u8).add(MSG_HEADER), len) };
+        let trace = unsafe { (*(at as *const MsgS)).trace };
+        trace_message(trace, "discarded: receive right destroyed", id, msg);
         let reply = u32_at(msg, 8);
         if u32_at(msg, 0) & 0x1f == PORT_SEND_ONCE && reply != 0 { replies.push(reply); }
         discard_moved_rights(msg);
@@ -552,26 +563,34 @@ fn run(m: &Msg) -> u64 {
     let end = (m.options & 0x100 != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
     let mut waiting = false;
     loop {
-        let (id, seq) = {
+        let (id, seq, trace_request, special_reply) = {
             let _g = lock();
             let Some(id) = receive_id(m.rcv_name) else {
                 return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
             };
             let p = &k().ports[id as usize];
             if p.head != 0 { return receive(m, id); }
-            (id, p.seq.load(Acquire))
+            (id, p.seq.load(Acquire), p.trace_request, p.special_reply)
         };
         let left = match end {
-            Some(e) => { let now = std::time::Instant::now(); if now >= e { return RCV_TIMED_OUT; } Some(e - now) }
+            Some(e) => {
+                let now = std::time::Instant::now();
+                if now >= e {
+                    if trace_request != 0 {
+                        log(&format!("androk: Mach trace {trace_request} Reply timed out on port {id}"));
+                    }
+                    return RCV_TIMED_OUT;
+                }
+                Some(e - now)
+            }
             None => None,
         };
-        let port = &k().ports[id as usize];
-        if !waiting && TRACE.load(Relaxed) && port.special_reply {
+        if !waiting && TRACE.load(Relaxed) && special_reply {
             let tid = unsafe { libc::gettid() };
-            log(&format!("androk: Mach reply wait tid {tid} name {:#x} port {id} options {:#x}", m.rcv_name, m.options));
+            log(&format!("androk: Mach trace {trace_request} Reply wait tid {tid} name {:#x} port {id} options {:#x}", m.rcv_name, m.options));
         }
         waiting = true;
-        shm::wait(&port.seq, seq, left);
+        shm::wait(&k().ports[id as usize].seq, seq, left);
     }
 }
 
@@ -739,7 +758,7 @@ fn detach_moved_port(id: u32) {
     while node != 0 {
         let msg = unsafe { &mut *(node as *mut MsgS) };
         let next = msg.next;
-        let dest = unsafe { *((node + 16 + 12) as *const u32) };
+        let dest = unsafe { *((node as *const u8).add(MSG_HEADER + 12) as *const u32) };
         if dest == id {
             let queue = &mut ports[set as usize];
             if prev == 0 { queue.head = next; } else { unsafe { (*(prev as *mut MsgS)).next = next; } }
@@ -809,16 +828,57 @@ fn discard_moved_rights(msg: &mut [u8]) {
     });
 }
 
+/// The special reply port is reserved for a single synchronous call. Keep its request
+/// number in shared IPC state so the server can log the reply without enabling its syscall trace.
+fn message_trace(id: u32, msg: &[u8], sender: i32, moved: bool) -> MsgTrace {
+    let kernel = k();
+    let number = kernel.ports[id as usize].trace_request;
+    if number != 0 && (u32_at(msg, 0) >> 8) & 0x1f == PORT_SEND_ONCE {
+        return MsgTrace { number, kind: TraceKind::Reply };
+    }
+    if sender >= 0 && TRACE.load(Relaxed) {
+        let reply = u32_at(msg, 8);
+        if reply != 0 && kernel.ports[reply as usize].special_reply && u32_at(msg, 0) & 0x1f == PORT_SEND_ONCE {
+            kernel.next_trace = kernel.next_trace.wrapping_add(1).max(1);
+            kernel.ports[reply as usize].trace_request = kernel.next_trace;
+            return MsgTrace { number: kernel.next_trace, kind: TraceKind::Request };
+        }
+        if moved {
+            kernel.next_trace = kernel.next_trace.wrapping_add(1).max(1);
+            return MsgTrace { number: kernel.next_trace, kind: TraceKind::Transfer };
+        }
+    }
+    MsgTrace { number: 0, kind: TraceKind::Request }
+}
+
+fn trace_message(trace: MsgTrace, action: &str, queue: u32, msg: &[u8]) {
+    if trace.number == 0 { return; }
+    let dest = u32_at(msg, 12);
+    let owner = k().ports.get(dest as usize).map_or(-1, |port| port.recv_task);
+    let reply = u32_at(msg, 8);
+    let msg_id = u32_at(msg, 20);
+    let tid = unsafe { libc::gettid() };
+    log(&format!(
+        "androk: Mach trace {} {:?} {action} msg {msg_id:#x} task {} tid {tid} dest {dest} owner task {owner} queue {queue} reply {reply}",
+        trace.number, trace.kind, task(),
+    ));
+}
+
 /// Queues a message (global form) on port id, with the lock held.
 fn enqueue(id: u32, msg: Vec<u8>) { enqueue_from(id, msg, me() as i32) }
 
 fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
     if id == 0 || k().ports[id as usize].kobj != Kobj::None { log(&format!("androk: message to port id {id} dropped (not a receive right)")); return; }
-    let Some(b) = shm::alloc(16 + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
+    let Some(b) = shm::alloc(MSG_HEADER + msg.len()) else { log("androk: kernel memory full, message dropped"); return };
+    let mut moved = false;
     if sender >= 0 {
         let msg_id = u32_at(&msg, 20);
-        moved_rights(&mut msg, |port| begin_receive_move(port, sender, id, msg_id));
+        moved_rights(&mut msg, |port| {
+            moved |= port != 0;
+            begin_receive_move(port, sender, id, msg_id);
+        });
     }
+    let trace = message_trace(id, &msg, sender, moved);
     // A member of a port set: its messages are received from the set.
     let id = match k().ports[id as usize].set { 0 => id, s => s };
     let p = &mut k().ports[id as usize];
@@ -827,13 +887,15 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
         m.next = 0;
         m.len = msg.len() as u32;
         m.sender = sender;
-        std::ptr::copy_nonoverlapping(msg.as_ptr(), b.add(16), msg.len());
+        m.trace = trace;
+        std::ptr::copy_nonoverlapping(msg.as_ptr(), b.add(MSG_HEADER), msg.len());
     }
     if p.tail != 0 { unsafe { (*(p.tail as *mut MsgS)).next = b as u64 } } else { p.head = b as u64; }
     p.tail = b as u64;
     p.count += 1;
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
+    trace_message(trace, "queued", id, &msg);
     unsafe { ON_QUEUE() };
 }
 
@@ -841,25 +903,34 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) {
 fn receive(m: &Msg, id: u32) -> u64 {
     let p = &mut k().ports[id as usize];
     let first = p.head as *mut MsgS;
-    let (len, sender) = unsafe { ((*first).len, (*first).sender) };
+    let (len, sender, trace) = unsafe { ((*first).len, (*first).sender, (*first).trace) };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((m.options >> 24) & 7) as usize];
     let unlink = |p: &mut PortS| { p.head = unsafe { (*first).next }; if p.head == 0 { p.tail = 0; } p.count -= 1; };
     if len + tsize > m.rcv_size {
         // MACH_RCV_LARGE: the message stays queued and msgh_size says the size to ask for (the
         // header with the trailer). Without it the message is lost.
+        let msg = unsafe { std::slice::from_raw_parts_mut((first as *mut u8).add(MSG_HEADER), len as usize) };
         if m.options & 4 != 0 {
+            trace_message(trace, "kept queued: receive buffer too small", id, msg);
             if m.rcv_size >= 8 { unsafe { *((m.buf + 4) as *mut u32) = len + tsize } }
         } else {
             unlink(p);
-            let msg = unsafe { std::slice::from_raw_parts_mut((first as *mut u8).add(16), len as usize) };
+            trace_message(trace, "discarded: receive buffer too small", id, msg);
             discard_moved_rights(msg);
             shm::free(first as *mut u8);
         }
         return RCV_TOO_LARGE;
     }
     unlink(p);
-    let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(16), len as usize) }.to_vec();
+    let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) }.to_vec();
     shm::free(first as *mut u8);
+    trace_message(trace, "delivered", id, &msg);
+    if matches!(trace.kind, TraceKind::Reply) {
+        let dest = u32_at(&msg, 12) as usize;
+        if let Some(port) = k().ports.get_mut(dest) {
+            if port.trace_request == trace.number { port.trace_request = 0; }
+        }
+    }
     let before = (TRACE.load(Relaxed) && sender >= 0).then(|| port_descs(&mut msg.clone()));
     localize(&mut msg, me());
     if let Some(b) = before {
@@ -1397,6 +1468,34 @@ mod tests {
         assert_eq!(mach_msg([p, 1, 40, 0, 0, 0, 0, 0]), 0);
         destroy_receive(carrier);
         assert_eq!(port_type(moved), Some(0x10_0000));
+
+        // The server can enqueue a tagged reply with its own syscall trace disabled.
+        let (server, reply) = (new_port(), new_special_reply_port());
+        buf[..6].copy_from_slice(&[19 | 21 << 8, 24, server, reply, 0, 85]);
+        let was_tracing = TRACE.swap(true, Relaxed);
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), 0);
+        TRACE.store(false, Relaxed);
+        let request_number = {
+            let _g = lock();
+            let queued = k().ports[id_of(me(), server) as usize].head as *const MsgS;
+            let trace = unsafe { (*queued).trace };
+            assert!(matches!(trace.kind, TraceKind::Request));
+            assert_ne!(trace.number, 0);
+            trace.number
+        };
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, server as u64, 0, 0, 0]), 0);
+        buf[..6].copy_from_slice(&[18, 24, out[2], 0, 0, 86]);
+        assert_eq!(mach_msg([p, 1, 24, 0, 0, 0, 0, 0]), 0);
+        {
+            let _g = lock();
+            let queued = k().ports[id_of(me(), reply) as usize].head as *const MsgS;
+            let trace = unsafe { (*queued).trace };
+            assert!(matches!(trace.kind, TraceKind::Reply));
+            assert_eq!(trace.number, request_number);
+        }
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, reply as u64, 0, 0, 0]), 0);
+        TRACE.store(was_tracing, Relaxed);
+        assert_eq!(k().ports[id_of(me(), reply) as usize].trace_request, 0);
 
         // Semaphores: a signal lets one wait through; an empty one times out.
         let sem = { let _g = lock(); kernel_port(Kobj::Semaphore) };
