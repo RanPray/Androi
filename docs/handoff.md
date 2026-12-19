@@ -795,6 +795,61 @@ com.apple.mobile.lockdown (2642, signal 5 at 0x100a5079c, line 818742)
 and xpcproxy com.apple.audiomxd (3055, signal 5 at 0x18ab5f3fc, line
 989791). No `expired in transit` lines.
 
+## Dec 20: phone test of the kevent_id poll fix (log 23:35, build 85d71942+c12dcb97)
+
+Phone log `androi-logs-20261219-233543-6279167684686778233` (APK from
+CI run 50507891655): still no `SBSpringBoardDidLaunch`, but the fix
+works on the phone and the boot gets to a new stall.
+
+- `kevent_id` returns events now: 1 nonzero return in the SB trace
+  (48317 `[9065] kevent_id(0x286157c80, 0x287392b80, 0x1,
+  0x28738a3b8) = 0x1`, the MACHPORT event 0x7603 port 18050 fired at
+  48316).
+- 101 peek fires on launchd's kq 0x284d13470 (330 peek adds). Boot
+  reaches the BootUI shell change at 16:30:20 (backboardd
+  `systemShellChangedWithPrimary: SpringBoard.9065`), Apple logo
+  overlay still there.
+- 158 processes started; time 16:29:51–16:35:43. Two guest crashes:
+  xpcproxy com.apple.mDNSResponder.reloaded (11095, signal 11 pc 0x0)
+  and xpcproxy com.apple.audiomxd (9948, signal 5 at 0x18ab5f3fc).
+  No `expired in transit`.
+
+The new stall: SpringBoard's main thread (9065) blocks on
+`ulock_wait2(0x1000002, 0x1ed76efc8, 0x2002)` at line 47477
+(16:30:21) and is still there in the 200 s thread dump (105804):
+`guest call 544 tid 9065 … wait: ulock op 0x1000002 addr 0x1ed76efc8
+expected 0x2002`. That dump shows only 3 SB threads: main (above),
+9940 waiting `Mach receive name 0x2403 options 0x40700420e` (a reply
+port), and 9119. 9940 is the servicer of workloop 0x286157200
+(`servicers {286157200: 2003}`) and has been waiting for the reply to
+message 114 it sent to lsd port 18465 (`41073 send id 1073741824 to
+0x1ae03 (port 18465, receiver pid 9312), reply 0x2403`; the lsd side
+knote `41082 knote MACHPORT kq 0x2860d9c80 ident 0x10003 port 18465
+queue 1` never fires).
+
+That knote's kq 0x2860d9c80 is stuck being "served": its last fire is
+20069 (`knote MACHPORT fires kq 0x2860d9c80 ident 0x7303 port 11505`)
+and 22 later adds on the same kq (queue 1) never fire. That is the
+poller's `serving` gate: after the poller starts a kevent-thread for a
+workloop it skips that workloop (kqs filter) until the thread calls
+`workq_kernreturn` (returned() clears `serving`). If the guest
+libdispatch worker blocks in a sync wait (mach receive / ulock) it
+never returns, so no more events reach that workloop — XNU instead
+arms the return-to-kernel AST (R2K) for the servicer thread and the
+thread re-polls when its syscall returns. Same stuck servicers show in
+the other dumps: backboardd `servicers {286223000: 2103, 2860a9880:
+2a03}` (thread 9854 in receive 0x3303, thread 9304 in ulock), chronod
+`{28619ad00: 2a03, 284d14270: 3103}` (thread 9943 in receive 0x2c03,
+thread 10256 in ulock). The pre-fix log (06:52, logs_0652) also
+blocked SB main on the same ulock (line 22017, 0x1ed76efc8) but woke
+after ~3 min (30061); pre-fix log format has no knote lines so no
+service view there.
+
+Diagnostic in this commit (no behaviour change): `ANDROK_DUMP_FOR` gets
+`/lsd:200` (rust/src/ios.rs) so the next phone log shows lsd's threads
+and the wait of the stuck servicer of kq 0x2860d9c80 (the lsd is not
+traced: only SpringBoard,chronod are). Not tested on a phone.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
