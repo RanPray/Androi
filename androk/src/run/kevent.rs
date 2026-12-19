@@ -504,7 +504,22 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     }
     drop(g);
     wake();
-    if out > 0 || flags & ERROR_EVENTS != 0 || room == 0 || workq || n == 375 { return Ok(out); }
+    if n == 375 {
+        // As XNU's kevent_internal: with KEVENT_FLAG_ERROR_EVENTS (libdispatch's flush, 0x403) only
+        // change errors come back; without it and with events and room asked for (the workloop's
+        // event poll, 0x20401) the kqueue is scanned and ready events are returned at once.
+        if out > 0 || flags & ERROR_EVENTS != 0 || room == 0 { return Ok(out); }
+        let mut g = state();
+        // No serving or ownership gate: any thread bound to this workloop may poll its events.
+        let (mut buf, mut left) = (0, 0);
+        let got = collect(g.as_mut().unwrap(), kq, room as usize, &mut buf, &mut left, false);
+        if !got.is_empty() {
+            for (i, (e, _)) in got.iter().enumerate() { write(375, a[3] + i as u64 * size, e); }
+            return Ok(got.len() as u64);
+        }
+        return Ok(0);
+    }
+    if out > 0 || flags & ERROR_EVENTS != 0 || room == 0 || workq { return Ok(out); }
     // Wait for events, until the timeout (kevent, kevent64) or at once with KEVENT_FLAG_IMMEDIATE.
     let ts = match n { 363 => a[5], 369 => a[6], _ => 0 };
     let end = if flags & IMMEDIATE != 0 { Some(Instant::now()) } else if ts != 0 {
@@ -703,5 +718,54 @@ mod machport_tests {
         // A peek keeps MACH_RCV_SYNC_PEEK in its fflags; collect() is what hands the guest an event
         // with fflags 0 (nothing was received, so there is no receive result to report).
         assert_eq!(fired.fflags, 0x8000);
+    }
+
+    /// The workloop's event poll (kevent_id, flags 0x20401 = WORKLOOP|DYNAMIC_KQ_MUST_EXIST|IMMEDIATE)
+    /// must scan and return ready events, as XNU's kevent_internal does when ERROR_EVENTS is clear
+    /// and nevents > 0. launchd adds its demand knotes while the workloop has a servicer (a worker
+    /// thread is busy in userspace); the poller skips a loop it is serving, so only this path can
+    /// deliver the peek event before libdispatch deletes the source.
+    #[test]
+    fn kevent_id_poll_returns_ready_events() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let kq = 0x2000u64;
+        let port = crate::ipc::new_port();
+        {
+            let mut g = state();
+            let s = g.get_or_insert_with(State::default);
+            s.loops.insert(kq as i64);
+            // A servicer for the loop, as the poller sets while a kevent thread is out.
+            s.serving.insert(kq as i64, 0);
+        }
+        let peek = Ev {
+            ident: port as u64,
+            filter: MACHPORT,
+            flags: EV_ADD | EV_ENABLE | EV_DISPATCH | EV_UDATA_SPECIFIC | EV_VANISHED,
+            fflags: 0x8000, // MACH_RCV_SYNC_PEEK
+            qos: 0x8000_08ffu32 as i32,
+            ..Ev::default()
+        };
+        // Add through the guest entry point (the 0x403 flush call): only changes, no events.
+        let mut change_buf = [0u64; 9];
+        let c = change_buf.as_mut_ptr() as u64;
+        write(375, c, &peek);
+        let mut ev = [0u64; 3 * 9];
+        let r = kevent(375, [kq, c, 1, ev.as_mut_ptr() as u64, 2, 0, 0, 0x403]).expect("0x403 flush");
+        assert_eq!(r, 0); // ERROR_EVENTS: changes only, no event returned
+        // The message a client sends to the service port: header, then "w00t".
+        let mut msg = [0u32; 13];
+        msg[..6].copy_from_slice(&[19, 52, port, 0, 0, 0x7730_3074]);
+        assert_eq!(crate::ipc::mach_msg([msg.as_mut_ptr() as u64, 1, 52, 0, 0, 0, 0, 0]), 0);
+        // The poll: WORKLOOP|DYNAMIC_KQ_MUST_EXIST|IMMEDIATE, no ERROR_EVENTS, 16 events of room.
+        let mut out = [0u64; 16 * 9];
+        let n = kevent(375, [kq, 0, 0, out.as_mut_ptr() as u64, 16, 0, 0, 0x20401]).expect("0x20401 poll");
+        assert_eq!(n, 1, "the poll must return the ready peek event");
+        let e = read(375, out.as_ptr() as u64);
+        assert_eq!((e.ident, e.filter), (port as u64, MACHPORT));
+        // The knote fired once (EV_DISPATCH): a second poll has nothing.
+        let n = kevent(375, [kq, 0, 0, out.as_mut_ptr() as u64, 16, 0, 0, 0x20401]).expect("0x20401 poll again");
+        assert_eq!(n, 0);
+        state().as_mut().unwrap().serving.remove(&(kq as i64));
     }
 }
