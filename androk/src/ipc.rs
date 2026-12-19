@@ -1540,11 +1540,11 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The IPC tables are one process-wide kernel; the tests share them, so they run one at a time.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn host_info_round_trip() {
