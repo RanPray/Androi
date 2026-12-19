@@ -766,6 +766,35 @@ flags=0x20401) = 0x1` (or more) for launchd and fires of the peek
 knotes before their `0x186` deletes; then whether the bluetoothd demand
 job actually spawns from the queued `w00t`.
 
+### CI result of the fix (run 50507891655, commit 85d71942)
+
+`kevent_id` now returns events: 1526 nonzero returns in the launchd
+trace, e.g. 86861 `[2571] kevent_id(0x284d13420, 0x284cc6b80, 0x1,
+0x284cbe3b8) = 0x4`. The bluetoothd peek cycle now fires before the
+delete: 522556 `knote MACHPORT fires kq 0x284d13420 ident 0x15103 port
+1262 … sfflags 0x8000` then 522557 `kevent_id(0x284d13420, …) = 0x2`;
+684601/684602 fire ports 1262 and 1271 and the poll returns 0x2 right
+after (684603); same at 1374622/1374623 and 2387716/2387717. 99 peek
+fires on launchd's kq (was 61 in the partial of 50501543425), 1516
+`w00t` transfers with 1435 delivered (30 of 133 queued-on-task-0 never
+delivered; the previous partial had 47 of 90). 55 jobs spawned
+"because ipc (mach)". bluetoothd's 4 spawns are 1 "speculative" and 3
+"event publisher" — the demand message of port 1262 fires the peek but
+the queued `w00t` is still never received (no `recv id 1999646836 on
+port 1262`, the knote is later logged "has a message but is disabled",
+and no job names the demand as its reason). That is the next question,
+not this fix.
+
+The run still ends at the CI cgroup OOM: 16:01:01.220 `Memory cgroup
+out of memory: Killed process 4589 (exe) … shmem-rss:2643304kB`;
+4589 is pivtoken. 157 guest processes started (last: assetsd 4722),
+time span 15:59:55–16:01:00, still no `SBSpringBoardDidLaunch` (same as
+before; the BootUI overlay is an Apple Logo at 16:00:15 and SpringBoard
+is the system shell at 16:00:16/16:00:49). Guest crashes: xpcproxy
+com.apple.mobile.lockdown (2642, signal 5 at 0x100a5079c, line 818742)
+and xpcproxy com.apple.audiomxd (3055, signal 5 at 0x18ab5f3fc, line
+989791). No `expired in transit` lines.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
