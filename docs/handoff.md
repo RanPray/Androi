@@ -700,6 +700,72 @@ Not yet tested on a phone. The next CI log should be matched as
 ids above: if N is never one of them, the knote is on the wrong port;
 if it is, the knote is disabled/out or `pending` misses it.
 
+## Dec 19: kevent_id poll returned 0 events — the demand peek was starved (CI run 50501543425)
+
+CI run `50501543425` (commit `2a561890`, artifact `androk-logs`, partial
+deflate stream `stage3-partial.log`, 705k lines) gives the answer to the
+"peek knotes never fire" question: they do fire, but not while a kevent
+thread is servicing the workloop, and the `kevent_id` poll that would
+have delivered them returned 0 because androk's `kevent()` returned
+early for n == 375.
+
+The 16-port bluetoothd cycle (lines 516052–516519):
+
+- 516052 `service inactive: com.apple.bluetoothd`
+- 516062..516178 16 single-change `kevent_id(0x284d13420, …, 1, …,
+  flags=0x403)` adds `0x14c03`..`0x15a03` (ports 1271–1285); e.g.
+  516107/516108 `change … ident 0x15103 filter -8 flags 0x385 fflags
+  0x8000` / `knote MACHPORT kq 0x284d13420 ident 0x15103 port 1276 recv
+  task 0 queue 2 set 0 set queue 0 head 274947082000 flags 0x385 fflags
+  0x8000` — port 1276 already holds two `w00t` messages (queued at
+  246276 and 259218 by aonsensed 2781/task 42: `Mach trace … Transfer
+  queued msg 0x77303074 … dest 1276 owner task 0 queue 1276`).
+- 516424..516520 the `0x20401` drain (`kevent_id … nevents=16
+  data_out=0x284cb63b0 data_avail=0x284cbe3b0 flags=0x20401`) deletes
+  each of them with `flags 0x186` (e.g. 516480 `change … ident 0x15103
+  … flags 0x186`), after 516446 the first. Same 16 ports re-added at
+  676790–676922 and deleted 677300–677389 (port 1276 again queue 2,
+  port 1285 queue 1 at 676922).
+
+Why no fire in between: the workloop `0x284d13420` had a servicer from
+515516/515521 (a kevent thread started by `poller()`, which sets
+`s.serving`) until 516695 (`return change kq 0x284d13420 ident
+0x284d13420 filter -17 flags 0x7` — the thread returning via
+`workq_kernreturn`). `poller()` skips a loop that `serving`/`owners`
+has (`kqs` filter), so during the whole bluetoothd add/delete burst
+nothing collected the loop; fires resume at 516699/516702 (ports
+14/591) right after the return. A peek knote that was added when the
+loop was free does fire: port 1675 at 108470, port 2226 at 156608, port
+9239 at 425410, port 8659 at 441573 (added 441524 with queue 2). In
+every case the fire is from `collect()` in the poller, never from a
+`kevent_id` call: **no `kevent_id` call in the whole log returns a
+nonzero count** (all 0x0, 2717's included: 5991 `0x403` + 4229
+`0x20401` + 963 nchanges=2 + 7 + 3).
+
+XNU's `kevent_internal` (`bsd/kern/kern_event.c:8209`): when
+`KEVENT_FLAG_ERROR_EVENTS` is clear and `nevents > 0` and no change
+output was produced, `kqueue_scan` runs and returns ready events. That
+is exactly libdispatch's `0x20401` poll (`_dispatch_kq_drain` with
+`poll_for_events = !(flags & KEVENT_FLAG_ERROR_EVENTS)`); `0x403`
+(ERROR_EVENTS set) is the change-only flush. androk's `kevent()` did
+`if … n == 375 { return Ok(out); }` before the scan, so the poll always
+returned 0 and only the poller could deliver events — never while a
+servicer was out.
+
+Fix (this commit): `run::kevent::kevent` n == 375 now does what XNU
+does: with no change output, ERROR_EVENTS clear and room > 0 it runs
+`collect()` on the workloop's kqueue (no serving/ownership gate) and
+writes the events into the guest's eventlist, returning their count.
+New test `run::kevent::machport_tests::kevent_id_poll_returns_ready_events`:
+adds the peek knote through a `0x403` call, queues a `w00t` message,
+gets it from a `0x20401` poll while the loop has a servicer, and a
+second poll is empty. `cargo test --release`: 24 passed.
+
+Not yet tested on a phone. Next CI log should show `kevent_id(…,
+flags=0x20401) = 0x1` (or more) for launchd and fires of the peek
+knotes before their `0x186` deletes; then whether the bluetoothd demand
+job actually spawns from the queued `w00t`.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
