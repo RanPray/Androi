@@ -316,6 +316,12 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
+    if e.filter == MACHPORT {
+        // A MACHPORT knote names a port: say which port, so a queued message can be matched to it.
+        let (port, head, recv) = crate::ipc::peek(e.ident as u32);
+        let (count, set, set_count) = crate::ipc::queue_info(e.ident as u32);
+        log(&format!("androk: knote MACHPORT kq {kq:#x} ident {:#x} port {port} recv task {recv} queue {count} set {set} set queue {set_count} head {head} flags {:#x} fflags {:#x}", e.ident, e.flags, e.fflags));
+    }
     0
 }
 
@@ -326,8 +332,21 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
 const MGR: i64 = -2;
 fn is_manager(k: &Knote) -> bool { k.ev.qos & 0x0200_0000 != 0 }
 
+/// Ports already reported as holding a message their MACHPORT knote could not take.
+static BLOCKED: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
+
 fn ready(k: &Knote, now: Instant) -> Option<Ev> {
-    if !k.enabled || k.inflight { return None; }
+    if !k.enabled || k.inflight {
+        // A knote that has a message waiting but is not enabled (or is out with a thread) never
+        // fires; say so once per port, so a stuck demand message is not silent.
+        if k.ev.filter == MACHPORT && crate::ipc::pending(k.ev.ident as u32) {
+            let mut g = BLOCKED.lock().unwrap_or_else(|e| e.into_inner());
+            if g.get_or_insert_with(Default::default).insert(k.ev.ident) {
+                log(&format!("androk: knote MACHPORT ident {:#x} has a message but is {} (flags {:#x})", k.ev.ident, if k.inflight { "out with a thread" } else { "disabled" }, k.ev.flags));
+            }
+        }
+        return None;
+    }
     let mut e = k.ev;
     e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT | EV_VANISHED);
     match e.filter {
@@ -413,6 +432,10 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
             if r == 0 && at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
         } else if e.filter == MACHPORT {
             e.fflags = 0; // no receive asked (a peek): fflags is the receive's result, so none
+        }
+        if e.filter == MACHPORT {
+            let (port, head, recv) = crate::ipc::peek(e.ident as u32);
+            log(&format!("androk: knote MACHPORT fires kq {kq:#x} ident {:#x} port {port} recv task {recv} head {head} sfflags {:#x}", e.ident, list[i].ev.fflags));
         }
         let id = list[i].id;
         out.push((e, id));
@@ -644,5 +667,41 @@ mod workloop_tests {
         // The owner bits clear without a second kevent or END_OWNERSHIP notification.
         dq_state.set(owner & 3);
         assert!(ready(knote, Instant::now()).is_some());
+    }
+}
+
+#[cfg(test)]
+mod machport_tests {
+    use super::*;
+
+    /// launchd's demand knotes are EVFILT_MACHPORT with MACH_RCV_SYNC_PEEK: the knote must fire when
+    /// a client sends the bootstrap demand message to the service port, or the job never starts.
+    #[test]
+    fn peek_knote_fires_when_a_message_arrives() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut state = State::default();
+        let (kq, port) = (0x1000, crate::ipc::new_port());
+        let peek = Ev {
+            ident: port as u64,
+            filter: MACHPORT,
+            flags: EV_ADD | EV_ENABLE | EV_DISPATCH | EV_UDATA_SPECIFIC | EV_VANISHED,
+            fflags: 0x8000, // MACH_RCV_SYNC_PEEK
+            qos: 0x8000_08ffu32 as i32,
+            ..Ev::default()
+        };
+        assert_eq!(change(&mut state, kq, peek), 0);
+        assert!(ready(&state.kqs[&kq][0], Instant::now()).is_none()); // nothing queued yet
+
+        // The demand message a client sends to the service port: header, then "w00t".
+        let mut msg = [0u32; 13];
+        msg[..6].copy_from_slice(&[19, 52, port, 0, 0, 0x7730_3074]);
+        assert_eq!(crate::ipc::mach_msg([msg.as_mut_ptr() as u64, 1, 52, 0, 0, 0, 0, 0]), 0);
+
+        let fired = ready(&state.kqs[&kq][0], Instant::now()).expect("the peek knote must fire");
+        assert_eq!((fired.ident, fired.filter), (port as u64, MACHPORT));
+        // A peek keeps MACH_RCV_SYNC_PEEK in its fflags; collect() is what hands the guest an event
+        // with fflags 0 (nothing was received, so there is no receive result to report).
+        assert_eq!(fired.fflags, 0x8000);
     }
 }

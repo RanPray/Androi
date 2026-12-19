@@ -643,6 +643,63 @@ next phone log, and a test fix.
   move_member test and `host_info_round_trip` share the global kernel
   and raced (2 of 5 full runs failed before).
 
+## Dec 19: the demand knotes are peek knotes (06:52 log + CI stage3)
+
+`androi-logs-20261219-065203-3776066636842483403` (branch head f47ec318)
+is still stuck at the same point: 21 transfers stuck on `owner task 0`
+(4969 ×7, 5003 ×5, 709 ×2, 646, 5012, 18079, 32683, 625, 36737, 37333),
+launchd (pid 10381) asks for notification 66 (SEND_POSSIBLE) 240× and
+70 (NO_SENDERS) 3282× — every one `(not delivered)` — no
+`SBSpringBoardDidLaunch`. The new trap 20 log shows launchd makes no
+`move_member` call on the phone either, so the port-set theory stays dead.
+
+The CI launchd trace (artifact `androk-logs`, run 50322767762) adds the
+piece that was missing: launchd's per-service knotes are
+`EVFILT_MACHPORT` with **`fflags 0x8000` (MACH_RCV_SYNC_PEEK)** and
+`flags 0x385` (ADD|ENABLE|DISPATCH|UDATA_SPECIFIC|VANISHED) — 155 adds,
+140 deletes, 134 distinct idents. launchd is the only process in the log
+that uses a peek knote; every other process uses recv-mode knotes
+(`fflags 0x7000a0e`, MACH_RCV_MSG set).
+
+Correction to the previous section: the 7411 `return change … filter -8
+fflags 0x700080e` lines are **not** fires. `kevent::returned` logs the
+changes the guest hands back when a kevent thread returns (libdispatch
+re-arming its knotes), so those lines only say the IOKit knote (ident
+0x1403) is re-armed 7411 times. There is no line in the log that shows a
+peek knote firing, which is why the demand path is still open.
+
+The demand messages themselves: 1731 `w00t` (`0x77303074`) transfers,
+1638 delivered, 93 stuck. 316 were queued while the destination's
+`recv_task` was 0 (launchd); 223 of those were delivered later, by the
+job that received the port (e.g. dest 659 → task 21, dest 4988 → task
+80), i.e. the normal hand-over of a service port to the running job. The
+93 stuck ones (625, 628, 649, 655, 720, 850, 887, 1145, 1288, 1291,
+1292, 1301, 4583, 4638, 4647, 4657, 7807, 8609, 11962, 12592, 13483,
+16083, 16086, 16093, 16101, 17802, 18616, 21842, 24109, 26672, 27239,
+27719, 27812) never reached a job, so their knote never told launchd to
+start one.
+
+The unit test `run::kevent::machport_tests::peek_knote_fires_when_a_message_arrives`
+shows the peek path itself works: with the knote on the port that gets
+the message, `ready()` fires and the event's ident/filter are the port's.
+So what is left is the knote-to-port identity in the real run, or the
+knote being disabled/out with a thread. This commit is diagnostics only:
+
+- `run::kevent::change` logs every MACHPORT change with the port id the
+  ident resolves to: `androk: knote MACHPORT kq … ident … port N recv
+  task T queue C set S set queue M head H flags … fflags …`.
+- `run::kevent::ready` logs once per ident when a MACHPORT knote holds a
+  message but is disabled or out with a thread.
+- `run::kevent::collect` logs every MACHPORT fire with ident and port.
+- `ipc::peek` / `ipc::queue_info` expose the port id, queue length and
+  set of a name for those lines; `ipc::tests` is `pub(crate)` so the new
+  kevent test can share its serial mutex.
+
+Not yet tested on a phone. The next CI log should be matched as
+`androk: knote MACHPORT … ident X port N` against the stuck `w00t` dest
+ids above: if N is never one of them, the knote is on the wrong port;
+if it is, the knote is disabled/out or `pending` misses it.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
