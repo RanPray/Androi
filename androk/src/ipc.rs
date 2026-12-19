@@ -647,7 +647,7 @@ fn send(m: &Msg) -> u64 {
         let receiver_pid = if p.recv_task >= 0 { k().tasks[p.recv_task as usize].pid } else { 0 };
         let tid = unsafe { libc::gettid() };
         log(&format!("send id {id} ({}) tid {tid} to {remote:#x} (port {dest}, set {}, receiver pid {receiver_pid}), reply {local:#x} (port {reply}), {} bytes", crate::names::mig(id), p.set, m.send_size));
-        if p.kobj == Kobj::None {
+        if p.kobj == Kobj::None || id == 3218 {
             let n = m.send_size.min(128) as usize;
             let b = unsafe { std::slice::from_raw_parts(m.buf as *const u8, n) };
             log(&format!("  bits {bits:#x} body {}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
