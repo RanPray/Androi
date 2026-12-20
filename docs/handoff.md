@@ -1064,6 +1064,14 @@ the GPU path can still pick Settings → GPU → Renderer → CPU to get the sam
 state with the bundle present. Diagnosing the GPU-induced stall is the next
 task (trace launchd and runningboardd, dump launchd's threads).
 
+CI result of the revert: run 50655661219 (commit 5a25e451) success; APK artifact
+17378285857, saved as
+`/data/user/0/com.celoext/files/native/home/outbox/Androi-revert-gpu-5a25e451.apk`
+(14,050,258 bytes, sha256
+`39e358aa224edf0edcf5c744128cac5fad7a15fae95c52bf4ef28ef3ac4ae62d`); it has no
+`rust/ios-drivers` bytes again (no `RgfxMetalDevice` in `libandroi.so`; only
+the path string), `libandrok.so` sha256 `1c0a17be...` unchanged.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
