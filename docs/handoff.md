@@ -887,6 +887,42 @@ port uses the non-counting variant. Tests: `send_dealloc_recycles_port_names`
 `rights_are_ref_counted_and_receive_destroy_frees_name`; all 26 tests
 pass, both aarch64 checks pass. Not tested on a phone yet.
 
+## 09:02 phone log (after 58ca66e, APK 17340409263): no port-name exhaustion; mount-phase-2 crashes
+
+The 06:42 log's port-name leak is fixed on the phone too: no `port name space full` and dasd
+is gone. The boot now dies much earlier, in the second `/sbin/mount` (pid 26528, task 4):
+
+- lines 55-65: `posix_spawn /sbin/mount as task 4`, `mount -P 2` runs, resolves the fstab,
+  `IOKit open AppleAPFSContainer type 0`, `sysctl vfs.generic.apfs.edt_fstab unknown`
+- line 66: `androk: guest crashed: signal 11 at pc 0x5863466044 (fault address 0x1a03) lr 0x5863465f6c`
+  with `x6=0x6f6f625f73667061 x7=0x6c6974755f746f6f` ("apfs_boot_util"), `x9=0x103`,
+  `x20=0x1a03 x22=0x1a03`
+- line 76: `[26497] androk: reboot 0xc00: boot task failure: mount-phase-2 - exited due to exit(139)`
+- no `posix_spawn ... persona id ...` line for pid 26528, while the 06:42 log had one for the
+  same spawn (`persona id 2852127713 flags 0x910033e2 uid 2853438432 gid 2483080845`) and CI has
+  one with other garbage values (`3090573975`, ...).
+
+`pc 0x5863466044` is outside the guest range (`0x1_0000_0000..0x10_0000_0000`) and is host code:
+the SIGSEGV lands in `posix_spawn`'s descriptor read, before the persona log line. In XNU's
+`_posix_spawn_args_desc` words 10 and 11 are `persona_size` and the persona pointer; iOS libc
+leaves the words it does not fill as the stack had them. `0x1a03` is a port name (CI's mount
+deallocates port `0x1a03` right there: step 3590 `_kernelrpc_mach_port_deallocate_trap(0x103,
+0x1a03, ...)`), and the old code dereferenced `desc[11]` with no check.
+
+Fix (`c489892`): `androk/src/run/proc.rs::desc_of` reads a descriptor word only when the word and
+what it points at lie inside guest memory (`vm::inside`); the same for port/file action arrays,
+the pid out pointer, argv/envp pointers and the path. Tests
+`run::proc::tests::a_descriptor_word_that_is_not_a_guest_pointer_is_ignored` and
+`a_filled_descriptor_is_read_back`; 28 tests pass, both aarch64 checks pass. Not tested on a
+phone yet.
+
+Note on the boot screen: the line `timezone links reset (/var is a link)` was not an error. It
+was printed on every boot before launchd even started (and the screen then only showed
+`exit code 0`, because launchd exits 0 after asking for the reboot). This commit (`rust/src/ios.rs`)
+prints that upkeep line only if putting the UTC link back fails, and after androk ends shows the
+log's last `boot task failure` / `guest crashed` line as `stopped: ...`, so the screen names what
+actually went wrong (the timezone links are still reset the same way as before).
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
@@ -902,6 +938,13 @@ pass, both aarch64 checks pass. Not tested on a phone yet.
 5. `IOSurface method 27` (set bulk attachments) answers `0xe00002c2` (BAD_ARGUMENT) 584×
    from chronod — the input is shorter than the 0xa0 the arm expects; chronod then can't
    write its icons. Not blocking the boot so far.
+6. The 09:02 APK booted without the Metal driver (`no Metal driver for iOS in this build`,
+   `GPU not used: iOS draws on the CPU`): `reims-graphics.bundle` was not in that build's
+   APK (GPU bundle cache miss). Not the mount crash, but it leaves CoreAnimation on the CPU.
+7. The mount-phase-2 crash is fixed on paper only (CI runs androk on x86_64, the phone on
+   aarch64). Next phone log must show `mount -P 2` getting past `posix_spawn
+   apfs_boot_util`; if the persona line now shows implausible ids, the descriptor layout
+   iOS 18.7.2 libc uses differs from the 12-word one assumed in `proc::desc_of`.
 
 ## Reading a phone log
 

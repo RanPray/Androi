@@ -84,16 +84,17 @@ pub fn boot(androk: PathBuf) {
         stage_system_apps(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
         // Both places: on some phones /var is a real folder, not iOS's link to private/var.
-        let var_link = std::fs::symlink_metadata(root.join("var")).is_ok_and(|m| m.file_type().is_symlink());
-        line(&format!("timezone links reset (/var is {})", if var_link { "a link" } else { "a folder" }));
+        // This is upkeep, not an error; the boot screen only hears of it when it fails.
+        let utc = std::path::Path::new("/usr/share/zoneinfo/UTC");
+        let mut failed = 0;
         for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
             if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
                 writable(&tz); // iOS leaves it read-only: removing needs the owner's write bit
-                let _ = std::fs::remove_dir_all(&tz);
-                let _ = std::fs::create_dir_all(&tz);
-                let _ = std::os::unix::fs::symlink("/usr/share/zoneinfo/UTC", tz.join("localtime"));
+                if std::fs::remove_dir_all(&tz).is_err() || std::fs::create_dir_all(&tz).is_err()
+                    || std::os::unix::fs::symlink(utc, tz.join("localtime")).is_err() { failed += 1; }
             }
         }
+        if failed != 0 { line(&format!("timezone: UTC link could not be put back ({failed} of 2)")); }
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
         std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
@@ -133,6 +134,8 @@ pub fn boot(androk: PathBuf) {
                 Err(e) => { line(&format!("cannot start androk: {e}")); -1 }
             };
             line(&format!("exit code {code}"));
+            // launchd exits 0 after asking for a reboot too: name the task that stopped the boot.
+            if let Some(why) = stop_reason(&log) { line(&format!("stopped: {why}")); }
             // The selftest's /bin/hello exits 7 on purpose: that is a pass.
             if args.iter().any(|a| a == "--selftest") && code == 7 { code = 0; }
             log::info!("androk ended with {code}");
@@ -141,6 +144,21 @@ pub fn boot(androk: PathBuf) {
         stop_gpu();
         if busy() { set(Phase::Ended(code)); }
     });
+}
+
+/// Why androk's run ended early, from the last line of its log that says so (`androk.log`):
+/// launchd's "boot task failure" (a boot task exited or crashed) or androk's "guest crashed".
+/// None when the log has no such line (a boot that ran to its end, or the selftest).
+fn stop_reason(log: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(log).ok()?;
+    let size = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(size.saturating_sub(64 << 10))).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    let tail = String::from_utf8_lossy(&tail);
+    let l = tail.lines().rev().find(|l| l.contains("boot task failure") || l.contains("guest crashed"))?;
+    Some(l.split_once("] ").map_or(l, |(_, rest)| rest).to_string())
 }
 
 include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
