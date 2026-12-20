@@ -1014,6 +1014,56 @@ and the bundle's `RgfxMetalDevice` symbols. APK artifact 17374620249, saved as
 `libandrok.so` is unchanged (sha256 `1c0a17be...`), so the mount-phase-2 fix and
 the 10:42 behaviour are unchanged.
 
+## 23:20 phone log (APK 50aa93e4, GPU bundle embedded): no Apple logo, boot stalls early
+
+Phone log `androi-logs-20261220-232205-4214405541742922238.zip` (APK from commit
+50aa93e4, the one that restored `reims-graphics.bundle`):
+
+- The driver is in the root now: `prep.log` lists all four
+  `System/Library/Extensions/reims-graphics.bundle/...` files as installed, and
+  `gpu-host.log` says `wire 3`, `listening on .../gpu.sock`, `client 1 opened
+  (32734 exe)`, `client 1: context 1 at unit 0`. So the bundle loads and talks
+  to the host.
+- But the boot got **much earlier stuck** than the 10:42 build (which had no GPU):
+  - only 91 `posix_spawn`s (10:42: 191), 165 `androk 1.0.0` processes (10:42: 348)
+  - SpringBoard 32716 has only 7 threads in the 200 s dump (10:42: 24+), and
+    **zero** SpringBoard stderr lines (10:42: 416)
+  - backboardd 32736 never logs `[BootUI] addUnderlay` / `addOverlay`, no
+    `BKDisplayRenderOverlayAppleLogo`, no `RenderOverlay`, no `CoreAnimation`:
+    the Apple logo is never added — matches the owner's "no Apple logo at all".
+    It stops after `start HID system open` and the
+    `PearlEventFilter ... AssertMacros: service (value = 0x0)` (16:17:17).
+  - SpringBoard 32716 blocks at ~16:17:17 in a synchronous reply wait to launchd
+    (port 590, reply port 7523): `Mach trace 61 Request queued msg 0x400002c8
+    ... dest 590 ... reply 7523` (line 12591), `Reply wait tid 671 name 0x3b03
+    port 7523`, and it is still waiting in the 200 s dump
+    (`guest call -47 tid 671 ... wait: Mach receive name 0x3b03`). That message
+    is the same "pid lookup" request 10:42 delivered and answered (trace 55
+    queued 10248 → delivered 10724 → reply 10730).
+  - launchd 32671 never delivers it: its queue on port 590 is 45 deep at the
+    dump (`knote MACHPORT ... port 590 recv task 0 queue 45`, lines 12713-12747),
+    the last launchd line in the log is 12747, and after the 200 s dumps
+    (12768-12851) the log has no line for the next 95 s.
+  - runningboardd (32715) and cameracaptured (32734) now match `IOGPU` -> 1
+    (10:42: 0), open `RgfxAccelerator` type 1 and type `RGFX`, and get
+    `GPU client 0x1 method 0x4 -> 0xe00002c7` / `method 0x6 -> 0xe00002c7` and
+    `IOSurface method 32: 0xe00002c7` (UNSUPPORTED) — then no more lines.
+    With no GPU (10:42) runningboardd simply continued after `IOGPU -> 0`.
+  - the four dumps print `workloop state is locked` (10:42 did not): the 39
+    signal lands on a thread that holds the kevent STATE lock, so `try_lock`
+    fails; not a deadlock (the dump still prints every thread).
+- No `guest crashed`, no `boot task failure`, no `expired in transit`.
+
+The one thing that changed between 10:42 and now is the GPU: bundle embedded,
+`ANDROI_GPU` set, `ANDROI_SYSTEM_ENV=GPU_ENV` passed to every process, and an
+`RgfxAccelerator` (`IOGPU`) node in the IOKit registry. The log shows the boot
+stalls where it never did with no GPU, so this commit **reverts 50aa93e4**:
+remove `rust/ios-drivers` so the app goes back to the 10:42 behaviour (no
+Metal driver, Apple logo, SpringBoard reaches CoverSheet). A user who wants
+the GPU path can still pick Settings → GPU → Renderer → CPU to get the same
+state with the bundle present. Diagnosing the GPU-induced stall is the next
+task (trace launchd and runningboardd, dump launchd's threads).
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
