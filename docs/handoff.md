@@ -937,6 +937,37 @@ succeeded and `timezone: UTC link could not be put back (N of 2)` when not. Test
 `timezone_utc_link_is_reset_each_boot` runs two boots. Checks: androk 28 tests, rust check both
 targets (rust tests run in CI). Not tested on a phone yet.
 
+## 09:53 phone log (after 36d59533, APK 17344116230): mount -P 2 exits 66
+
+The timezone line now works and the 09:02 mount crash is gone, but the boot stops right after
+`apfs_boot_util` is started. Exact lines from `androk.log`:
+
+- `[23561] androk 1.0.0: /sbin/mount -P 2`
+- `[23561] androk: IOKit open AppleAPFSContainer type 0`
+- `[23561] androk: sysctl vfs.generic.apfs.edt_fstab unknown`
+- `[23561] androk: posix_spawn /System/Library/Filesystems/apfs.fs/apfs_boot_util as task 5`
+- `[23561] exit(66)`
+- `[23562] androk 1.0.0: /System/Library/Filesystems/apfs.fs/apfs_boot_util 2`
+- `[23562] exit(0)`
+- `[23548] androk: reboot 0xc00: boot task failure: mount-phase-2 - exited due to exit(66)`
+
+The same spawn in the 06:42 phone log and in CI had `posix_spawn ...: persona id ...` and
+`as task 4`, i.e. it stayed in mount's own task. `/sbin/mount` runs `execv(apfs_boot_util)`
+(syscall 59), and `androk/src/run/sys.rs` answered that by building a
+`_posix_spawn_args_desc` on androk's own stack and passing it to `proc::posix_spawn`. The
+`desc_of` guard from `c489892` requires every word to be in guest memory, so that synthetic
+descriptor was ignored, SETEXEC (`0x40`) was lost, and `posix_spawn` forked a new task instead.
+`execve` then returned to mount (which continued and exited 66) while the child task ran
+`apfs_boot_util` and exited 0. This also corrects the earlier 09:02 explanation: the fault
+address `0x1a03` was not a guest descriptor from libc but the old code reading 12 words of the
+6-word stack array, where `desc[11]` happened to be that port name.
+
+Fix: `androk/src/run/proc.rs` now has `execve()` -> `spawn(force_exec = true)`, which uses
+`exec_desc()` (flags `0x40`, no descriptor, no persona) instead of parsing `a[2]`; syscall 59
+calls it with no descriptor. Test `run::proc::tests::execve_has_setexec_without_a_guest_descriptor`;
+29 androk tests pass, `cargo check --release --target aarch64-linux-android` passes for androk
+and rust. Not tested on a phone yet.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
@@ -955,10 +986,10 @@ targets (rust tests run in CI). Not tested on a phone yet.
 6. The 09:02 APK booted without the Metal driver (`no Metal driver for iOS in this build`,
    `GPU not used: iOS draws on the CPU`): `reims-graphics.bundle` was not in that build's
    APK (GPU bundle cache miss). Not the mount crash, but it leaves CoreAnimation on the CPU.
-7. The mount-phase-2 crash is fixed on paper only (CI runs androk on x86_64, the phone on
-   aarch64). Next phone log must show `mount -P 2` getting past `posix_spawn
-   apfs_boot_util`; if the persona line now shows implausible ids, the descriptor layout
-   iOS 18.7.2 libc uses differs from the 12-word one assumed in `proc::desc_of`.
+7. The mount-phase-2 exit 66 is fixed on paper only (this commit has not run on a phone).
+   Next phone log must show `/sbin/mount -P 2` becoming `apfs_boot_util` in the same pid/task
+   (`as task 4`, no separate `[pid] androk 1.0.0: ... apfs_boot_util` line) and no
+   `exited due to exit(66)`.
 
 ## Reading a phone log
 
