@@ -1004,6 +1004,16 @@ the later guest-only patches in this tree; if the wire handshake fails on the
 phone, the next step is to re-enable the `gpu-bundle` CI job on a macOS runner.
 Not tested on a phone yet.
 
+CI result: run 50646101571 (commit 50aa93e4) built `libandroi.so` 8,636,608
+bytes; it now contains `System/Library/Extensions/reims-graphics.bundle`
+(Info.plist, `_CodeSignature/CodeResources`, `reims-graphics`, wire-version-3)
+and the bundle's `RgfxMetalDevice` symbols. APK artifact 17374620249, saved as
+`/data/user/0/com.celoext/files/native/home/outbox/Androi-gpu-driver-50aa93e4.apk`
+(14,845,550 bytes, sha256
+`a3fb09cc0d6ed68a480b3cc2f2591c3cdb1eac42d8fbaff7eb1fecafbd0ce8d5`). The
+`libandrok.so` is unchanged (sha256 `1c0a17be...`), so the mount-phase-2 fix and
+the 10:42 behaviour are unchanged.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
