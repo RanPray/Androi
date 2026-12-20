@@ -918,10 +918,24 @@ phone yet.
 
 Note on the boot screen: the line `timezone links reset (/var is a link)` was not an error. It
 was printed on every boot before launchd even started (and the screen then only showed
-`exit code 0`, because launchd exits 0 after asking for the reboot). This commit (`rust/src/ios.rs`)
-prints that upkeep line only if putting the UTC link back fails, and after androk ends shows the
-log's last `boot task failure` / `guest crashed` line as `stopped: ...`, so the screen names what
-actually went wrong (the timezone links are still reset the same way as before).
+`exit code 0`, because launchd exits 0 after asking for the reboot). Commit `f868879` printed
+that upkeep line only if putting the UTC link back failed, and after androk ends shows the log's
+last `boot task failure` / `guest crashed` line as `stopped: ...`.
+
+The 09:32 phone log is still an old APK, not `c489892`/`f868879`: its crash is
+`signal 11 at pc 0x56ebe56044 (fault address 0x1a03) lr 0x56ebe55f6c`, i.e. the old
+`libandrok.so` (sha256 `ae656288...`, run 50564685226) instruction `ldr w8,[x22]` at vaddr
+`0x66044`; in the fixed `.so` (sha256 `9dffaf2c...`) that address is `mov x0,x24` and the
+persona pointer is checked with `vm::inside` first. The old screen also still has
+`timezone links reset`, so the new screen/behaviour had not run yet.
+
+Follow-up (`rust/src/ios.rs`): the user read the removed success line as "timezone is no longer
+reset each boot". The reset was still there; `reset_timezone(&root)` now runs on every boot,
+removes/recreates both `db/timezone` folders, recreates `localtime -> /usr/share/zoneinfo/UTC`
+and verifies it with `read_link`. The boot screen prints `timezone: UTC link reset ok` when it
+succeeded and `timezone: UTC link could not be put back (N of 2)` when not. Test
+`timezone_utc_link_is_reset_each_boot` runs two boots. Checks: androk 28 tests, rust check both
+targets (rust tests run in CI). Not tested on a phone yet.
 
 ## Open problems
 

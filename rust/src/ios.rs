@@ -84,17 +84,11 @@ pub fn boot(androk: PathBuf) {
         stage_system_apps(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
         // Both places: on some phones /var is a real folder, not iOS's link to private/var.
-        // This is upkeep, not an error; the boot screen only hears of it when it fails.
-        let utc = std::path::Path::new("/usr/share/zoneinfo/UTC");
-        let mut failed = 0;
-        for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
-            if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
-                writable(&tz); // iOS leaves it read-only: removing needs the owner's write bit
-                if std::fs::remove_dir_all(&tz).is_err() || std::fs::create_dir_all(&tz).is_err()
-                    || std::os::unix::fs::symlink(utc, tz.join("localtime")).is_err() { failed += 1; }
-            }
+        // This runs on every boot, then the screen says whether the UTC link was put back.
+        match reset_timezone(&root) {
+            Ok(()) => line("timezone: UTC link reset ok"),
+            Err(e) => line(&format!("timezone: UTC link could not be put back ({e})")),
         }
-        if failed != 0 { line(&format!("timezone: UTC link could not be put back ({failed} of 2)")); }
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
         std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
@@ -284,6 +278,24 @@ fn writable(p: &std::path::Path) {
     for e in std::fs::read_dir(p).into_iter().flatten().flatten() { writable(&e.path()); }
 }
 
+/// Puts `localtime -> /usr/share/zoneinfo/UTC` back in both timezone folders at every boot:
+/// tzinit exits 17 later if the links are not as prep made them.
+fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
+    let utc = std::path::Path::new("/usr/share/zoneinfo/UTC");
+    let mut failed = 0;
+    for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
+        if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
+            writable(&tz); // iOS leaves it read-only: removing needs the owner's write bit
+            let link = tz.join("localtime");
+            let r = std::fs::remove_dir_all(&tz).and_then(|_| std::fs::create_dir_all(&tz))
+                .and_then(|_| std::os::unix::fs::symlink(utc, &link))
+                .and_then(|_| std::fs::read_link(&link));
+            if !r.is_ok_and(|p| p.as_path() == utc) { failed += 1; }
+        }
+    }
+    if failed == 0 { Ok(()) } else { Err(format!("{failed} of 2")) }
+}
+
 /// The user chose the CPU renderer in Settings (file data/renderer): no GPU host, no notice.
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
@@ -397,6 +409,20 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn timezone_utc_link_is_reset_each_boot() {
+        let root = std::env::temp_dir().join(format!("androi-tz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tz = root.join("private/var/db/timezone");
+        std::fs::create_dir_all(&tz).unwrap();
+        for _ in 0..2 { // a second boot finds tzinit's links, not prep's
+            std::fs::write(tz.join("localtime"), "not the UTC link").unwrap();
+            super::reset_timezone(&root).unwrap();
+            assert_eq!(std::fs::read_link(tz.join("localtime")).unwrap(), std::path::Path::new("/usr/share/zoneinfo/UTC"));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn stages_a_system_app_into_a_bundle_container() {
         let root = std::env::temp_dir().join(format!("androi-stage-{}", std::process::id()));
