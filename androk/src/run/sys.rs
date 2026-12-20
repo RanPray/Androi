@@ -1124,10 +1124,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             log(&format!("androk: reboot {:#x}: {m}", a[0]));
             unsafe { libc::_exit(0) }
         }
-        59 => { // execve(path, argv, envp): posix_spawn with SETEXEC
-            let attr = [0x40u64, 0];
-            let desc = [0, attr.as_ptr() as u64, 0, 0, 0, 0u64];
-            super::proc::posix_spawn([0, a[0], desc.as_ptr() as u64, a[1], a[2], 0, 0, 0], |p| fs().host(p, true)).and_then(ok)
+        59 => { // execve(path, argv, envp): posix_spawn with SETEXEC, no descriptor
+            super::proc::execve([0, a[0], 0, a[1], a[2], 0, 0, 0], |p| fs().host(p, true)).and_then(ok)
         }
         286 => { let (u, g) = crate::ipc::creds(); put(a[0], u)?; put(a[1], g)?; ok(0) } // gettid: the thread's ids are the process's
         37 => { // kill(pid, sig): guest processes are host processes

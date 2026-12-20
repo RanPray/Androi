@@ -47,18 +47,37 @@ fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
     d
 }
 
+/// execve has no spawn descriptor: syscall 59 only carries path, argv and envp, and always turns
+/// the calling process into the new program (SETEXEC, 0x40). The old code handed posix_spawn a
+/// descriptor on androk's own stack; after desc_of started checking that every word lies in guest
+/// memory that descriptor was ignored, so mount -P 2 forked apfs_boot_util as a new task instead
+/// of exec'ing it, kept running after execv returned, and exited 66.
+fn exec_desc() -> Desc {
+    Desc { flags: 0x40, sigmask: 0, file_actions: 0, port_actions: 0, persona: None }
+}
+
 /// One file action, worked out before the fork (the child only makes system calls).
 enum Act { Open(i32, CString, i32, u32), Close(i32), Dup2(i32, i32), Inherit(i32), Chdir(CString) }
 
 /// posix_spawn(pid*, path, adesc, argv, envp)
 #[allow(static_mut_refs)]
 pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>) -> Result<u64, i32> {
+    spawn(a, host, false)
+}
+
+/// execve(path, argv, envp): the same as posix_spawn with SETEXEC and no descriptor.
+pub fn execve(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>) -> Result<u64, i32> {
+    spawn(a, host, true)
+}
+
+#[allow(static_mut_refs)]
+fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, force_exec: bool) -> Result<u64, i32> {
     let Some(sp) = (unsafe { SPAWN.as_ref() }) else { return Err(45) };
     if !super::vm::inside(a[1], 1) { return Err(14); } // EFAULT: the path pointer is not the guest's
     let path = unsafe { CStr::from_ptr(a[1] as *const libc::c_char) }.to_bytes().to_vec();
     let hp = host(&path)?;
     if !hp.is_file() { return Err(2); }
-    let d = desc_of(a[2], super::vm::inside);
+    let d = if force_exec { exec_desc() } else { desc_of(a[2], super::vm::inside) };
     let (flags, sigmask, fa, pa, persona) = (d.flags, d.sigmask, d.file_actions, d.port_actions, d.persona);
     if let Some(p) = persona {
         log(&format!("androk: posix_spawn {}: persona id {} flags {:#x} uid {} gid {}", String::from_utf8_lossy(&path), p[0], p[1], p[2], p[3]));
@@ -154,15 +173,25 @@ mod tests {
 
     #[test]
     fn a_descriptor_word_that_is_not_a_guest_pointer_is_ignored() {
-        // mount's descriptor is stack memory. A word libc did not fill once held the port name
-        // 0x1a03, and reading it as the persona pointer crashed mount-phase-2 (signal 11, fault
-        // address 0x1a03). Such a word is skipped instead.
+        // An unfilled descriptor word once held the port name 0x1a03; reading it as the persona
+        // pointer crashed mount-phase-2 (signal 11, fault address 0x1a03). Such a word is skipped.
         let mut desc = [0u64; 12];
         desc[10] = 50; // a persona size, as a real descriptor has
         desc[11] = 0x1a03; // ...but a port name where the pointer goes
         let d = desc_of(desc.as_ptr() as u64, inside);
         assert_eq!(d.persona, None);
         assert_eq!((d.flags, d.sigmask, d.file_actions, d.port_actions), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn execve_has_setexec_without_a_guest_descriptor() {
+        // execve (syscall 59) carries no spawn descriptor; its attributes live on androk's own
+        // stack, which is not guest memory. SETEXEC must still be set, or mount -P 2 forks
+        // apfs_boot_util instead of becoming it and exits 66.
+        let d = exec_desc();
+        assert_eq!(d.flags & 0x40, 0x40);
+        assert_eq!((d.sigmask, d.file_actions, d.port_actions), (0, 0, 0));
+        assert_eq!(d.persona, None);
     }
 
     #[test]
