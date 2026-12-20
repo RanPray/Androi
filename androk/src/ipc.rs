@@ -55,7 +55,7 @@ const MAXN: usize = 8192;
 #[repr(C)]
 struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, set: u32, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32 }
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], springboard_boot_until: u64 }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
@@ -106,21 +106,26 @@ fn id_of(t: usize, name: u32) -> u32 {
     k().tasks[t].names[i]
 }
 
-/// Task t's name for port id with the kind of right: the one it has, or a new one.
-/// A send-once right gets its own name, as in XNU, so mach_port_type can tell it apart.
-fn name_in_right(t: usize, id: u32, once: bool) -> u32 {
+/// Task t's name for port id with the kind of right: the one it has (counting a new user ref
+/// when `count`), or a new one. A send-once right gets its own name, as in XNU, so mach_port_type
+/// can tell it apart.
+fn name_in_for(t: usize, id: u32, once: bool, count: bool) -> u32 {
     if id == 0 { return 0; }
     let mut g = ONCE.lock().unwrap();
-    let names = &mut k().tasks[t].names;
+    let task = &mut k().tasks[t];
     if !once {
         for j in 1..MAXN {
             let n = ((j as u32) << 8) | 3;
-            if names[j] == id && !g.as_ref().is_some_and(|s| s.contains(&n)) { return n; }
+            if task.names[j] == id && !g.as_ref().is_some_and(|s| s.contains(&n)) {
+                if count { task.urefs[j] = task.urefs[j].saturating_add(1); }
+                return n;
+            }
         }
     }
-    match names.iter().skip(6).position(|&v| v == 0) {
+    match task.names.iter().skip(6).position(|&v| v == 0) {
         Some(i) => {
-            names[i + 6] = id;
+            task.names[i + 6] = id;
+            task.urefs[i + 6] = 1;
             let n = ((i as u32 + 6) << 8) | 3;
             if !once { if let Some(s) = g.as_mut() { s.remove(&n); } }
             n
@@ -128,6 +133,7 @@ fn name_in_right(t: usize, id: u32, once: bool) -> u32 {
         None => { log("androk: port name space full"); 0 }
     }
 }
+fn name_in_right(t: usize, id: u32, once: bool) -> u32 { name_in_for(t, id, once, true) }
 fn name_in(t: usize, id: u32) -> u32 { name_in_right(t, id, false) }
 
 /// Sets up the shared table (once) and a task for this process: `task` made by the parent, or new.
@@ -153,6 +159,7 @@ fn new_task_locked() -> Option<usize> {
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
     task.names = [0; MAXN];
+    task.urefs = [0; MAXN];
     task.special = [0; 16];
     task.registered = [0; 3];
     let ids = [new_id(Kobj::Task, t as u64, -1), 1, 2, new_id(Kobj::Thread, t as u64, -1), 3];
@@ -290,6 +297,7 @@ pub fn drop_thread_port(name: u32) {
     let id = k.tasks[me()].names[i] as usize;
     if id == 0 || !matches!(k.ports[id].kobj, Kobj::Thread) { return; }
     k.tasks[me()].names[i] = 0;
+    k.tasks[me()].urefs[i] = 0;
     k.ports[id].used = 0;
     forget_right(name);
 }
@@ -318,6 +326,7 @@ pub fn release_iterator(name: u32) {
     let id = k().tasks[me()].names[i] as usize;
     if id == 0 || k().ports[id].kobj != Kobj::IoIterator { return; }
     k().tasks[me()].names[i] = 0;
+    k().tasks[me()].urefs[i] = 0;
     k().ports[id].used = 0;
     forget_right(name);
 }
@@ -336,8 +345,45 @@ pub fn release_entry(name: u32) {
     let e = k().ports[id].kdata as usize;
     if e < MAXE { k().entries[e] = Entry { off: 0, size: 0 }; }
     k().tasks[me()].names[i] = 0;
+    k().tasks[me()].urefs[i] = 0;
     k().ports[id].used = 0;
     forget_right(name);
+}
+
+/// mach_port_deallocate / mod_refs(SEND, -1): one send right on `name` goes. The name is
+/// forgotten once its last send right goes (a live receive right of this task keeps it), so
+/// names are reused instead of filling the task's table.
+pub fn release_send(name: u32) {
+    let _g = lock();
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
+    let n = ((i as u32) << 8) | 3;
+    if ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&n)) { return; } // drop_send_once takes it
+    let t = me();
+    let task = &mut k().tasks[t];
+    let id = task.names[i] as usize;
+    if id == 0 { return; }
+    if task.urefs[i] > 1 {
+        task.urefs[i] -= 1;
+        return;
+    }
+    let owned = { let p = &k().ports[id]; p.used != 0 && p.recv_task == t as i32 };
+    if owned { return; }
+    task.names[i] = 0;
+    task.urefs[i] = 0;
+    forget_right(name);
+}
+
+/// mod_refs(SEND, +n): n more send rights under `name`.
+pub fn add_send_refs(name: u32, n: u32) {
+    let _g = lock();
+    let i = (name >> 8) as usize;
+    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
+    let nm = ((i as u32) << 8) | 3;
+    if ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&nm)) { return; }
+    let task = &mut k().tasks[me()];
+    if task.names[i] == 0 { return; }
+    task.urefs[i] = task.urefs[i].saturating_add(n.min(u16::MAX as u32) as u16);
 }
 
 /// The kernel object a name of task t stands for.
@@ -746,6 +792,7 @@ fn take_send_once(name: u32) -> Option<u32> {
     let id = id_of(me(), name);
     if id == 0 { return None; }
     k().tasks[me()].names[(name >> 8) as usize] = 0;
+    k().tasks[me()].urefs[(name >> 8) as usize] = 0;
     Some(id)
 }
 
@@ -766,7 +813,7 @@ fn localize(msg: &mut [u8], t: usize) {
     let v = name_in_right(t, u32_at(msg, 8), hd & 0x1f == 18);
     put32(msg, 8, v);
     note_right(t, v, hd & 0x1f);
-    let v = name_in(t, u32_at(msg, 12));
+    let v = name_in_for(t, u32_at(msg, 12), false, false);
     put32(msg, 12, v);
     if hd & COMPLEX == 0 { return; }
     descriptors(msg, |kind, d| match kind {
@@ -1837,6 +1884,66 @@ pub(crate) mod tests {
         assert!(!pending(set));
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, member as u64, 0, 0, 0]), 0);
         assert_eq!(out[5], 91);
+    }
+
+    #[test]
+    fn send_dealloc_recycles_port_names() {
+        // dasd logged "androk: port name space full" and crashed: received send rights took a
+        // name each and mach_port_deallocate never gave them back.
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let t = me();
+        for i in 0..(MAXN + 64) {
+            let id = { let _g = lock(); new_id(Kobj::Fileport, 0x7f00_0000 + i as u64, -1) };
+            let name = { let _g = lock(); name_in_right(t, id, false) };
+            assert_ne!(name, 0, "ran out of names at right {i}");
+            let slot = (name >> 8) as usize;
+            assert_eq!({ let _g = lock(); id_of(t, name) }, id);
+            release_send(name);
+            {
+                let _g = lock();
+                assert_eq!((k().tasks[t].names[slot], k().tasks[t].urefs[slot]), (0, 0));
+                assert_eq!(id_of(t, name), 0);
+                k().ports[id as usize].used = 0;
+            }
+        }
+    }
+
+    #[test]
+    fn rights_are_ref_counted_and_receive_destroy_frees_name() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let port = recv_port(); // the task's receive right: one name, one ref
+        let (slot, id) = { let _g = lock(); ((port >> 8) as usize, id_of(me(), port)) };
+        assert_eq!({ let _g = lock(); name_in_right(me(), id, false) }, port);
+        assert_eq!({ let _g = lock(); k().tasks[me()].urefs[slot] }, 2);
+        release_send(port); // a send right goes; the receive right keeps the name
+        {
+            let _g = lock();
+            assert_eq!(id_of(me(), port), id);
+            assert_eq!(k().tasks[me()].urefs[slot], 1);
+        }
+        release_send(port);
+        assert_eq!({ let _g = lock(); id_of(me(), port) }, id);
+        destroy_receive(port); // the receive right goes: its name becomes a dead name until deallocated
+        assert_eq!({ let _g = lock(); id_of(me(), port) }, id);
+        assert_eq!(port_type(port), Some(0x10_0000));
+        release_send(port);
+        {
+            let _g = lock();
+            assert_eq!((k().tasks[me()].names[slot], k().tasks[me()].urefs[slot]), (0, 0));
+        }
+        // A plain send right lives while it has refs (mod_refs SEND) and frees when the last goes.
+        let other = { let _g = lock(); new_id(Kobj::Fileport, 0xdead_beef_cafe_0001, -1) };
+        let a = { let _g = lock(); name_in_right(me(), other, false) };
+        let b = { let _g = lock(); name_in_right(me(), other, false) };
+        assert_eq!(a, b);
+        assert_eq!({ let _g = lock(); k().tasks[me()].urefs[(a >> 8) as usize] }, 2);
+        release_send(a);
+        assert_eq!({ let _g = lock(); id_of(me(), a) }, other);
+        release_send(a);
+        assert_eq!({ let _g = lock(); id_of(me(), a) }, 0);
+        { let _g = lock(); k().ports[other as usize].used = 0; }
     }
 }
 

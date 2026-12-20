@@ -850,6 +850,43 @@ Diagnostic in this commit (no behaviour change): `ANDROK_DUMP_FOR` gets
 and the wait of the stuck servicer of kq 0x2860d9c80 (the lsd is not
 traced: only SpringBoard,chronod are). Not tested on a phone.
 
+## Dec 20: phone test of 85d71942 (06:42 log) and the port name leak
+
+Phone log `phone_logs_0642/androk.log` (APK from `dc6fbbdf`): boot gets to
+SpringBoard's CoverSheet, still no `SBSpringBoardDidLaunch`. New concrete
+defect right before `dasd` crashes (exact lines):
+
+- 243662 `[21483] androk: port name space full`
+- 243668 `[21483] androk: guest crashed: signal 5 at pc 0x18ab5ff8c (fault address 0x18ab5ff8c) lr 0x18ab42f10 sp 0x289171480`
+
+Cause in `androk/src/ipc.rs`: `name_in_right()` allocates task port names
+from an 8192-slot table (`MAXN`), and a received send right got a name
+each time, but `mach_port_deallocate` (sys trap 18) only handled
+send-once, iterator and memory-entry rights. Ordinary send names were
+never cleared, neither were they reference-counted. So after 8192
+received rights `name_in_right` returned 0 (logged `port name space
+full`) and the daemon crashed. The CI trace (`ci_logs_506`, 0
+occurrences of the message) also shows the same stale-name effect in
+lockdown (pid 2642):
+
+- 817641 receives receive right 15211 as name 94979 (`0x17303`)
+- 817684 `fileport_makefd(0x2903, ...) = errno 6`, then crash 817702
+- name `0x2903` (10499) came from 243429 (`rights [(4499, 19), ...] as
+  [(10499, 17), ...]`) and was mod_refs/deallocated at 243435/243438;
+  because names were never cleared, `fileport_of(0x2903)` still
+  resolved to the old fileport after deallocate.
+
+Fix (this commit): track user refs per name (`urefs: [u16; MAXN]` in
+`TaskS`), count refs in `name_in_right`, add `release_send` /
+`add_send_refs`, handle trap 18 and trap 19 SEND right deltas, and
+free the name when the last ref goes (a live receive right of the task
+keeps its name; a destroyed receive right becomes a dead name until
+deallocated, as the existing test expects). `localize()`'s destination
+port uses the non-counting variant. Tests: `send_dealloc_recycles_port_names`
+(> MAXN rights in a row, no exhaustion) and
+`rights_are_ref_counted_and_receive_destroy_frees_name`; all 26 tests
+pass, both aarch64 checks pass. Not tested on a phone yet.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
