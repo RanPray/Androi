@@ -968,6 +968,42 @@ calls it with no descriptor. Test `run::proc::tests::execve_has_setexec_without_
 29 androk tests pass, `cargo check --release --target aarch64-linux-android` passes for androk
 and rust. Not tested on a phone yet.
 
+## 10:42 phone log (APK 13a6eccc): mount-phase-2 is fixed; no Metal driver in the APK
+
+The phone log `androi-logs-20261220-104222-7599192593525411995.zip` confirms the
+mount fix: `/sbin/mount -P 2` runs `apfs_boot_util` as task 4 and exits 0 (no
+`exited due to exit(66)`). launchd 15533, backboardd 15620 and SpringBoard 15600
+all start.
+
+The boot now gets through SpringBoard's CoverSheet setup but never reaches
+`SBSpringBoardDidLaunch`, and backboardd never removes the Apple-logo overlay.
+The log proves that this APK has no GPU driver:
+
+- `prep.log` lists only `driver usr/libexec/peakpowermanagerd: installed`.
+- `androk.log` 31141: `backboardd ... [WindowServer] CoreAnimation: Software renderer! Simulating crash!`
+- 31142: `CoreAnimation: Failed to initialize Metal or OpenGLES contexts!`
+- 330619: `SpringBoard ... [api] No Metal renderer available.`
+- repeated `CGContext... invalid context 0x0` after that.
+- backboardd `[BootUI]` adds overlays 1-4 (30518-118396) and never removes one.
+- SpringBoard 15600's main thread is idle in its workloop in the 200 s dump
+  (`wait: workloop 0x2863df300 waiter 0x403`), not blocked in a syscall.
+
+The CI build log for run 50575248960 also says `Cache not found for input keys:
+ios-drivers-x27-8a7036...` (the `gpu-bundle` job is disabled and its cache is
+absent), so `rust/build.rs` embedded no `ios-drivers`. androk's IOKit path
+requires `/System/Library/Extensions/reims-graphics.bundle`
+(`androk/src/iokit.rs`: `RgfxAccelerator`, `reims-graphics`, `RgfxMetalDevice`).
+
+Fix (this commit): restore the prebuilt `reims-graphics.bundle` from
+`iDroid-ios18-test14.apk` (`assets/gpu/reims-graphics.bundle/`) into
+`rust/ios-drivers/System/Library/Extensions/`. That bundle was built from the
+same pinned `reims-vgpu` commit `abc5591f...` (wire-version-3, arm64e, minos
+18.0, principal class `RgfxMetalDevice`), so `rust/build.rs` embeds it and
+`rust/src/ios.rs` starts `gpu-host` and passes `ANDROI_GPU` again. It predates
+the later guest-only patches in this tree; if the wire handshake fails on the
+phone, the next step is to re-enable the `gpu-bundle` CI job on a macOS runner.
+Not tested on a phone yet.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
