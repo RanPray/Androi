@@ -12,13 +12,39 @@ pub static mut SPAWN: Option<Spawn> = None;
 
 fn strings(mut list: u64) -> Vec<CString> {
     let mut v = Vec::new();
-    while list != 0 {
+    while list != 0 && super::vm::inside(list, 8) {
         let p = unsafe { *(list as *const u64) };
-        if p == 0 || v.len() > 4096 { break; }
+        if p == 0 || v.len() > 4096 || !super::vm::inside(p, 1) { break; }
         v.push(unsafe { CStr::from_ptr(p as *const libc::c_char) }.to_owned());
         list += 8;
     }
     v
+}
+
+/// What a spawn descriptor (a `_posix_spawn_args_desc` in the guest's memory) says. Every field is
+/// a guest pointer, and libc leaves the ones it does not fill as the stack had them: mount's
+/// descriptor once held the port name 0x1a03 where the persona pointer goes, and reading that as a
+/// pointer crashed the boot (mount-phase-2: signal 11, fault address 0x1a03). So a field is read
+/// only when the field and what it points at lie inside the guest's memory.
+struct Desc { flags: u16, sigmask: u32, file_actions: u64, port_actions: u64, persona: Option<[u32; 4]> }
+
+fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
+    let mut d = Desc { flags: 0, sigmask: 0, file_actions: 0, port_actions: 0, persona: None };
+    if at == 0 || !inside(at, 12 * 8) { return d; }
+    let desc = unsafe { std::slice::from_raw_parts(at as *const u64, 12) };
+    if desc[1] != 0 && inside(desc[1], 16) { unsafe { d.flags = *(desc[1] as *const u16); d.sigmask = *((desc[1] + 8) as *const u32); } }
+    if inside(desc[3], 8) { d.file_actions = desc[3]; }
+    if inside(desc[5], 8) { d.port_actions = desc[5]; }
+    // persona_size 16 and up: a `posix_spawn_persona_info` (id, flags, uid, gid).
+    if desc[10] >= 16 {
+        if inside(desc[11], 16) {
+            let p = unsafe { std::slice::from_raw_parts(desc[11] as *const u32, 4) };
+            d.persona = Some([p[0], p[1], p[2], p[3]]);
+        } else if desc[11] != 0 {
+            log(&format!("androk: posix_spawn descriptor: persona pointer {:#x} (size {}) is not in guest memory; ignored", desc[11], desc[10]));
+        }
+    }
+    d
 }
 
 /// One file action, worked out before the fork (the child only makes system calls).
@@ -28,21 +54,14 @@ enum Act { Open(i32, CString, i32, u32), Close(i32), Dup2(i32, i32), Inherit(i32
 #[allow(static_mut_refs)]
 pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>) -> Result<u64, i32> {
     let Some(sp) = (unsafe { SPAWN.as_ref() }) else { return Err(45) };
+    if !super::vm::inside(a[1], 1) { return Err(14); } // EFAULT: the path pointer is not the guest's
     let path = unsafe { CStr::from_ptr(a[1] as *const libc::c_char) }.to_bytes().to_vec();
     let hp = host(&path)?;
     if !hp.is_file() { return Err(2); }
-    let (mut flags, mut sigmask, mut fa, mut pa) = (0u16, 0u32, 0u64, 0u64);
-    let mut persona = None;
-    if a[2] != 0 {
-        let desc = unsafe { std::slice::from_raw_parts(a[2] as *const u64, 12) };
-        if desc[1] != 0 { unsafe { flags = *(desc[1] as *const u16); sigmask = *((desc[1] + 8) as *const u32); } }
-        fa = desc[3];
-        pa = desc[5];
-        if desc[10] >= 16 && desc[11] != 0 {
-            let p = unsafe { std::slice::from_raw_parts(desc[11] as *const u32, 4) };
-            persona = Some([p[0], p[1], p[2], p[3]]);
-            log(&format!("androk: posix_spawn {}: persona id {} flags {:#x} uid {} gid {}", String::from_utf8_lossy(&path), p[0], p[1], p[2], p[3]));
-        }
+    let d = desc_of(a[2], super::vm::inside);
+    let (flags, sigmask, fa, pa, persona) = (d.flags, d.sigmask, d.file_actions, d.port_actions, d.persona);
+    if let Some(p) = persona {
+        log(&format!("androk: posix_spawn {}: persona id {} flags {:#x} uid {} gid {}", String::from_utf8_lossy(&path), p[0], p[1], p[2], p[3]));
     }
     // Port actions: PSPA_SPECIAL (type 0) sets the child's special port `which`; PSPA_REGISTERED_PORTS
     // (type 4) its registered ports in order, passed on as `which` 100, 101, 102.
@@ -52,6 +71,7 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
         let n = unsafe { *((pa + 4) as *const i32) }.clamp(0, 4096) as u64;
         for i in 0..n {
             let act = pa + 8 + i * 24;
+            if !super::vm::inside(act, 24) { break; }
             let (kind, port, which) = unsafe { (*(act as *const i32), *((act + 8) as *const u32), *((act + 20) as *const i32)) };
             if kind == 0 { ports.push((which, port)); } else if kind == 4 { ports.push((reg, port)); reg += 1; } else { log(&format!("androk: posix_spawn port action {kind} skipped")); }
         }
@@ -61,6 +81,7 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
         let n = unsafe { *((fa + 4) as *const i32) }.clamp(0, 256) as u64;
         for i in 0..n {
             let act = fa + 8 + i * 1040;
+            if !super::vm::inside(act, 1040) { break; }
             let (kind, fd) = unsafe { (*(act as *const i32), *((act + 4) as *const i32)) };
             let text = |at: u64| unsafe { CStr::from_ptr((act + at) as *const libc::c_char) }.to_bytes().to_vec();
             acts.push(match kind {
@@ -99,7 +120,7 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
     if child > 0 {
         // Known before the child has started, as launchd checks its signature at once.
         crate::ipc::set_task(task, child, &String::from_utf8_lossy(&path));
-        if a[0] != 0 { unsafe { *(a[0] as *mut i32) = child } }
+        if a[0] != 0 && super::vm::inside(a[0], 4) { unsafe { *(a[0] as *mut i32) = child } }
         return Ok(0);
     }
     // The child (or this process with SETEXEC): system calls only from here.
@@ -120,5 +141,46 @@ pub fn posix_spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBu
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
         libc::execv(exe.as_ptr(), ptrs.as_ptr());
         libc::_exit(127);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stands in for androk's guest range: the tests run on the host, so their stack is "the guest"
+    /// and anything below 4 GiB is a pointer the guest never had (the port name 0x1a03 among them).
+    fn inside(a: u64, len: u64) -> bool { a >= 0x1_0000_0000 && a.checked_add(len).is_some() }
+
+    #[test]
+    fn a_descriptor_word_that_is_not_a_guest_pointer_is_ignored() {
+        // mount's descriptor is stack memory. A word libc did not fill once held the port name
+        // 0x1a03, and reading it as the persona pointer crashed mount-phase-2 (signal 11, fault
+        // address 0x1a03). Such a word is skipped instead.
+        let mut desc = [0u64; 12];
+        desc[10] = 50; // a persona size, as a real descriptor has
+        desc[11] = 0x1a03; // ...but a port name where the pointer goes
+        let d = desc_of(desc.as_ptr() as u64, inside);
+        assert_eq!(d.persona, None);
+        assert_eq!((d.flags, d.sigmask, d.file_actions, d.port_actions), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_filled_descriptor_is_read_back() {
+        let mut attr = [0u32; 4];
+        attr[0] = 0x1c0; // posix_spawn flags
+        attr[2] = 0x1234; // sigmask, 8 bytes in
+        let persona = [501u32, 0, 501, 20];
+        let actions = [0u64; 3];
+        let mut desc = [0u64; 12];
+        desc[1] = attr.as_ptr() as u64;
+        desc[3] = actions.as_ptr() as u64;
+        desc[10] = 16;
+        desc[11] = persona.as_ptr() as u64;
+        let d = desc_of(desc.as_ptr() as u64, inside);
+        assert_eq!((d.flags, d.sigmask), (0x1c0, 0x1234));
+        assert_eq!(d.file_actions, actions.as_ptr() as u64);
+        assert_eq!(d.port_actions, 0);
+        assert_eq!(d.persona, Some([501, 0, 501, 20]));
     }
 }
