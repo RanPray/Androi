@@ -113,6 +113,8 @@ fn main() {
             let name = &e[..=e.find('=').unwrap()];
             if !env.iter().any(|v: &String| v.starts_with(name)) { env.push(e.to_string()); }
         }
+        // Ask the GPU host for its device now, outside the kernel lock (IOKit asks under it).
+        let _ = gpu::present();
         let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task });
         if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
