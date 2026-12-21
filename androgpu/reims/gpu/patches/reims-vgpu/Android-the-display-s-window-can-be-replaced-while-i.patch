@@ -16,6 +16,7 @@ replacement is already waiting. Other hosts have the function and answer false.
 iDroid: #292
 Upstream-Status: Pending
 Signed-off-by: wwrrj <54472974+wwrrj@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h      |  6 ++
  crates/reims-vgpu-c/src/window.rs             | 24 +++++
@@ -26,10 +27,10 @@ Signed-off-by: wwrrj <54472974+wwrrj@users.noreply.github.com>
  6 files changed, 112 insertions(+), 13 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 014e156e3c563899407505e82f047007af124eab..49d10aebf6ae6a4f515e543df62e931aa7bab466 100644
+index dd4999cb25182bfbb6ee89dd58f86578eb0f2254..d13036ae8e8c471fb2fd830d938735d3759819a4 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -782,6 +782,12 @@ const char *rvg_status_message(RvgStatus status);
+@@ -1039,6 +1039,12 @@ const char *rvg_status_message(RvgStatus status);
  // `a_native_window` is NULL or a live ANativeWindow.
  void rvg_android_set_native_window(void *a_native_window);
  
@@ -39,14 +40,14 @@ index 014e156e3c563899407505e82f047007af124eab..49d10aebf6ae6a4f515e543df62e931a
 + * alive while the display uses it. False means the display did not take the window. */
 +bool rvg_android_replace_native_window(void *a_native_window);
 +
- // A new graphics device, its region mapped and zeroed, its threads started, with a window for
- // each display where the config gives them. Its config and window configs are read, with their
- // tables, before any table is the library's: a struct_size refusal runs no destroy, and a later
+ // A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+ // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+ // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
-index 0a9482c1ba6adcf4e87af5465536dffc77b6e0a7..cd5cea0b5bb22aead9486c5cedd04bed9b763bfa 100644
+index 34b1a7ca69b4831949b7fd379b87b2ff240f3f3b..53ba7dacd00bbb335deb5aacff1912650331223e 100644
 --- a/crates/reims-vgpu-c/src/window.rs
 +++ b/crates/reims-vgpu-c/src/window.rs
-@@ -357,5 +357,29 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
+@@ -397,5 +397,29 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
      })
  }
  
@@ -77,10 +78,10 @@ index 0a9482c1ba6adcf4e87af5465536dffc77b6e0a7..cd5cea0b5bb22aead9486c5cedd04bed
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index f04d25411b729b749bc7673ac1c9c7fa30533d54..d084e8964a5d4d5a603cdbcb1f03f8e13174bc18 100644
+index b8cc0b878e269dce3439357395eb76b5a689d662..81388fccfb4e9aba1cb5f30d632385bae8951c31 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
-@@ -84,6 +84,8 @@ pub use config::{
+@@ -109,6 +109,8 @@ pub use config::{
      WheelFn, WindowCallbacks, WindowConfig,
  };
  pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
@@ -90,10 +91,10 @@ index f04d25411b729b749bc7673ac1c9c7fa30533d54..d084e8964a5d4d5a603cdbcb1f03f8e1
  /// (`native/android.rs`).
  #[cfg(target_os = "android")]
 diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
-index 6421aaa3417b18763fad31ecb51096319df0168a..29a6cc72cb6bc4dec93e7bf911aceed2261c5f37 100644
+index 14e1aaaa865dc1562fc74cc93a0d6dcf70d797c3..f8e2bf6b9ee2d6470bbb793974a779563d59ff56 100644
 --- a/crates/reims-vgpu-window/src/native.rs
 +++ b/crates/reims-vgpu-window/src/native.rs
-@@ -35,12 +35,12 @@ use linux::{HOST_OS, compositor_device, connector_rates, window_system};
+@@ -37,12 +37,12 @@ use linux::{
  #[cfg(target_os = "windows")]
  use windows::{HOST_OS, compositor_device, window_system};
  
@@ -109,7 +110,7 @@ index 6421aaa3417b18763fad31ecb51096319df0168a..29a6cc72cb6bc4dec93e7bf911aceed2
  pub(crate) use macos::sdl as sdl_os;
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
-index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52f4d4da63 100644
+index d79699d9fece95aaea834eee5c9b1fd05f99b0fd..33fd78e8009dba1439b59e5e9e0d3a616ca8e251 100644
 --- a/crates/reims-vgpu-window/src/native/android.rs
 +++ b/crates/reims-vgpu-window/src/native/android.rs
 @@ -36,7 +36,7 @@
@@ -202,7 +203,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
  }
  
  impl Surface {
-@@ -229,23 +277,30 @@ impl Surface {
+@@ -233,23 +281,30 @@ impl Surface {
  
      /// The window's end: the render thread ends.
      pub(crate) fn close(&self) {
@@ -238,7 +239,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
              }
              self.wake.wait(&mut state);
          }
-@@ -256,14 +311,16 @@ impl Surface {
+@@ -260,14 +315,16 @@ impl Surface {
  /// asks for its first draw, which makes its swapchain; where the host gave none, or a display's
  /// window took it already, opens no window and tells the host so.
  pub(crate) fn open(window: &Arc<Window>) {
@@ -257,7 +258,7 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
      window.surface().request_draw();
      let window = Arc::clone(window);
      spawn_named(
-@@ -278,17 +335,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+@@ -282,17 +339,25 @@ pub(crate) fn open(window: &Arc<Window>) {
  /// The render thread's body: draws into `native` until the window's end, then lets its
  /// presenter go, and with it the swapchain and the surface, and only then its reference to
  /// `native`, so the surface always goes before the window under it.
@@ -286,13 +287,13 @@ index 6f7df92b5f0003349e333bb62569528f704147f5..acb2e7e9352307793e67e2891988cd52
              // The sink is copied out of the window's lock: none is held while it answers.
              let Some(sink) = window.sink() else {
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index 6d3a2681f750eaa62c4921b3f1f26f27e510e3eb..9fc1a3b8bedf24fa160bb5e2281ddab3508d8488 100644
+index 4e7e771349696f5067e5a807f917a2266a3804d1..339ebaa3c4545f296ad078f3222f7613a305c973 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -58,6 +58,8 @@ pub use reims_vgpu_vulkan::RtPlatform;
- 
- /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
- pub type DefaultPlatform = RtPlatform;
+@@ -61,6 +61,8 @@ pub type DefaultPlatform = RtPlatform;
+ /// The shape a display's window keeps (`WindowConfig::shape`), why a ratio is none, and the
+ /// most pixels its step may be either way.
+ pub use reims_vgpu_window::geometry::{SHAPE_STEP_MAX, Shape, ShapeRefused};
 +#[cfg(target_os = "android")]
 +pub use reims_vgpu_window::replace_native_window as replace_android_native_window;
  /// On Android, gives the library the host's `ANativeWindow`, which the window of the next
