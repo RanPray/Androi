@@ -116,7 +116,8 @@ pub fn boot(androk: PathBuf) {
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard,backboardd,/lsd,installd,mobileactivationd,online-auth-agent,misagent").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
-                .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
+                .env("ANDROI_CAMERA", if std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l == "camera=1")) { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -262,7 +263,7 @@ pub fn take_cpu_notice() -> bool { CPU_NOTICE.swap(false, std::sync::atomic::Ord
 
 /// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
 /// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
-const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1";
+const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1";
 
 static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
 

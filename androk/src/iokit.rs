@@ -336,8 +336,39 @@ fn path_of(i: usize, plane: &str) -> String {
     format!("{plane}:/{}", comps.join("/"))
 }
 
+/// A swapped surface to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
+fn show(id: u32, swap: u32) {
+    if let Some((p, px)) = crate::iosurface::pixels(id) {
+        if p.bpe == 4 || p.bpr >= p.w * 4 { crate::panel::present(p.w as u32, p.h as u32, p.bpr as usize, px as *const u8, swap); }
+    }
+}
+
+/// With the GPU the swap comes before the picture: the bundle copies it into the surface once
+/// the host finished drawing, and the swap's shared events (which would say when) are not kept
+/// here (gpu.rs). So the last swap's surface is shown again every 250 ms for 10 s after it.
+/// shortcut: polls; wait on the swap's events (iDroid's swap_end) once androk has shared events
+fn reshow(id: u32, swap: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0); // surface id << 32 | swap
+    static AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    LAST.store((id as u64) << 32 | swap as u64, Relaxed);
+    let first = AT.lock().unwrap().replace(std::time::Instant::now()).is_none();
+    if first {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let fresh = AT.lock().unwrap().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10));
+            let l = LAST.load(Relaxed);
+            if fresh { show((l >> 32) as u32, l as u32); }
+        });
+    }
+}
+
+/// This process gets no GPU (run/mod.rs): the accelerator does not match for it.
+pub static mut NO_GPU: bool = false;
+
 pub fn matches(i: usize, m: &V) -> bool {
     let n = &reg()[i];
+    if n.cls == "RgfxAccelerator" && unsafe { NO_GPU } { return false; }
     if let Some(v) = m.get("IOProviderClass") { if !conforms(n, v.s()) { return false; } }
     if let Some(v) = m.get("IOClass") { if !conforms(n, v.s()) { return false; } }
     if let Some(v) = m.get("IONameMatch") {
@@ -635,8 +666,9 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
             let swap = w(0x98);
             // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
-            if let Some((p, px)) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0).and_then(crate::iosurface::pixels) {
-                if p.bpe == 4 || p.bpr >= p.w * 4 { crate::panel::present(p.w as u32, p.h as u32, p.bpr as usize, px as *const u8, swap); }
+            if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
+                show(id, swap);
+                if crate::gpu::present() { reshow(id, swap); }
             }
             if swap <= 5 || swap % 60 == 0 {
                 for l in 1..=4 {

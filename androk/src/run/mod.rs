@@ -300,6 +300,11 @@ pub fn run(o: Options) -> Result<(), String> {
         }
         // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
         OSLOG = t || std::env::var("ANDROK_OSLOG_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
+        // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on (ANDROI_CAMERA=1):
+        // it compiles some 470 video pipelines as it starts, holding the GPU host for minutes
+        // while SpringBoard and backboardd wait.
+        crate::iokit::NO_GPU = o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured"))
+            && std::env::var("ANDROI_CAMERA").map_or(true, |v| v != "1");
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::shm::LOG = log;
         crate::ipc::TRACE.store(t, std::sync::atomic::Ordering::Relaxed);
