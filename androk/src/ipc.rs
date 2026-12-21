@@ -1179,9 +1179,12 @@ fn receive_id(name: u32) -> Option<u32> {
     (id != 0 && port.kobj == Kobj::None && port.recv_task == task as i32).then_some(id)
 }
 
+/// Without the kernel lock: kevent's poller asks this of every Mach knote of its process every
+/// pass (launchd has about a thousand), and taking the lock each time made every task in the
+/// system queue on it (launchd's bootstrap port 15 to 55 messages deep, first boot over 20 min).
+/// A stale answer only delays or repeats a scan: the receive itself takes the lock and looks again.
 pub fn pending(name: u32) -> bool {
-    let _g = lock();
-    receive_id(name).is_some_and(|id| k().ports[id as usize].head != 0)
+    receive_id(name).is_some_and(|id| unsafe { std::ptr::read_volatile(&k().ports[id as usize].head) } != 0)
 }
 
 /// Receives the first message into buf (kevent's MACH_RCV_MSG): the result code and the size used.
