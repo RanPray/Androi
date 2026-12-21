@@ -17,10 +17,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-index a1b94c8d91a9b9c1c5a81558f2a893612a9cbc73..1d94ec0c43d8980a0314a0a9bf4bafbb0fb796e6 100644
+index 4f06e3187a8cd3ee2eb2a094fc282d3ff9714e04..2958bd6a517c418cb20d6d5b97084bcc8047567d 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-@@ -1271,11 +1271,16 @@ impl<P: Platform> SurfaceViews<P> {
+@@ -1610,11 +1610,16 @@ impl<P: Platform> SurfaceViews<P> {
      /// ([`GUEST_PAGE_16K`]), which only a guest that takes `PAGES_16K` lays its runs out in
      /// ([`Self::needs_16k_pages`]); the device's [`RGFX_FEATURE_SURFACE_PAGES`] says so.
      ///

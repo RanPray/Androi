@@ -1,0 +1,559 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: tqmane <nomu78@iwink.jp>
+Date: Tue, 15 Dec 2026 05:19:32 +0000
+Subject: [PATCH] Adreno: drain queue after compute buffer writes so BDA vertex
+ reads see them
+
+On Qualcomm proprietary Adreno drivers (measured on Adreno 830 with PencilKit
+paint_kernel -> paint_vertex), compute shader writes via PhysicalStorageBuffer
+(BDA) can race with subsequent vertex shader BDA reads across
+vkCmdPipelineBarrier2, vkCmdPipelineBarrier, separate vkQueueSubmit2 calls, and
+timeline semaphores, dropping strokes or drawing partial triangles.
+
+Track compute-writing segments that write buffers (bound writable buffer slots,
+declared buffer resources, or unbound BDA stores) on Qualcomm proprietary
+drivers, leaving texture-only compute passes (such as CoreAnimation
+blur/backdrop/compositing) on the normal pipelined path. Split the segment
+before a render pass in the same command buffer, split intermediate drained
+chunks into atomic submission parts for OOM retry/withdrawal safety, associate
+Managed buffer/texture write records with their originating `(seq, segment)` so
+partial withdrawal after a drain settles only executed guest segments (excluding
+replacement layout-transition uploads), and drain the queue (`vkQueueWaitIdle`)
+after submitting each drained chunk while timing `vkQueueSubmit2` separately.
+
+Upstream-Status: Pending
+Signed-off-by: tqmane <nomu78@iwink.jp>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/command.rs    |  23 +++
+ crates/metal2vulkan-runtime/src/device.rs     |   5 +
+ crates/metal2vulkan-runtime/src/encoder.rs    |  16 ++
+ .../src/render_encoder.rs                     |   1 +
+ crates/metal2vulkan-runtime/src/submit.rs     | 162 ++++++++++++++----
+ .../metal2vulkan-runtime/src/tests/present.rs |   2 +-
+ .../src/tests/submit_infos.rs                 |  63 ++++++-
+ 7 files changed, 232 insertions(+), 40 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index ff5698ecf86fb1ebd01c884615f01dd59d0f304f..445e94df0bed2c4c4feb32955c0e000b2e590f45 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -600,6 +600,9 @@ pub(crate) struct Segment {
+     /// What its commands did to textures over a buffer in an image of their own; once it ends,
+     /// what the submit thread needs of that (`crate::over`).
+     pub(crate) overs: Overs,
++    /// True when a compute dispatch in this segment wrote buffer memory on a Qualcomm proprietary
++    /// driver that needs a queue drain before subsequent graphics/compute work reads its BDA writes.
++    pub(crate) compute_wrote: bool,
+     /// The Managed buffers with textures over their device copies that its commands wrote: each
+     /// such texture owes its copy in from the next submission (`crate::over::ManagedOvers`).
+     pub(crate) managed_written: Vec<Arc<BufferInner>>,
+@@ -2221,6 +2224,26 @@ impl Building {
+         self.args_unordered = true;
+     }
+ 
++    /// Marks the current segment as having executed a compute dispatch that writes buffer memory.
++    pub(crate) fn note_compute_write(&mut self) {
++        if self.device.core().adreno_drain_compute_bda {
++            self.last().compute_wrote = true;
++        }
++    }
++
++    /// On Qualcomm proprietary Adreno drivers, split the current segment before starting a render
++    /// pass when an earlier compute dispatch in the same command buffer wrote buffer memory, so
++    /// the submit thread can drain the queue before the vertex/binning pass reads the buffer.
++    pub(crate) fn split_after_compute_write(&mut self) -> Result<(), Error> {
++        if self.device.core().adreno_drain_compute_bda
++            && self.last().compute_wrote
++            && self.last().command.is_some()
++        {
++            self.split()?;
++        }
++        Ok(())
++    }
++
+     /// Whether a dispatch wrote since the last barrier that reached indirect argument reads.
+     pub(crate) fn args_unordered(&self) -> bool {
+         self.args_unordered
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 2a597ea9306e5293534a6792d0defd612ff3d52f..c25ea54b428061f3488c40f0e38a36dc24e61556 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -294,6 +294,9 @@ pub(crate) struct Core {
+     /// bind, the image of a texture since released; bound again before the draw, it sampled its
+     /// texture.
+     pub(crate) rebinds_arrays: bool,
++    /// Whether the queue must drain after compute buffer writes so subsequent BDA vertex reads
++    /// observe them (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`).
++    pub(crate) adreno_drain_compute_bda: bool,
+     pub(crate) counters: Counters,
+     /// What the device's timestamps count.
+     pub(crate) ticks: Ticks,
+@@ -1238,6 +1241,7 @@ impl Device {
+         let qualcomm = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
+         let adreno_two_subpasses = qualcomm;
+         let rebinds_arrays = qualcomm;
++        let adreno_drain_compute_bda = qualcomm;
+         let driver_id = vulkan12.driver_id.as_raw();
+         if std::env::var_os("M2V_DUMP_SPIRV").is_some() {
+             eprintln!(
+@@ -1313,6 +1317,7 @@ impl Device {
+             unified_memory,
+             adreno_two_subpasses,
+             rebinds_arrays,
++            adreno_drain_compute_bda,
+             counters,
+             ticks,
+             calibrated,
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index 724f85879a6cdb75737c82bbdf9a78ae94ea3303..f5f2fbe3ebd303eb30ca1e2e4bf1e412e59f5ee3 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2893,6 +2893,22 @@ impl Building {
+         if wrote {
+             self.wrote();
+             self.unseen_dispatch(interface, accesses);
++            // Only buffer writes (bound buffer slots, declared buffer resources, or unbound BDA
++            // stores) can race with subsequent BDA vertex reads on Qualcomm proprietary drivers.
++            // Texture-only compute passes (e.g. CoreAnimation blur/backdrop/compositing) do not
++            // need a full vkQueueWaitIdle drain.
++            let wrote_buffer = interface.writes_unbound
++                || interface.buffers.iter().any(|&(slot, access)| {
++                    access.writes()
++                        && matches!(accesses.slots.get(slot as usize), Some(Slot::Buffer { .. }))
++                })
++                || accesses
++                    .declared
++                    .iter()
++                    .any(|(_, access, texture, ..)| access.writes() && texture.is_none());
++            if wrote_buffer {
++                self.note_compute_write();
++            }
+         }
+         wrote
+     }
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index a313335b010b199dc1f23f35ba5f79d9a11799ea..99ee0f82757054109920c191b699a5d7faeee066 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1607,6 +1607,7 @@ fn begin(
+                 && (t.attachment.image == image || planes.iter().any(|p| p.image == image))
+         })
+     };
++    building.split_after_compute_write()?;
+     building.overs_before_pass(overs_before(), whole)?;
+     let opens = building.opens_command_buffer();
+     let mut away = InlineBarriers::new();
+diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
+index e62eda3532c5229bedc2be26bb827e912e97033d..c020f8368a731d024fdca326c2b93154f526590c 100644
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -913,13 +913,13 @@ struct Batch {
+     /// meet those, for writes already submitted, with their images, which the upload keeps.
+     backs: Vec<over::Back>,
+     /// The Managed buffers its segments wrote whose textures over their device copies owe their
+-    /// copies in once it is submitted, each once for each command buffer that wrote it, with that
+-    /// command buffer's commit number.
+-    written: Vec<(Arc<BufferInner>, u64)>,
++    /// copies in once it is submitted, each tagged with its originating `(seq, segment_index)` so
++    /// partial OOM withdrawal settles only segments whose guest commands ran.
++    written: Vec<(Arc<BufferInner>, (u64, usize))>,
+     /// The textures over a Managed buffer's device copy its segments wrote, one for each segment
+     /// that wrote one, whose copies back its submission settles, each with whether its copy back
+-    /// is owed (`crate::command::Segment::managed_wrote`) and its command buffer's commit number.
+-    wrote: Vec<(Arc<TextureInner>, bool, u64)>,
++    /// is owed (`crate::command::Segment::managed_wrote`) and its originating `(seq, segment_index)`.
++    wrote: Vec<(Arc<TextureInner>, bool, (u64, usize))>,
+     /// The Managed buffers with textures over their device copies its segments reach, to which
+     /// its upload takes the copies back owed by writes submitted before (`crate::over`).
+     reached: Vec<Arc<BufferInner>>,
+@@ -963,12 +963,31 @@ pub(crate) struct Staged {
+     pub(crate) command: Option<vk::CommandBufferSubmitInfo<'static>>,
+     pub(crate) signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
+     pub(crate) seq: Option<u64>,
++    /// Originating guest `(seq, segment_index)`, cleared on OOM withdrawal before any replacement
++    /// runtime layout-transition upload command is attached.
++    pub(crate) segment: Option<(u64, usize)>,
+     pub(crate) counted: Vec<(Arc<EventInner>, u64)>,
+     pub(crate) moves: Vec<vk::ImageMemoryBarrier2<'static>>,
+     /// Command buffer and its
+     /// [`CommandBuffer::acquire_drawable`](crate::CommandBuffer::acquire_drawable) binary
+     /// semaphore waits carried in `waits`.
+     pub(crate) binary_waits: Option<(Arc<CbInner>, Vec<vk::Semaphore>)>,
++    /// Drain the queue after submitting this segment (Qualcomm Adreno compute->vertex BDA sync).
++    pub(crate) drain_after: bool,
++}
++
++impl Staged {
++    /// Clears the guest command buffer, originating guest segment identity, and drain marker when
++    /// withdrawing this segment after OOM, returning its command buffer's commit number if it was a
++    /// guest segment. Any replacement runtime layout-transition command attached afterwards leaves
++    /// `segment` as `None`.
++    pub(crate) fn withdraw_guest(&mut self) -> Option<u64> {
++        let seq = self.seq?;
++        self.command = None;
++        self.segment = None;
++        self.drain_after = false;
++        Some(seq)
++    }
+ }
+ 
+ /// One `VkSubmitInfo2` of a submission: the waits of its first segment, the commands of each of
+@@ -977,6 +996,7 @@ pub(crate) struct Info<'a> {
+     pub(crate) waits: &'a [vk::SemaphoreSubmitInfo<'static>],
+     pub(crate) commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
+     pub(crate) signals: &'a [vk::SemaphoreSubmitInfo<'static>],
++    pub(crate) drain_after: bool,
+ }
+ 
+ /// The submit infos of a submission's segments, in order: a segment that waits on nothing joins
+@@ -989,20 +1009,58 @@ pub(crate) fn infos(segments: &[Staged]) -> Vec<Info<'_>> {
+     let mut infos: Vec<Info<'_>> = Vec::with_capacity(1);
+     for staged in segments {
+         match infos.last_mut() {
+-            Some(last) if staged.waits.is_empty() && last.signals.is_empty() => {
++            Some(last)
++                if staged.waits.is_empty() && last.signals.is_empty() && !last.drain_after =>
++            {
+                 last.commands.extend(staged.command);
+                 last.signals = &staged.signals;
++                last.drain_after = staged.drain_after;
+             }
+             _ => infos.push(Info {
+                 waits: &staged.waits,
+                 commands: staged.command.into_iter().collect(),
+                 signals: &staged.signals,
++                drain_after: staged.drain_after,
+             }),
+         }
+     }
+     infos
+ }
+ 
++/// Splits any submission part that contains an intermediate `drain_after` segment so each
++/// drained chunk is its own atomic `vkQueueSubmit2` + `vkQueueWaitIdle` unit for OOM retries and
++/// withdrawal.
++pub(crate) fn split_parts_at_drains(parts: &mut Vec<(u64, Vec<Staged>)>) {
++    if !(parts.iter().flat_map(|(_, part)| part)).any(|staged| staged.drain_after) {
++        return;
++    }
++    let old = std::mem::take(parts);
++    for (val, part) in old {
++        let mut current = Vec::new();
++        let mut iter = part.into_iter().peekable();
++        while let Some(staged) = iter.next() {
++            let drain = staged.drain_after;
++            current.push(staged);
++            if drain && iter.peek().is_some() {
++                parts.push((val, std::mem::take(&mut current)));
++            }
++        }
++        if !current.is_empty() {
++            parts.push((val, current));
++        }
++    }
++}
++
++/// Whether the guest commands of originating `segment` (`(seq, segment_index)`) remain in `parts`
++/// (i.e. were not withdrawn on OOM, even if `withdraw` replaced the segment's command buffer with
++/// a runtime layout-transition upload).
++pub(crate) fn segment_ran(parts: &[(u64, Vec<Staged>)], segment: (u64, usize)) -> bool {
++    parts
++        .iter()
++        .flat_map(|(_, part)| part)
++        .any(|staged| staged.segment == Some(segment))
++}
++
+ /// A command buffer of a submission: with an error where it ended before it was submitted.
+ pub(crate) type Finished = (Arc<CbInner>, Pending, Option<CommandBufferError>);
+ 
+@@ -2736,14 +2794,14 @@ impl WorkState {
+                 flushes.reached.push(Arc::clone(reach));
+             }
+         }
+-        let seq = pending.seq;
++        let at = (pending.seq, pending.next);
+         for buffer in &segment.managed_written {
+-            if !(group.written.iter()).any(|(kept, by)| kept.id() == buffer.id() && *by == seq) {
+-                group.written.push((buffer.clone(), seq));
++            if !(group.written.iter()).any(|(kept, by)| kept.id() == buffer.id() && *by == at) {
++                group.written.push((buffer.clone(), at));
+             }
+         }
+         (group.wrote)
+-            .extend((segment.managed_wrote.iter()).map(|(t, owes)| (t.clone(), *owes, seq)));
++            .extend((segment.managed_wrote.iter()).map(|(t, owes)| (t.clone(), *owes, at)));
+         for buffer in &segment.managed_reached {
+             if !group.reached.iter().any(|kept| kept.id() == buffer.id()) {
+                 group.reached.push(buffer.clone());
+@@ -2794,12 +2852,11 @@ impl WorkState {
+                 }
+             }
+         }
+-        let mut staged = stage(segment, seq, &mut group.watch);
++        let mut staged = stage(segment, at, &mut group.watch);
+         if !segment.binary_waits.is_empty() {
+             let waits = segment.binary_waits.iter().map(|&(wait, _)| wait).collect();
+             staged.binary_waits = Some((Arc::clone(&entry.cb), waits));
+         }
+-        let at = (pending.seq, pending.next);
+         if let Some((.., since)) =
+             (fifo.held_since).take_if(|&mut (seq, next, _)| (seq, next) == at)
+         {
+@@ -3189,12 +3246,18 @@ fn ready(segment: &Segment) -> bool {
+ /// with it. It names its command buffer, numbered `seq`, each event whose signal it counted with
+ /// the value that event had submitted before, and its moves in place (`crate::alias`), for a
+ /// withdrawal ([`withdraw`]).
+-pub(crate) fn stage(segment: &Segment, seq: u64, watch: &mut Vec<Arc<EventInner>>) -> Staged {
++pub(crate) fn stage(
++    segment: &Segment,
++    (seq, index): (u64, usize),
++    watch: &mut Vec<Arc<EventInner>>,
++) -> Staged {
+     let mut staged = Staged {
+         command: segment
+             .command
+             .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
+         seq: Some(seq),
++        segment: Some((seq, index)),
++        drain_after: segment.compute_wrote,
+         ..Staged::default()
+     };
+     staged
+@@ -3725,6 +3788,7 @@ fn submit(
+     order_fills(core, &uploads);
+     // The command buffers withdrawn from the submission ([`withdraw`]).
+     let mut withdrawn: Vec<u64> = Vec::new();
++    let mut withdrew = false;
+     // For the device tests: the group's first segment waits for the test's semaphore
+     // (`Work::hold_next`).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -4072,15 +4136,19 @@ fn submit(
+         // buffers and each copy-in ahead of the one that takes it: counted before the calls, as
+         // each call is.
+         (core.counters).runtime_command_buffers((uploads.len() + copy_ins.len()) as u64);
++        split_parts_at_drains(&mut parts);
+         let mut sync_used = false;
+-        let mut lost = |result, timing| {
+-            timed = Some(timing);
+-            DeviceLoss::of("vkQueueSubmit2")(result)
++        let mut lost = |err: CallError| match err {
++            CallError::Submit(result, timing) => {
++                timed = Some(timing);
++                DeviceLoss::of("vkQueueSubmit2")(result)
++            }
++            CallError::Drain(result) => DeviceLoss::of("vkQueueWaitIdle")(result),
+         };
+         match calls(core, &queue, &parts, 0) {
+             Ok(used) => sync_used = used,
+-            Err((_, result, timing)) if !short_of_memory(result) => ok = Err(lost(result, timing)),
+-            Err((from, _, _)) => {
++            Err((_, err)) if !err.short_of_memory() => ok = Err(lost(err)),
++            Err((from, _)) => {
+                 core.counters.count(Metric::SubmitRetries);
+                 drop(queue);
+                 // The work before the part: the highest progress value the parts before it
+@@ -4099,11 +4167,10 @@ fn submit(
+                 queue = lock(&core.queue);
+                 match calls(core, &queue, &parts, from) {
+                     Ok(used) => sync_used = used,
+-                    Err((_, result, timing)) if !short_of_memory(result) => {
+-                        ok = Err(lost(result, timing))
+-                    }
+-                    Err((from, _, _)) => {
++                    Err((_, err)) if !err.short_of_memory() => ok = Err(lost(err)),
++                    Err((from, _)) => {
+                         drop(queue);
++                        withdrew = true;
+                         let mut settles = Vec::new();
+                         match withdraw(core, &mut parts[from..], &mut settles) {
+                             Ok(seqs) => withdrawn = seqs,
+@@ -4115,7 +4182,7 @@ fn submit(
+                         if ok.is_ok() {
+                             match calls(core, &queue, &parts, from) {
+                                 Ok(used) => sync_used = used,
+-                                Err((_, result, timing)) => ok = Err(lost(result, timing)),
++                                Err((_, err)) => ok = Err(lost(err)),
+                             }
+                         }
+                     }
+@@ -4186,39 +4253,59 @@ fn submit(
+         watch,
+     );
+     // Device work of the submission wrote these Managed buffers: their textures over their device
+-    // copies owe their copies in from the next submission (`crate::over::ManagedOvers`). A command
+-    // buffer withdrawn wrote nothing.
+-    for (buffer, seq) in written {
+-        if !withdrawn.contains(&seq) {
++    // copies owe their copies in from the next submission (`crate::over::ManagedOvers`). Settle
++    // per originating `(seq, segment_index)` so an earlier drained segment that succeeded before
++    // OOM settles its writes while a later withdrawn segment (even if replaced by a layout-move
++    // upload command) does not.
++    let ran = |segment: (u64, usize)| !withdrew || segment_ran(&parts, segment);
++    for (buffer, segment) in written {
++        if ran(segment) {
+             buffer.over_entries().written();
+         }
+     }
+     // Its writes of textures over a Managed buffer's device copy are submitted: the upload that
+-    // leads a later submission may take their copies back. A withdrawn command buffer's owe
+-    // nothing.
+-    for (texture, owes, seq) in wrote {
++    // leads a later submission may take their copies back. Withdrawn segments unpend without
++    // scheduling a copy-back of unexecuted writes.
++    for (texture, owes, segment) in wrote {
+         if let Some(buffer) = texture.managed_over() {
+-            match withdrawn.contains(&seq) {
+-                true => buffer.over_entries().unpend(texture.id()),
+-                false => buffer.over_entries().settle(texture.id(), owes),
++            match ran(segment) {
++                false => buffer.over_entries().unpend(texture.id()),
++                true => buffer.over_entries().settle(texture.id(), owes),
+             }
+         }
+     }
+     withdrawn
+ }
+ 
++enum CallError {
++    Submit(vk::Result, Timed),
++    Drain(vk::Result),
++}
++
++impl CallError {
++    fn short_of_memory(&self) -> bool {
++        matches!(self, CallError::Submit(result, _) if short_of_memory(*result))
++    }
++}
++
+ /// The calls of `parts` from the one at `from`, in order ([`call`]), until one fails: that one's
+-/// index, result and timing.
++/// index and error, including timing when submission itself fails.
+ fn calls(
+     core: &Core,
+     queue: &vk::Queue,
+     parts: &[(u64, Vec<Staged>)],
+     from: usize,
+-) -> Result<bool, (usize, vk::Result, Timed)> {
++) -> Result<bool, (usize, CallError)> {
+     let mut sync_used = false;
+     for (at, (_, part)) in parts.iter().enumerate().skip(from) {
+         let last = at + 1 == parts.len();
+-        sync_used = call(core, queue, part, last).map_err(|(result, timed)| (at, result, timed))?;
++        sync_used = call(core, queue, part, last)
++            .map_err(|(result, timed)| (at, CallError::Submit(result, timed)))?;
++        if part.last().is_some_and(|staged| staged.drain_after) {
++            // SAFETY: The queue lock spans both the submit and the drain.
++            unsafe { core.device.queue_wait_idle(*queue) }
++                .map_err(|result| (at, CallError::Drain(result)))?;
++        }
+     }
+     Ok(sync_used)
+ }
+@@ -4356,14 +4443,13 @@ fn withdraw(
+         staged
+             .signals
+             .retain(|signal| signal.semaphore == core.done.progress);
+-        let Some(seq) = staged.seq else {
++        let Some(seq) = staged.withdraw_guest() else {
+             continue;
+         };
+         if !withdrawn.contains(&seq) {
+             withdrawn.push(seq);
+         }
+         counted.append(&mut staged.counted);
+-        staged.command = None;
+         if staged.moves.is_empty() || ok.is_err() {
+             continue;
+         }
+diff --git a/crates/metal2vulkan-runtime/src/tests/present.rs b/crates/metal2vulkan-runtime/src/tests/present.rs
+index 04b46e5041b8c2cd42907f623ed110cdd7a3010d..82a187db4c4428b9b7201315094c2258cf13daeb 100644
+--- a/crates/metal2vulkan-runtime/src/tests/present.rs
++++ b/crates/metal2vulkan-runtime/src/tests/present.rs
+@@ -1946,7 +1946,7 @@ fn segment_binary_waits_lower_into_staged_waits_and_split_submit_infos() {
+     let mk = |raw: Option<u64>, waits, seq| {
+         let mut seg = crate::command::Segment::default();
+         (seg.command, seg.binary_waits) = (raw.map(vk::CommandBuffer::from_raw), waits);
+-        crate::submit::stage(&seg, seq, &mut Vec::new())
++        crate::submit::stage(&seg, (seq, 0), &mut Vec::new())
+     };
+     let parts = [
+         mk(Some(0x1111), Vec::new(), 0),
+diff --git a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
+index ae72d03e7038a64bac6b936a15c9fb6a33635dfd..e59ee87c22c38fa6830fe958bb94b5df119a616d 100644
+--- a/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
++++ b/crates/metal2vulkan-runtime/src/tests/submit_infos.rs
+@@ -1,7 +1,7 @@
+ //! A submission's segments in submit infos: consecutive segments share one where no event wait
+ //! or signal separates them.
+ 
+-use crate::submit::{infos, Staged};
++use crate::submit::{infos, segment_ran, split_parts_at_drains, Staged};
+ use ash::vk::{self, Handle};
+ 
+ fn command(raw: u64) -> Option<vk::CommandBufferSubmitInfo<'static>> {
+@@ -79,3 +79,64 @@ fn segments_share_a_submit_info_until_an_event_wait_or_signal() {
+     );
+     assert!(shape(&[]).is_empty());
+ }
++
++#[test]
++fn drain_after_ends_a_submit_info_and_splits_intermediate_parts() {
++    let seg = |raw: u64, drain_after: bool, signals: &[u64]| Staged {
++        command: command(raw),
++        signals: signals.iter().map(|&s| semaphore(s, 1)).collect(),
++        drain_after,
++        ..Staged::default()
++    };
++    let segments = [seg(1, false, &[]), seg(2, true, &[]), seg(3, false, &[9])];
++    assert_eq!(
++        shape(&segments),
++        vec![(vec![], vec![1, 2], vec![]), (vec![], vec![3], vec![9])]
++    );
++
++    let mut parts = vec![(
++        9,
++        vec![seg(1, false, &[]), seg(2, true, &[]), seg(3, false, &[9])],
++    )];
++    split_parts_at_drains(&mut parts);
++    assert_eq!(parts.len(), 2);
++    assert!(parts[0].1.last().unwrap().drain_after);
++    assert_eq!(shape(&parts[0].1), vec![(vec![], vec![1, 2], vec![])]);
++    assert!(!parts[1].1.last().unwrap().drain_after);
++    assert_eq!(shape(&parts[1].1), vec![(vec![], vec![3], vec![9])]);
++}
++
++#[test]
++fn partial_drain_withdrawal_settles_only_executed_segments_and_ignores_move_replacements() {
++    // Command buffer seq=7 splits into drained segment (7, 0) and render segment (7, 1), followed
++    // by command buffer seq=8 segment (8, 0).
++    let guest = |raw: u64, at: (u64, usize), drain_after: bool| Staged {
++        command: command(raw),
++        seq: Some(at.0),
++        segment: Some(at),
++        drain_after,
++        ..Staged::default()
++    };
++    let mut parts = vec![(
++        10,
++        vec![
++            guest(1, (7, 0), true),
++            guest(2, (7, 1), false),
++            guest(3, (8, 0), false),
++        ],
++    )];
++    split_parts_at_drains(&mut parts);
++    assert_eq!(parts.len(), 2);
++
++    // Simulate parts[0] succeeding + draining, then parts[1] hitting OOM twice and withdrawing
++    // guest commands (with segment (7, 1) receiving a replacement runtime layout-transition
++    // command buffer 99 as in submit::withdraw).
++    for staged in &mut parts[1].1 {
++        assert!(staged.withdraw_guest().is_some());
++    }
++    parts[1].1[0].command = command(99);
++
++    assert!(segment_ran(&parts, (7, 0)));
++    assert!(!segment_ran(&parts, (7, 1)));
++    assert!(!segment_ran(&parts, (8, 0)));
++}
