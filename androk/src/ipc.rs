@@ -63,7 +63,8 @@ const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // bel
 /// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Entry { off: u64, size: u64 }
+/// `port`: its kernel port; `gone`: when a task first gave its right back (monotonic seconds), 0 while none did.
+struct Entry { off: u64, size: u64, port: u32, gone: u64 }
 const MAXE: usize = 4096;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug)]
@@ -346,12 +347,33 @@ pub fn release_entry(name: u32) {
     if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
     let id = k().tasks[me()].names[i] as usize;
     if id == 0 || k().ports[id].kobj != Kobj::MemEntry { return; }
+    // Only this task's name goes: other tasks may hold the entry (an XPC peer that maps it next,
+    // "failed to map in shared memory" in SpringBoard's audio buffers). The port and its slot are
+    // taken back once no task names it (reclaim_entries).
     let e = k().ports[id].kdata as usize;
-    if e < MAXE { k().entries[e] = Entry { off: 0, size: 0 }; }
+    if e < MAXE && k().entries[e].gone == 0 { k().entries[e].gone = monotonic_seconds().max(1); }
     k().tasks[me()].names[i] = 0;
     k().tasks[me()].urefs[i] = 0;
-    k().ports[id].used = 0;
     forget_right(name);
+}
+
+/// Frees the entries given back 5 s ago or more (time for a message carrying one to arrive) that
+/// no task names any longer. The lock is held. Returns how many.
+fn reclaim_entries() -> usize {
+    let k = k();
+    let now = monotonic_seconds();
+    let mut held = vec![false; MAXP];
+    for t in k.tasks.iter().filter(|t| t.used != 0 && t.pid > 0) {
+        for &id in t.names.iter() { if id != 0 { held[id as usize] = true; } }
+    }
+    let mut n = 0;
+    for e in k.entries.iter_mut() {
+        if e.size == 0 || e.gone == 0 || now < e.gone + 5 || held[e.port as usize] { continue; }
+        if k.ports[e.port as usize].kobj == Kobj::MemEntry { k.ports[e.port as usize].used = 0; }
+        *e = Entry { off: 0, size: 0, port: 0, gone: 0 };
+        n += 1;
+    }
+    n
 }
 
 /// mach_port_deallocate / mod_refs(SEND, -1): one send right on `name` goes. The name is
@@ -1540,9 +1562,14 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
     }
     // The lock is held already: serve() runs inside send().
     let k = k();
-    let Some(i) = (0..MAXE).find(|&i| k.entries[i].size == 0) else { return Reply::simple(6, &[]) };
-    k.entries[i] = Entry { off, size };
+    let free = |k: &Kernel| (0..MAXE).find(|&i| k.entries[i].size == 0);
+    let Some(i) = free(k).or_else(|| { reclaim_entries(); free(k) }) else {
+        log("androk: memory entries full");
+        return Reply::simple(6, &[]);
+    };
+    k.entries[i] = Entry { off, size, port: 0, gone: 0 };
     let name = kernel_port_with(Kobj::MemEntry, i as u64);
+    k.entries[i].port = id_of(me(), name);
     let mut r = Reply::port(name, PORT_SEND);
     r.body.extend(u32s(&[0, 1]));
     r.body.extend(size.to_le_bytes());
@@ -1945,6 +1972,31 @@ pub(crate) mod tests {
         assert!(!pending(set));
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, member as u64, 0, 0, 0]), 0);
         assert_eq!(out[5], 91);
+    }
+
+    #[test]
+    fn memory_entry_outlives_one_holders_release() {
+        // SpringBoard's audio buffers: the server gave its entry back after sending it, androk
+        // freed it for everyone, and the client's vm_map found no memory entry.
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let t = me();
+        let (e, id, a, b) = {
+            let _g = lock();
+            let e = (0..MAXE).find(|&i| k().entries[i].size == 0).unwrap();
+            let id = new_id(Kobj::MemEntry, e as u64, -1);
+            k().entries[e] = Entry { off: 0, size: 0x4000, port: id, gone: 0 };
+            (e, id, name_in_right(t, id, false), name_in_right(t, id, true))
+        };
+        release_entry(a);
+        let _g = lock();
+        k().entries[e].gone = 1; // long ago
+        reclaim_entries();
+        assert_eq!(k().entries[e].size, 0x4000, "freed while another name holds it");
+        assert!(matches!(kobject(t, b), Some((Kobj::MemEntry, x)) if x == e));
+        k().tasks[t].names[(b >> 8) as usize] = 0;
+        reclaim_entries();
+        assert_eq!((k().entries[e].size, k().ports[id as usize].used), (0, 0));
     }
 
     #[test]
