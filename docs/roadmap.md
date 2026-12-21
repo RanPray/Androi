@@ -53,3 +53,14 @@
     `IOGPUMetalDevice` subclass is a skeleton. Target: the phone's display rate (60, 90, 120 or
     144 Hz).
 - Touch, keyboard, audio, sensors from Android.
+
+## After boot works
+
+- **Boot caches:** keep the Data volume after the first boot (app migration, LaunchServices
+  database), optionally ship that seed in the APK, and keep a Vulkan pipeline cache for GPU
+  shaders. Turn off debug traces in release builds.
+- **Smooth frames** (Settings, off by default): holds 1 to 3 finished frames in a buffer and
+  shows them at an even pace, so a late frame from iOS does not show as a stutter. Meant for
+  slow phones (4 GB RAM, older GPUs, CPU rendering). Cost: touch feels 8 to 25 ms late at
+  120 Hz. Options: Off (recommended), 1 frame, 2 frames, Auto (buffers only while frames come
+  late). Settings text says it is not recommended because of the delay.
