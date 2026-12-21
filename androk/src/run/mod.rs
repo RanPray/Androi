@@ -190,6 +190,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
     s += &frames(m.regs[29]);
     log(&s);
+    crate::ipc::task_end();
     unsafe {
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);

@@ -82,7 +82,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     s.time = (t.tv_sec as u64 * 24_000_000 + t.tv_nsec as u64 * 3 / 125).max(s.time);
     let sender = crate::iokit::reg()[s.node].id;
     // An IOHIDSystemQueueElement header (u64 timestamp, u64 sender, u32 options, u32 attribute
-    // length, u32 event count) goes before each IOHIDDigitizerEventData (160 bytes).
+    // length, u32 event count), then the IOHIDDigitizerEventData (160 bytes each).
     let digitizer = |options: u32, depth: u8, x: f64, y: f64, index: u32, ttype: u32, identity: u32, mask: u32, child: u32| {
         let mut b = [0u8; 160];
         let w32 = |b: &mut [u8; 160], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -111,12 +111,13 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     let head_opt = ABSOLUTE | if active > 0 { OPT_RANGE | OPT_TOUCH } else { 0 };
     let hand = digitizer(head_opt | OPT_DISPLAY, 0, fx as f64, fy as f64, 0, 3, 0, change, child);
     let n = fingers.len() as u32 + 1;
-    // Each event is its own element (header, then event); every header carries the count.
-    let mut out = Vec::with_capacity(n as usize * (28 + 160));
-    for (opt, e) in std::iter::once((head_opt, hand)).chain(fingers) {
-        out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
-        out.extend(opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
-        out.extend(e);
-    }
+    // iOS 18's IOHIDEventCreateWithBytes: one header for the entry, then the events back to back,
+    // the hand first. (iDroid's iOS 27 layout, a header before each event, made iOS 18 read the
+    // second header's timestamp as an event size: "eventDataMaxSize: 188 < eventDataSize".)
+    let mut out = Vec::with_capacity(28 + n as usize * 160);
+    out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
+    out.extend(head_opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
+    out.extend(hand);
+    for (_, e) in fingers { out.extend(e); }
     enqueue(s, &out);
 }

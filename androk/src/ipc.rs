@@ -463,6 +463,38 @@ fn destroy_receive_id(id: u32) {
     for reply in replies { notify_send_once(reply); }
 }
 
+/// This process is ending (exit, abort, crash): as XNU's task teardown, each send-once right it
+/// holds gets MACH_NOTIFY_SEND_ONCE (a client blocked on a reply from it gets an error instead of
+/// waiting forever), and its receive rights are destroyed (launchd takes back service ports).
+pub fn task_end() {
+    let t = ME.load(Relaxed);
+    if t < 0 || shm::init(None).is_err() { return; }
+    let _g = lock();
+    // try_lock: a crash inside name handling holds it; the receive rights still go.
+    let once: Vec<u32> = ONCE.try_lock().ok().and_then(|mut g| g.take()).map_or(Vec::new(), |s| s.into_iter().collect());
+    for n in once {
+        let id = id_of(t as usize, n);
+        if id != 0 && k().ports[id as usize].kobj == Kobj::None { notify_send_once(id); }
+    }
+    destroy_receives(t);
+}
+
+/// A child reaped by wait4 (one killed with no chance to run task_end too): its receive rights go.
+pub fn reaped(pid: i32) {
+    if pid <= 0 { return; }
+    let _g = lock();
+    let Some(t) = k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) else { return };
+    destroy_receives(t as i32);
+    k().tasks[t].pid = 0;
+}
+
+fn destroy_receives(t: i32) {
+    for id in 1..k().ports.len() as u32 {
+        let p = &k().ports[id as usize];
+        if p.used != 0 && p.kobj == Kobj::None && p.recv_task == t { destroy_receive_id(id); }
+    }
+}
+
 fn notify_send_once(id: u32) -> bool {
     if id == 0 || k().ports[id as usize].recv_task == DEAD { return false; }
     // mach_send_once_notification_t: the header and the NDR record.

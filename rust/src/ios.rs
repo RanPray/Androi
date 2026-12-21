@@ -365,7 +365,19 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     None
 }
 
-fn stop_gpu() { if let Some(mut c) = GPU.lock().unwrap().take() { let _ = c.kill(); let _ = c.wait(); } }
+/// SIGTERM first: the host takes it as a quiesce and writes its pipeline cache (up to 2.5 s), so
+/// the next boot does not compile again what this one did (iDroid's Kernel.killAll). Killed
+/// after 3 s.
+fn stop_gpu() {
+    let Some(mut c) = GPU.lock().unwrap().take() else { return };
+    unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+    for _ in 0..30 {
+        if c.try_wait().ok().flatten().is_some() { return; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+}
 
 /// androk's process group while it runs.
 static CHILD: Mutex<Option<i32>> = Mutex::new(None);
@@ -376,7 +388,7 @@ pub fn running() -> bool { CHILD.lock().unwrap().is_some() }
 /// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites
 pub fn stop() {
     if let Some(pid) = CHILD.lock().unwrap().take() { unsafe { libc::kill(-pid, libc::SIGKILL); } }
-    stop_gpu();
+    std::thread::spawn(stop_gpu); // up to 3 s: not on the UI thread
     if busy() { set(Phase::Ended(-9)); }
     *SCREEN.lock().unwrap() = None;
 }

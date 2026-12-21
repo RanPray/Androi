@@ -655,7 +655,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
     let fd = a[0] as i32;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     match n {
-        1 => { log(&format!("exit({})", a[0] as i32)); unsafe { libc::_exit(a[0] as i32) } }
+        1 => { log(&format!("exit({})", a[0] as i32)); crate::ipc::task_end(); unsafe { libc::_exit(a[0] as i32) } }
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
         // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
         328 => host(unsafe { libc::kill(libc::getpid(), darwin::signal(a[1])) } as i64),
@@ -1096,6 +1096,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let (msg, at) = if n == 521 { (a[4], 4) } else { (a[5], 5) };
             let why = if msg != 0 { String::from_utf8_lossy(cstr(msg).unwrap_or(b"")).into_owned() } else { String::new() };
             log(&format!("androk: guest aborted (namespace {}, code {:#x}): {why} [{at}]", a[if n == 521 { 0 } else { 2 }], a[if n == 521 { 1 } else { 3 }]));
+            crate::ipc::task_end();
             unsafe { libc::_exit(134) }
         }
         427 => {
@@ -1156,6 +1157,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         7 | 400 => { // wait4(pid, status, options, rusage): the same status bits as Linux
             let r = unsafe { libc::wait4(a[0] as i32, a[1] as *mut i32, a[2] as i32, std::ptr::null_mut()) };
             if r > 0 && a[3] != 0 { bytes(a[3], 144).fill(0); }
+            if r > 0 { crate::ipc::reaped(r); }
             host(r as i64)
         }
         // A batch after iDroid's list: vectored I/O, poll/select, sockets, *at calls, xattr writes, ...
