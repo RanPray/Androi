@@ -1197,3 +1197,14 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
   taken again at X, held since Y" and goes on without waiting; a Mach receive that finds the
   kernel lock still held by its thread logs "shared lock still held at a Mach receive" and lets
   it go. The next log names the exact place either way.
+
+## Dec 21 fifth log (765b2b8): the GPU deadlock found
+
+- No "taken again" and no "still held": cameracaptured's main thread holds the kernel lock
+  (send, `ipc.rs:635`) and waits in a std futex (the same return address as the workq threads'
+  channel waits). Another of its threads sits in `recvmsg` on the GPU host socket.
+- Cause: `iokit_reply` held `iokit::ITERS` (a process mutex) across `iokit::serve`. A GPU method
+  lets the kernel lock go (`ipc::unlocked`) while waiting for gpu-host, still holding ITERS; the
+  next IOKit call of that process takes the kernel lock, then waits for ITERS. Every task then
+  waits for the kernel lock.
+- Fix: ITERS is held only around an iterator's own call, and again to add new iterators.

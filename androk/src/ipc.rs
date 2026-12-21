@@ -1436,13 +1436,21 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         Kobj::IoIterator => (2, None, 0),
         _ => (3, Some(kdata & 0xffff_ffff), (kdata >> 32) as u32),
     };
-    let mut iters = iokit::ITERS.lock().unwrap();
     let mut none = (vec![], 0);
-    let items = if kind == Kobj::IoIterator { iters.get_mut(kdata).unwrap_or(&mut none) } else { &mut none };
     // io_connect_set_notification_port(_64): the port a HID service's queue tells (hid.rs).
     if k == 3 && (id == 2818 || id == 2867) && u32_at(msg, 0) & COMPLEX != 0 && msg.len() >= 40 { let id = id_of(me(), u32_at(msg, 28)); crate::hid::set_port(kdata & 0xffff_ffff, id); }
-    let out = iokit::serve(k, node, ctype, items, id, data_of(msg), &|s| log(s));
+    // ITERS only around an iterator's own call: a user client's call can let the kernel lock go
+    // (the GPU host), and a thread holding ITERS then would stop the next IOKit call, which waits
+    // for ITERS with the kernel lock held: every task stopped (the GPU boot, Dec 21).
+    let out = if kind == Kobj::IoIterator {
+        let mut iters = iokit::ITERS.lock().unwrap();
+        let items = iters.get_mut(kdata).unwrap_or(&mut none);
+        iokit::serve(k, node, ctype, items, id, data_of(msg), &|s| log(s))
+    } else {
+        iokit::serve(k, node, ctype, &mut none, id, data_of(msg), &|s| log(s))
+    };
     if out.ret != 0 { return Reply::simple(out.ret, &[]); }
+    let mut iters = iokit::ITERS.lock().unwrap();
     if out.ports.is_empty() && out.ool.is_none() { return Reply::simple(0, &out.data); }
     let mut body = ((out.ports.len() + out.ool.is_some() as usize) as u32).to_le_bytes().to_vec();
     for o in out.ports {
