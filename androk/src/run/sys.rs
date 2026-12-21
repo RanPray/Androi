@@ -1276,11 +1276,40 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         303 | 304 => { unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) }; ok(0) }
         312 => ok(0), // cvclrprepost
         117 => { if a[1] != 0 { bytes(a[1], 144).fill(0); } ok(0) } // getrusage: nothing counted
+        // work_interval_ctl(op, id, params, len): a joinable work interval is a port (libdispatch's
+        // workgroups trap "Invalid workgroup port" on a null one), as iDroid's bsd_misc.cpp.
+        _ if crate::names::bsd(n) == "work_interval_ctl" => {
+            static FLAGS: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+            match a[0] {
+                4 | 9 if a[2] == 0 || a[3] < 16 => Err(EINVAL), // struct work_interval_create_params {u64 id; u32 port, flags}
+                4 => { // CREATE2
+                    let p = bytes(a[2], 16);
+                    let flags = u32::from_le_bytes(p[12..16].try_into().unwrap());
+                    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+                    let id = (std::process::id() as u64) << 32 | NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64;
+                    let port = if flags & 1 != 0 { crate::ipc::new_port() } else { 0 }; // JOINABLE
+                    if port != 0 { FLAGS.lock().unwrap().push((port, flags)); }
+                    p[0..8].copy_from_slice(&id.to_le_bytes());
+                    p[8..12].copy_from_slice(&port.to_le_bytes());
+                    ok(0)
+                }
+                9 => { // GET_FLAGS: id is the port's name
+                    let Some(&(_, flags)) = FLAGS.lock().unwrap().iter().find(|e| e.0 == a[1] as u32) else { return Err(EINVAL) };
+                    let p = bytes(a[2], 16);
+                    p[0..8].fill(0);
+                    p[8..12].copy_from_slice(&(a[1] as u32).to_le_bytes());
+                    p[12..16].copy_from_slice(&flags.to_le_bytes());
+                    ok(0)
+                }
+                1 => Err(ENOTSUP), // CREATE: gone from XNU
+                _ => ok(0), // DESTROY, NOTIFY, JOIN, SET_NAME, SET_WORKLOAD_ID
+            }
+        }
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
         _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
             "vfs_purge", "sfi_ctl", "sfi_pidctl", "system_override", "telemetry", "log_data", "debug_syscall_reject",
             "debug_syscall_reject_config", "coalition_ledger", "objc_bp_assist_cfg_np", "pid_shutdown_sockets",
-            "memorystatus_get_level", "record_system_event", "setpriority", "proc_trace_log", "work_interval_ctl"].contains(&crate::names::bsd(n)) => ok(0),
+            "memorystatus_get_level", "record_system_event", "setpriority", "proc_trace_log"].contains(&crate::names::bsd(n)) => ok(0),
         _ => {
             log(&format!("androk: bsd {} ({n}) missing", crate::names::bsd(n)));
             Err(ENOSYS)
