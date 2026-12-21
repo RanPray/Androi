@@ -1221,3 +1221,11 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
   code signature checks from InstalledContentLibrary).
 - Next: os_log of mobileactivationd, online-auth-agent and misagent (why unactivated, why each
   check is slow); dumps every 300 s.
+
+## Why boot was slow: the poller's lock storm
+
+- launchd's bootstrap port held 15 to 55 messages all boot; it fired about 28 times a second.
+  Every kevent poller pass (each process, every 5 ms) asked `ipc::pending` of every Mach knote,
+  and `pending` took the kernel lock: launchd alone has about a thousand. All tasks queued on
+  that one lock. `pending` now reads the queue head without the lock (a hint; the receive
+  checks again under it).
