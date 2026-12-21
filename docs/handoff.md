@@ -1101,6 +1101,19 @@ GPU run (Renderer GPU, 165 processes):
   bundle back (Settings > GPU > Renderer > CPU still boots without it) and adds
   `/sbin/launchd:200` to `ANDROK_DUMP_FOR`. Next GPU log: read launchd's dump first.
 
+## Dec 21 second logs (after 02413ce)
+
+- CPU: audiomxd no longer traps and the `FigXPCRemoteClientCreate` errors are gone (440c958 works).
+  Still the Apple logo, but SpringBoard 3806 kept logging from 11:36:55 to 11:39:53, when the log
+  ends: it was still working, not hung. Its 200 s dump did not run (no `[3806] thread dump`).
+  Next CPU test: wait 10 minutes before sharing logs (Bergamota's first CPU boot took 4-5 min).
+- GPU: launchd's dump shows its servicer (tid 12544) stuck in a workloop sync wait inside
+  `kevent_id`, and every dump of every process finds the kevent state locked. Cause found:
+  `ipc::send` serves kernel objects under the kernel lock all tasks share, and IOKit's
+  RgfxAccelerator methods waited there for the GPU host's socket answer, so every task's Mach
+  traffic stalled. Fix 9aa850f: `gpu::open`/`gpu::method` run under `ipc::unlocked`
+  (`shm::Lock::unlocked`), and `main.rs` asks the host for its device at start. Untested on the phone.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
