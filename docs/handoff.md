@@ -1072,6 +1072,35 @@ CI result of the revert: run 50655661219 (commit 5a25e451) success; APK artifact
 `rust/ios-drivers` bytes again (no `RgfxMetalDevice` in `libandroi.so`; only
 the path string), `libandrok.so` sha256 `1c0a17be...` unchanged.
 
+## Dec 21 logs (Claude): "dirender oleh cpu" and "dirender gpu", same APK with the bundle
+
+CPU run (Renderer CPU, 344 processes):
+- SpringBoard 17983 is not deadlocked: the 200 s dump caught its main thread in a dispatch_sync
+  (`wait: workloop 0x2863db300 waiter 0x403`), but the servicer (tid 20409) sent
+  SYNC_WAKE|END_OWNERSHIP right after (line 349592) and the main thread resumed. SpringBoard then
+  builds the lock screen (`transition completion not called` twice, `[Startup] no windowScene
+  passed in somehow`) and goes quiet at 11:14:46; it never reports finished launching.
+- It retries `FigXPCRemoteClientCreate failed with error=-16155` every 20 s: the media server
+  is gone, because **audiomxd traps on every boot**: `BUG IN LIBDISPATCH: Invalid workgroup port`
+  (libdispatch 0x18ab5f3fc, called from caulk 0x2104fcc58). androk answered `work_interval_ctl`
+  with 0 and left the CREATE2 port null.
+- Fix 440c958: `work_interval_ctl` CREATE2 makes a port for a JOINABLE interval and GET_FLAGS
+  answers its flags (iDroid `bsd_misc.cpp`). Untested on the phone. Whether SpringBoard's boot
+  waits on the media server is not proven; the next CPU log must show audiomxd alive and whether
+  the FigXPC errors stop.
+- "Software renderer! Simulating crash!" is only a log line (Bergamota METAL_ADRENO630.md
+  confirms: the constructor returns the SW renderer); the CPU path itself can draw.
+
+GPU run (Renderer GPU, 165 processes):
+- launchd 23185 is alive but behind: its port 593 queue swings 17-56 for the whole run. The
+  same message head fires up to 21 times, but the CPU run shows that too (73), so it is not
+  GPU-only. backboardd's main thread waits for a launchd reply from dyld/libxpc while
+  IOKit loads a CFPlugIn (frames: BackBoardHIDEventFoundation -> IOKit -> CFBundle -> dyld ->
+  libxpc), SpringBoard too.
+- launchd's threads were never dumped, so why it is slow is unknown. f696369 brings the GPU
+  bundle back (Settings > GPU > Renderer > CPU still boots without it) and adds
+  `/sbin/launchd:200` to `ANDROK_DUMP_FOR`. Next GPU log: read launchd's dump first.
+
 ## Open problems
 
 1. Allocation exhaustion fix (11:56 log) is pushed but NOT seen on a phone yet: next log
