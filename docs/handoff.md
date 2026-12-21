@@ -1208,3 +1208,16 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
   next IOKit call of that process takes the kernel lock, then waits for ITERS. Every task then
   waits for the kernel lock.
 - Fix: ITERS is held only around an iterator's own call, and again to add new iterators.
+
+## Dec 21 sixth log (e1570cb): past the deadlock
+
+- The ITERS fix works: no lock is held over 5 s, 149 programs start, gpu-host serves
+  cameracaptured and backboardd (Metal pipelines made; 8 render pipelines crash inside the
+  Adreno 825 driver, "the driver ended vkCreateGraphicsPipelines with signal 11").
+- Now GPU mode stops where CPU mode did: SpringBoard's main thread waits on LaunchServices'
+  lock, backboardd's on an lsd reply. lsd is registering the apps for the first time: 31 of
+  about 190 apps in 4 minutes (its os_log), with 450 "Failed to copy activation record ...
+  Unactivated" (mobileactivationd) and about 1400 connections to online-auth-agent (libmis
+  code signature checks from InstalledContentLibrary).
+- Next: os_log of mobileactivationd, online-auth-agent and misagent (why unactivated, why each
+  check is slow); dumps every 300 s.
