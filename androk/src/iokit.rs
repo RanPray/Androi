@@ -588,7 +588,10 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         // reims-vgpu's clients: the GPU host answers (gpu.rs); a struct larger than the inband room goes out of line.
         let room = if ool_out != 0 { ool_out_size } else { inband_out as u64 };
         // The host's answer can take long (a wait for the GPU): every task waits on the kernel lock meanwhile.
-        let b = match crate::ipc::unlocked(|| crate::gpu::method(conn_type, sel, &scalars, &inband, room, &mut oscal)) { Ok(b) => b, Err(e) => { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} -> {e:#x}")); return Out::err(e) } };
+        let t0 = std::time::Instant::now();
+        let r = crate::ipc::unlocked(|| crate::gpu::method(conn_type, sel, &scalars, &inband, room, &mut oscal));
+        if t0.elapsed() > std::time::Duration::from_millis(200) { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} took {} ms", t0.elapsed().as_millis())); }
+        let b = match r { Ok(b) => b, Err(e) => { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} -> {e:#x}")); return Out::err(e) } };
         let mut ool_written = 0u64;
         if ool_out != 0 {
             unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ool_out as *mut u8, b.len()) };

@@ -1167,3 +1167,21 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
 
 - `cd androk && cargo test --release` and `cargo check --release --target aarch64-linux-android`
 - `cd rust && cargo check --release --lib --target aarch64-linux-android`
+
+## Dec 21 third logs (after 39d5add)
+
+- **GPU mode:** in all three GPU logs so far, every process stops within about 7 s of boot,
+  right after cameracaptured opens `RgfxAccelerator` (type `RGFX`) and gpu-host opens its
+  context. No process spawns after that (logcat). At the 200 s dump every dumped process says
+  "workloop state is locked": its kevent poller holds `STATE` and waits on the kernel lock,
+  so some thread holds the kernel lock for good. The GPU host calls already run outside the
+  lock (9aa850f), so the holder is not known yet. backboardd waits on MobileGestalt (an xpc
+  reply), SpringBoard on RunningBoard.
+- **CPU mode:** boot keeps going for 11 minutes. At 200 s SpringBoard's main thread waits on
+  a LaunchServices lock held by a thread waiting for lsd; backboardd also waits on lsd. lsd is
+  busy (a thread in `open_nocancel` under CoreServices), likely registering apps for the first time.
+- **This commit, for the next logs:** a waiter that sees the same holder of a shared lock for
+  5 s logs "a shared lock held over 5 s by tid N (pid P)" and sends that thread signal 39; its
+  dump then says the guest call it serves and "holds a shared lock taken at file:line". Thread
+  dumps repeat every 90 s (also MobileGestaltHelper, cameracaptured). A GPU method over 200 ms
+  is logged. The syscall trace is off (`ANDROK_TRACE_FOR` empty) so CPU boot runs faster.

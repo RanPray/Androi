@@ -54,15 +54,44 @@ pub fn wake_all(word: &AtomicU32) { futex(word, libc::FUTEX_WAKE, i32::MAX as u3
 /// a waiter that finds the owner gone takes the lock over instead of waiting forever.
 pub struct Lock(AtomicU32);
 const WAITERS: u32 = 1 << 31;
+
+thread_local! {
+    /// Where this thread last took a shared lock: the thread dump says it for a holder that blocks the others.
+    pub static SITE: std::cell::Cell<Option<&'static std::panic::Location<'static>>> = const { std::cell::Cell::new(None) };
+}
+/// The log, for a lock held too long (set by run).
+pub static mut LOG: fn(&str) = |_| {};
+static REPORTED: AtomicU32 = AtomicU32::new(0);
+
+/// A holder that kept the lock 5 s: said once per holder, and its thread asked to dump where it is.
+fn stuck(owner: i32) {
+    if REPORTED.swap(owner as u32, Relaxed) == owner as u32 { return; }
+    let tgid = std::fs::read_to_string(format!("/proc/{owner}/status")).ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Tgid:").map(|v| v.trim().parse::<i32>().unwrap_or(0))))
+        .unwrap_or(0);
+    unsafe { LOG(&format!("androk: a shared lock held over 5 s by tid {owner} (pid {tgid}); asking it where it is")) };
+    if tgid > 0 { unsafe { libc::syscall(libc::SYS_tgkill, tgid, owner, 39) }; }
+}
+
 impl Lock {
+    #[track_caller]
     pub fn lock(&self) -> Guard<'_> {
+        let site = std::panic::Location::caller();
+        let g = self.take();
+        SITE.with(|s| s.set(Some(site)));
+        g
+    }
+    fn take(&self) -> Guard<'_> {
         let me = unsafe { libc::gettid() } as u32;
         debug_assert!(self.0.load(Relaxed) & !WAITERS != me, "the lock is not reentrant");
         let mut cur = match self.0.compare_exchange(0, me, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => c };
+        let (mut since, mut holder) = (std::time::Instant::now(), 0u32);
         loop {
             if cur == 0 {
                 match self.0.compare_exchange(0, me | WAITERS, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => { cur = c; continue; } }
             }
+            if cur & !WAITERS != holder { holder = cur & !WAITERS; since = std::time::Instant::now(); }
+            else if since.elapsed() > std::time::Duration::from_secs(5) { stuck(holder as i32); since = std::time::Instant::now(); }
             if cur & WAITERS == 0 {
                 if let Err(c) = self.0.compare_exchange(cur, cur | WAITERS, Relaxed, Relaxed) { cur = c; continue; }
                 cur |= WAITERS;
@@ -82,6 +111,7 @@ pub struct Guard<'a>(&'a Lock);
 impl Lock {
     /// Runs f with the lock let go, for a caller that holds it (a guard further up the stack):
     /// a slow call to another process (the GPU host) must not stop every task's Mach traffic.
+    #[track_caller]
     pub fn unlocked<T>(&self, f: impl FnOnce() -> T) -> T {
         drop(Guard(self));
         let r = f();
@@ -91,7 +121,10 @@ impl Lock {
 }
 
 impl Drop for Guard<'_> {
-    fn drop(&mut self) { if self.0 .0.swap(0, Release) & WAITERS != 0 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); } }
+    fn drop(&mut self) {
+        SITE.with(|s| s.set(None));
+        if self.0 .0.swap(0, Release) & WAITERS != 0 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); }
+    }
 }
 
 /// The arena's first page: the allocator. Blocks are powers of two from 32 bytes, with a 16-byte
