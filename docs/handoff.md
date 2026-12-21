@@ -1185,3 +1185,15 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
   dump then says the guest call it serves and "holds a shared lock taken at file:line". Thread
   dumps repeat every 90 s (also MobileGestaltHelper, cameracaptured). A GPU method over 200 ms
   is logged. The syscall trace is off (`ANDROK_TRACE_FOR` empty) so CPU boot runs faster.
+
+## Dec 21 fourth log (d40c4e6, GPU only)
+
+- The watchdog named the holder: cameracaptured's main thread (`/usr/libexec/cameracaptured`)
+  holds the kernel lock, taken at `src/ipc.rs:635` (the send in `ipc::run`), right after it
+  opens `RgfxAccelerator` and gpu-host opens its context. Its own process reports the lock held
+  by itself, and its host thread sits in the same futex wait as the lock's waiters: it waits on
+  a lock it already holds (taken twice), or a send guard never ended before a Mach receive.
+- Fix in this commit: `Lock::lock` on a thread that already holds the lock logs "shared lock
+  taken again at X, held since Y" and goes on without waiting; a Mach receive that finds the
+  kernel lock still held by its thread logs "shared lock still held at a Mach receive" and lets
+  it go. The next log names the exact place either way.
