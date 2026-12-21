@@ -79,6 +79,17 @@ impl Lock {
     }
 }
 pub struct Guard<'a>(&'a Lock);
+impl Lock {
+    /// Runs f with the lock let go, for a caller that holds it (a guard further up the stack):
+    /// a slow call to another process (the GPU host) must not stop every task's Mach traffic.
+    pub fn unlocked<T>(&self, f: impl FnOnce() -> T) -> T {
+        drop(Guard(self));
+        let r = f();
+        std::mem::forget(self.lock()); // the caller's guard lets it go again
+        r
+    }
+}
+
 impl Drop for Guard<'_> {
     fn drop(&mut self) { if self.0 .0.swap(0, Release) & WAITERS != 0 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); } }
 }

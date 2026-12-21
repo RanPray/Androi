@@ -79,6 +79,8 @@ const MSG_HEADER: usize = std::mem::size_of::<MsgS>();
 
 fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
 fn lock() -> shm::Guard<'static> { k().lock.lock() }
+/// Runs f without the kernel lock that the caller (send, for a kernel object) holds.
+pub fn unlocked<T>(f: impl FnOnce() -> T) -> T { k().lock.unlocked(f) }
 
 /// This process's task (an index into the shared table).
 static ME: AtomicI32 = AtomicI32::new(-1);

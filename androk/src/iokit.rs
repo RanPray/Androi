@@ -519,7 +519,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             // io_service_open_extended(task, type, ndr, properties): the user client, and its result
             let t = data_of_open(d);
             log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
-            if reg()[n].cls == "RgfxAccelerator" { let r = crate::gpu::open(t); if r != 0 { return Out::err(r); } }
+            if reg()[n].cls == "RgfxAccelerator" { let r = crate::ipc::unlocked(|| crate::gpu::open(t)); if r != 0 { return Out::err(r); } }
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
         2817 => need(&|n| Out::port(Obj::Entry(n))), // io_connect_get_service
@@ -587,7 +587,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     if cls == "RgfxAccelerator" {
         // reims-vgpu's clients: the GPU host answers (gpu.rs); a struct larger than the inband room goes out of line.
         let room = if ool_out != 0 { ool_out_size } else { inband_out as u64 };
-        let b = match crate::gpu::method(conn_type, sel, &scalars, &inband, room, &mut oscal) { Ok(b) => b, Err(e) => { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} -> {e:#x}")); return Out::err(e) } };
+        // The host's answer can take long (a wait for the GPU): every task waits on the kernel lock meanwhile.
+        let b = match crate::ipc::unlocked(|| crate::gpu::method(conn_type, sel, &scalars, &inband, room, &mut oscal)) { Ok(b) => b, Err(e) => { log(&format!("androk: GPU client {conn_type:#x} method {sel:#x} -> {e:#x}")); return Out::err(e) } };
         let mut ool_written = 0u64;
         if ool_out != 0 {
             unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ool_out as *mut u8, b.len()) };
