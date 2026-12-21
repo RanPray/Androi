@@ -636,6 +636,7 @@ fn run(m: &Msg) -> u64 {
         if r != 0 { return r; }
     }
     if m.options & 2 == 0 { return 0; }
+    k().lock.release_if_mine("a Mach receive");
     // A receive waits until a message comes (on a shared futex), or for MACH_RCV_TIMEOUT's time.
     let end = (m.options & MACH_RCV_TIMEOUT != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
     let mut transit_end: Option<std::time::Instant> = None;

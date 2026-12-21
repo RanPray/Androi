@@ -77,18 +77,33 @@ impl Lock {
     #[track_caller]
     pub fn lock(&self) -> Guard<'_> {
         let site = std::panic::Location::caller();
+        if self.mine() {
+            // Taking it again would wait on itself for good: every task stops (the GPU boot of Dec 21).
+            let first = SITE.with(|s| s.get()).map_or(String::from("?"), |l| l.to_string());
+            unsafe { LOG(&format!("androk: shared lock taken again at {site}, held since {first}")) };
+            return Guard(self, false);
+        }
         let g = self.take();
         SITE.with(|s| s.set(Some(site)));
         g
     }
+    /// Whether this thread holds it.
+    pub fn mine(&self) -> bool { self.0.load(Relaxed) & !WAITERS == unsafe { libc::gettid() } as u32 }
+    /// Lets it go if this thread still holds it where it should not (a guard that never ended): said once in the log.
+    pub fn release_if_mine(&self, place: &str) {
+        if !self.mine() { return; }
+        let first = SITE.with(|s| s.get()).map_or(String::from("?"), |l| l.to_string());
+        unsafe { LOG(&format!("androk: shared lock still held at {place}, taken at {first}; let go")) };
+        drop(Guard(self, true));
+    }
     fn take(&self) -> Guard<'_> {
         let me = unsafe { libc::gettid() } as u32;
         debug_assert!(self.0.load(Relaxed) & !WAITERS != me, "the lock is not reentrant");
-        let mut cur = match self.0.compare_exchange(0, me, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => c };
+        let mut cur = match self.0.compare_exchange(0, me, Acquire, Relaxed) { Ok(_) => return Guard(self, true), Err(c) => c };
         let (mut since, mut holder) = (std::time::Instant::now(), 0u32);
         loop {
             if cur == 0 {
-                match self.0.compare_exchange(0, me | WAITERS, Acquire, Relaxed) { Ok(_) => return Guard(self), Err(c) => { cur = c; continue; } }
+                match self.0.compare_exchange(0, me | WAITERS, Acquire, Relaxed) { Ok(_) => return Guard(self, true), Err(c) => { cur = c; continue; } }
             }
             if cur & !WAITERS != holder { holder = cur & !WAITERS; since = std::time::Instant::now(); }
             else if since.elapsed() > std::time::Duration::from_secs(5) { stuck(holder as i32); since = std::time::Instant::now(); }
@@ -101,19 +116,20 @@ impl Lock {
             let owner = (now & !WAITERS) as i32;
             // shortcut: a thread id reused by a new thread in that time is taken as alive.
             if timed_out && now == cur && owner != 0 && unsafe { libc::kill(owner, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                if self.0.compare_exchange(now, me | WAITERS, Acquire, Relaxed).is_ok() { return Guard(self); }
+                if self.0.compare_exchange(now, me | WAITERS, Acquire, Relaxed).is_ok() { return Guard(self, true); }
             }
             cur = self.0.load(Relaxed);
         }
     }
 }
-pub struct Guard<'a>(&'a Lock);
+/// The lock and whether this guard took it (false: a thread that already held it).
+pub struct Guard<'a>(&'a Lock, bool);
 impl Lock {
     /// Runs f with the lock let go, for a caller that holds it (a guard further up the stack):
     /// a slow call to another process (the GPU host) must not stop every task's Mach traffic.
     #[track_caller]
     pub fn unlocked<T>(&self, f: impl FnOnce() -> T) -> T {
-        drop(Guard(self));
+        drop(Guard(self, true));
         let r = f();
         std::mem::forget(self.lock()); // the caller's guard lets it go again
         r
@@ -122,6 +138,7 @@ impl Lock {
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
+        if !self.1 { return; }
         SITE.with(|s| s.set(None));
         if self.0 .0.swap(0, Release) & WAITERS != 0 { futex(&self.0 .0, libc::FUTEX_WAKE, 1, None); }
     }
