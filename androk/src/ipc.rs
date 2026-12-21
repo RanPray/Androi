@@ -1518,8 +1518,12 @@ fn first_port(msg: &[u8]) -> u32 { if get32(msg, 0) & COMPLEX != 0 && get32(msg,
 fn make_entry(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (size, offset, perm) = (get64(d, 0), get64(d, 8), get32(d, 16));
-    let size = (size + 0x3fff) & !0x3fff;
-    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    // A range not on a page boundary: the entry covers the pages it touches (as XNU's).
+    let size = if perm & 0x20000 == 0 { ((offset + size + 0x3fff) & !0x3fff) - (offset & !0x3fff) } else { (size + 0x3fff) & !0x3fff };
+    if task != me() || size == 0 {
+        log(&format!("androk: make_memory_entry size {size:#x} offset {offset:#x} perm {perm:#x}: invalid"));
+        return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+    }
     let Some(off) = shm::alloc_pages(size) else { return Reply::simple(6, &[]) }; // KERN_RESOURCE_SHORTAGE
     if size >= 16 << 20 { log(&format!("androk: big memory entry {size:#x} perm {perm:#x}")); }
     if perm & 0x20000 == 0 {
@@ -1528,7 +1532,10 @@ fn make_entry(task: usize, msg: &[u8]) -> Reply {
             copy_readable(at, shm::BASE + off, size, true);
             // The owner keeps its own access: the entry's rights are for whoever maps it.
             let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
-            if p == libc::MAP_FAILED { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+            if p == libc::MAP_FAILED {
+                log(&format!("androk: make_memory_entry of {at:#x} size {size:#x} perm {perm:#x}: {}", std::io::Error::last_os_error()));
+                return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+            }
         }
     }
     // The lock is held already: serve() runs inside send().
@@ -1578,7 +1585,7 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (addr, size, mask, flags, offset, copy, cur) = (get64(d, 0), get64(d, 8), get64(d, 16), get32(d, 24), get64(d, 28), get32(d, 36), get32(d, 40));
     let size = (size + 0x3fff) & !0x3fff;
-    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    if task != me() || size == 0 { log(&format!("androk: vm_map size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let _ = mask; // shortcut: alignment beyond 16 KiB is not honoured
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let obj = first_port(msg);
@@ -1586,13 +1593,19 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     let p = if obj == 0 {
         unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) }
     } else {
-        let Some((Kobj::MemEntry, e)) = kobject(me(), obj) else { return Reply::simple(KERN_INVALID_ARGUMENT, &[]) };
+        let Some((Kobj::MemEntry, e)) = kobject(me(), obj) else {
+            log(&format!("androk: vm_map object {obj:#x} is no memory entry"));
+            return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+        };
         let e = k().entries[e];
-        if offset + size > e.size { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+        if offset + size > e.size {
+            log(&format!("androk: vm_map offset {offset:#x} size {size:#x} past its entry's {:#x} (flags {flags:#x})", e.size));
+            return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+        }
         let share = if copy != 0 { libc::MAP_PRIVATE } else { libc::MAP_SHARED };
         unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, share | libc::MAP_FIXED, shm::fd(), (e.off + offset) as i64) }
     };
-    if p == libc::MAP_FAILED { return Reply::simple(3, &[]); } // KERN_NO_SPACE
+    if p == libc::MAP_FAILED { log(&format!("androk: vm_map at {at:#x} size {size:#x}: {}", std::io::Error::last_os_error())); return Reply::simple(3, &[]); } // KERN_NO_SPACE
     Reply::simple(0, &at.to_le_bytes())
 }
 
@@ -1618,9 +1631,9 @@ fn prot_at(addr: u64) -> i32 {
 fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (addr, size, flags, src) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28));
-    if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    if task != me() || size == 0 { log(&format!("androk: vm_remap size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let cur = prot_at(src);
-    if cur == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    if cur == 0 { log(&format!("androk: vm_remap of unmapped {src:#x}")); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
     let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
