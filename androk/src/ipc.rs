@@ -78,8 +78,10 @@ struct MsgS { next: u64, len: u32, sender: i32, trace: MsgTrace } // sender: tas
 const MSG_HEADER: usize = std::mem::size_of::<MsgS>();
 
 fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
+#[track_caller]
 fn lock() -> shm::Guard<'static> { k().lock.lock() }
 /// Runs f without the kernel lock that the caller (send, for a kernel object) holds.
+#[track_caller]
 pub fn unlocked<T>(f: impl FnOnce() -> T) -> T { k().lock.unlocked(f) }
 
 /// This process's task (an index into the shared table).

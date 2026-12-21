@@ -222,6 +222,7 @@ extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
         let detail = wait.map_or_else(String::new, |wait| format!(" wait: {wait}"));
         log(&format!("androk:   guest call {} tid {tid} port {port:#x} at pc {pc:#x} lr {lr:#x}{detail}{}", x16 as i64, frames(fp)));
     }
+    if let Some(site) = crate::shm::SITE.with(|s| s.get()) { log(&format!("androk:   tid {tid} holds a shared lock taken at {site}")); }
     if sig == 38 {
         kevent::dump();
         let me = unsafe { libc::gettid() };
@@ -285,7 +286,8 @@ pub fn run(o: Options) -> Result<(), String> {
             let (n, t) = e.split_once(':')?;
             o.argv.first().is_some_and(|p| p.contains(n)).then(|| t.parse::<u64>().ok()).flatten()
         })) {
-            std::thread::spawn(move || {
+            std::thread::spawn(move || loop {
+                // Again every `secs`: a later dump shows whether the process moved on.
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 log("androk: thread dump");
                 kevent::dump_ownership();
@@ -299,6 +301,7 @@ pub fn run(o: Options) -> Result<(), String> {
         // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
         OSLOG = t || std::env::var("ANDROK_OSLOG_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
+        crate::shm::LOG = log;
         crate::ipc::TRACE.store(t, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
             let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;
