@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -668,6 +668,14 @@ impl Ui {
                 let next = if crate::ios::running() { " from the next start" } else { "" };
                 self.toast(&if cpu { format!("CPU renderer{next}: slower, GPU is recommended") } else { format!("GPU renderer{next}") });
             },
+            Action::DriverMode => {
+                // Auto, System, Turnip, then Imported once a driver was imported.
+                let n = if crate::ios::driver().is_some() { 4 } else { 3 };
+                let m = (crate::ios::driver_mode() + 1) % n;
+                crate::ios::set_driver_mode(m);
+                let next = if crate::ios::running() { " from the next start" } else { "" };
+                self.toast(&format!("Driver: {}{next}", crate::ios::DRIVER_MODES[m as usize]));
+            }
             Action::ImportDriver => {
                 #[cfg(target_os = "android")]
                 crate::android::pick_driver(&crate::data_dir().join("driver").to_string_lossy());
@@ -1305,7 +1313,8 @@ impl Ui {
         let cpu = crate::ios::cpu_chosen();
         let mut gpu = vec![Row::Choice("monitor-smartphone", "Renderer", cpu)];
         if !cpu {
-            gpu.push(Row::Value("cpu", "Phone driver", crate::ios::driver().map_or("System".into(), |d| d.0), Action::ImportDriver));
+            gpu.push(Row::Value("cpu", "Driver", crate::ios::DRIVER_MODES[crate::ios::driver_mode() as usize].into(), Action::DriverMode));
+            gpu.push(Row::Value("download", "Import driver", crate::ios::driver().map_or("None".into(), |d| d.0), Action::ImportDriver));
             if crate::ios::driver().is_some() { gpu.push(Row::Danger("trash-2", "Remove driver", Action::RemoveDriver)); }
         }
         gpu

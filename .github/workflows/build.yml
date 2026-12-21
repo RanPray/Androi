@@ -68,7 +68,7 @@ jobs:
           path: |
             androgpu/reims/build/gpu/host
             androgpu/reims/build/gpu/driver
-          key: gpu-host-d1-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: gpu-host-d2-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host into the app
         run: |
           H=androgpu/reims/build/gpu/host
@@ -137,7 +137,7 @@ jobs:
           path: |
             androgpu/reims/build/gpu/host
             androgpu/reims/build/gpu/driver
-          key: gpu-host-d1-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
+          key: gpu-host-d2-${{ hashFiles('androgpu/reims/gpu/**', 'androgpu/reims/scripts/*', 'androgpu/reims/kernel/*') }}
       - name: GPU host (reims-vgpu, metal2vulkan, gpu-host)
         if: steps.gpuhost.outputs.cache-hit != 'true'
         run: |
@@ -148,8 +148,13 @@ jobs:
           androgpu/reims/scripts/gpu-sources.sh reims-vgpu metal2vulkan libadrenotools
           (cd androgpu/reims/work/src/reims-vgpu && rustup target add aarch64-linux-android)
           RVG_COMMITTED_METALLIBS=1 androgpu/reims/scripts/build-gpu.sh lib host
-          # The loader of imported phone drivers (Turnip and others): libadrenotools and its shim.
-          androgpu/reims/scripts/build-gpu.sh shim || echo "driver loader failed: the app uses the phone's driver only"
+          # Turnip (Mesa, Adreno) and the loader of other drivers: libadrenotools and its shim.
+          # As iDroid's apk.yml; a Turnip failure keeps the loader alone (Imported mode still works).
+          sudo apt-get install -y -q bison flex glslang-tools
+          python3 -m pip install --user --break-system-packages meson mako packaging pyyaml
+          (androgpu/reims/scripts/gpu-sources.sh mesa && PATH="$HOME/.local/bin:$PATH" androgpu/reims/scripts/build-gpu.sh driver) \
+            || androgpu/reims/scripts/build-gpu.sh shim || echo "driver loader failed: the app uses the phone's driver only"
+          ls -la androgpu/reims/build/gpu/driver || true
 
   # Looks for the iOS drivers in the cache on a quick Linux runner, so the macOS job (slow to
   # get a runner) only starts when the drivers' sources changed.
