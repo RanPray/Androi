@@ -300,6 +300,11 @@ fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
 
+/// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
+pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 4).unwrap_or(0) }
+pub fn set_driver_mode(m: u8) { let _ = std::fs::write(crate::data_dir().join("driver-mode"), m.to_string()); }
+pub const DRIVER_MODES: [&str; 4] = ["Auto", "System", "Turnip", "Imported"];
+
 /// The phone driver imported in Settings (data/driver, Turnip and others): (name, library).
 pub fn driver() -> Option<(String, String)> {
     let t = std::fs::read_to_string(crate::data_dir().join("driver/driver.txt")).ok()?;
@@ -315,24 +320,31 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let sock = dir.join("gpu.sock");
     let _ = std::fs::remove_file(&sock);
     let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
-    // Tried in turn until one takes a device (as iDroid does): the imported driver, the phone's
-    // own, then the phone's through the Vulkan 1.3 adapter (1.1 and 1.2 drivers, older Mali).
+    // Tried in turn until one takes a device (as iDroid does), the mode's choice first: the
+    // imported driver, the phone's own, the bundled Turnip, then the phone's through the Vulkan
+    // 1.3 adapter (1.1 and 1.2 drivers, older Mali).
     let loader = exe.with_file_name("libidroid_vulkan.so").exists();
-    let mut tries: Vec<(String, Option<String>, bool)> = Vec::new();
-    match driver() {
-        Some((name, lib)) if loader => tries.push((format!("driver {name}"), Some(lib), false)),
-        Some(_) => line("this build cannot load other GPU drivers: the phone's own is used"),
-        None => {}
-    }
-    tries.push(("the phone's driver".into(), None, false));
-    if loader { tries.push(("the phone's driver, Vulkan 1.3 adapter".into(), None, true)); }
+    let libs = exe.parent()?.to_path_buf();
+    let imported = driver().filter(|_| loader).map(|(n, lib)| (format!("driver {n}"), Some((crate::data_dir().join("driver"), lib)), false));
+    let turnip = (loader && libs.join("libvulkan_freedreno.so").exists())
+        .then(|| ("Turnip".to_string(), Some((libs.clone(), "libvulkan_freedreno.so".to_string())), false));
+    let system = Some(("the phone's driver".to_string(), None, false));
+    let adapter = loader.then(|| ("the phone's driver, Vulkan 1.3 adapter".to_string(), None, true));
+    let mode = driver_mode();
+    if mode == 2 && turnip.is_none() { line("Turnip is not in this build: the phone's driver is used"); }
+    if mode == 3 && imported.is_none() { line("no imported driver: the phone's driver is used"); }
+    let tries: Vec<(String, Option<(std::path::PathBuf, String)>, bool)> = match mode {
+        1 => [system, adapter, turnip, imported],
+        2 => [turnip, system, adapter, imported],
+        _ => [imported, system, turnip, adapter],
+    }.into_iter().flatten().collect();
     for (what, lib, adapt) in tries {
         let _ = std::fs::remove_file(&sock);
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
         cmd.args(["-v", "--mode", "828x1792"]);
-        if let Some(lib) = &lib { cmd.arg("--driver").arg(crate::data_dir().join("driver")).env("IDROID_VULKAN_DRIVER_NAME", lib); }
+        if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
         if adapt { cmd.arg("--adapt"); }
         let child = cmd.arg(&sock).current_dir(&dir)
             .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
