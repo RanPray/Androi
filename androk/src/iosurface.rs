@@ -1,7 +1,9 @@
 //! IOSurface, as IOSurface.framework sees IOSurfaceRootUserClient. After iDroid's
-//! kernel/iosurface.cpp (GPL-3.0), reduced: a surface is one block of the shared arena, at the
-//! same address in every process, so nothing is mapped per process. The block is a 16 KiB state
-//! page every client reads (seed, use count, ...), then the pixels. The table sits in the arena.
+//! kernel/iosurface.cpp (GPL-3.0), reduced: a surface is one block of the GPU host's surface RAM,
+//! whose pixels the GPU draws into and reads in place, or of the shared arena without a host (or
+//! with its RAM full). Both lie at the same address in every process, so nothing is mapped per
+//! surface. The block is a 16 KiB state page every client reads (seed, use count, ...), then the
+//! pixels. The table sits in the arena.
 
 use crate::iokit::V;
 use crate::shm;
@@ -12,7 +14,9 @@ pub const NO_MEMORY: i32 = 0xe00002bdu32 as i32;
 pub const NOT_FOUND: i32 = 0xe00002f0u32 as i32;
 pub const UNSUPPORTED: i32 = 0xe00002c7u32 as i32;
 
-const MAX: usize = 1024;
+const MAX: usize = 4096;
+/// The GPU host's surface RAM in every process, after the arena (gpu.rs maps it).
+pub const RAM: u64 = shm::BASE + shm::SIZE;
 const STATE: u64 = 0x4000;
 // State page offsets, from IOSurface.framework's accessors.
 const ST_REGISTRY_ID: u64 = 0x0;
@@ -27,6 +31,8 @@ const BULK: usize = 0x74;
 /// (offset, size) of what each bit of a change stands for, as IOSurface.framework's _getDirtyMask compares them.
 const BULK_FIELDS: [(usize, usize); 18] = [(0, 32), (32, 16), (48, 8), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 24), (88, 4), (92, 8), (100, 1), (104, 8), (112, 4), (101, 1)];
 const STATE2: u64 = 0x2000;
+/// androk's own word at the state page's end: set once the GPU works on the surface in place, so CPU locks go to the host.
+const ST_ON_GPU: u64 = STATE - 8;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
@@ -36,11 +42,16 @@ pub struct Plane { pub w: u64, pub h: u64, pub base: u64, pub offset: u64, pub b
 #[repr(C)]
 pub struct Props { pub w: u64, pub h: u64, pub bpr: u64, pub alloc: u64, pub offset: u64, pub fmt: u32, pub nplanes: u32, pub cache: u32, pub bpe: u16, pub ew: u8, pub eh: u8, pub planes: [Plane; 4] }
 
+/// Its id names its slot (slot_of). Without an id the slot is free (`len`: the arena block it still
+/// has for a surface of that size); with one and no references, its pages wait for the GPU to let go.
+/// `ports`: the references that are its Mach ports'.
 #[repr(C)]
-struct Surf { id: u32, refs: i32, off: u64, len: u64, kv: u64, p: Props }
+struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu: bool, ports: i32, p: Props }
 
+/// `held`: the references of each task, which go with it. `top`: the slots ever used. `dying`: how
+/// many slots wait for the GPU, looked at from `cursor` on.
 #[repr(C)]
-pub struct Table { lock: shm::Lock, next: u32, s: [Surf; MAX] }
+pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX] }
 
 fn table() -> &'static mut Table { crate::ipc::surfaces() }
 
@@ -70,21 +81,30 @@ pub fn props(d: &V) -> Props {
 
 fn align(v: u64, a: u64) -> u64 { v.div_ceil(a) * a }
 
-/// Rows of elements: a stride left out is the row's bytes rounded up to 64; a size left out is
+/// Rows of elements: a stride left out is the row's bytes rounded up to `by`; a size left out is
 /// lead + full rows. Returns the extent full rows take, or None when the numbers do not hold.
-fn rows(w: u64, h: u64, ew: u64, eh: u64, bytes: u64, known: bool, lead: u64, stride: &mut u64, size: &mut u64) -> Option<u64> {
+fn rows(w: u64, h: u64, ew: u64, eh: u64, bytes: u64, known: bool, by: u64, lead: u64, stride: &mut u64, size: &mut u64) -> Option<u64> {
     let (cols, nrows) = (w.div_ceil(ew), h.div_ceil(eh));
     let mut row = cols.checked_mul(bytes)?;
-    if *stride == 0 { *stride = align(row, 64); } else if !known { row = *stride; } else if nrows > 0 && *stride < row { return None; }
+    if *stride == 0 { *stride = align(row, by); } else if !known { row = *stride; } else if nrows > 0 && *stride < row { return None; }
     let extent = nrows.checked_mul(*stride)?;
     if *size == 0 { *size = lead.checked_add(extent)?; return Some(extent); }
     let min = if nrows > 0 { (nrows - 1) * *stride + row } else { 0 };
     (lead <= *size && min <= *size - lead).then_some(extent)
 }
 
-/// Works out strides, plane offsets and the size the creator left out. False for a layout
-/// that does not hold. shortcut: no compressed ('&') formats, no host GPU row alignment.
+/// Works out strides, plane offsets and the size the creator left out, with rows as the GPU host's
+/// linear images want them where the creator's numbers allow it. False for a layout that does not
+/// hold. shortcut: no compressed ('&') formats; CoreVideo is not told of a host alignment over 64
+/// (iDroid's corevideo_minimum_alignment), so such a host copies its buffers.
 pub fn layout(p: &mut Props) -> bool {
+    let mut wide = *p;
+    let host = crate::gpu::row_alignment();
+    if host > 64 && layout_by(&mut wide, host) { *p = wide; return true; }
+    layout_by(p, 64)
+}
+
+fn layout_by(p: &mut Props, by: u64) -> bool {
     if p.fmt >> 24 == b'&' as u32 { return false; }
     if p.fmt == 0 && p.bpe == 0 && p.nplanes == 0 && p.alloc == 0 { p.fmt = 0x4247_5241; } // BGRA
     if p.ew == 0 { p.ew = 1; }
@@ -111,10 +131,10 @@ pub fn layout(p: &mut Props) -> bool {
                 if pl.offset == 0 { pl.offset = pl.base; }
                 if pl.base > pl.offset { return false; }
             } else {
-                if pl.offset == 0 && i > 0 { pl.offset = align(at, 64); }
+                if pl.offset == 0 && i > 0 { pl.offset = align(at, by); }
                 pl.base = pl.offset;
             }
-            let Some(extent) = rows(pl.w, pl.h, pl.ew as u64, pl.eh as u64, pl.bpe as u64, known, pl.offset - pl.base, &mut pl.bpr, &mut pl.size) else { return false };
+            let Some(extent) = rows(pl.w, pl.h, pl.ew as u64, pl.eh as u64, pl.bpe as u64, known, by, pl.offset - pl.base, &mut pl.bpr, &mut pl.size) else { return false };
             if pl.base + pl.size > 1 << 31 || pl.offset + extent > 1 << 31 { return false; }
             at = at.max(pl.base + pl.size);
             backed = backed.max((pl.base + pl.size).max(pl.offset + extent));
@@ -135,7 +155,7 @@ pub fn layout(p: &mut Props) -> bool {
                 _ => { known = false; 4 }
             };
         }
-        let Some(extent) = rows(p.w, p.h, p.ew as u64, p.eh as u64, p.bpe as u64, known, p.offset, &mut p.bpr, &mut p.alloc) else { return false };
+        let Some(extent) = rows(p.w, p.h, p.ew as u64, p.eh as u64, p.bpe as u64, known, by, p.offset, &mut p.bpr, &mut p.alloc) else { return false };
         if p.offset + extent > 1 << 31 { return false; }
         backed = extent + p.offset;
     }
@@ -146,16 +166,23 @@ pub fn layout(p: &mut Props) -> bool {
     true
 }
 
-fn find(t: &mut Table, id: u32) -> Option<&mut Surf> { if id == 0 { return None; } t.s.iter_mut().find(|s| s.id == id) }
-fn addr(s: &Surf) -> u64 { shm::BASE + s.off }
-fn word(s: &Surf, at: u64) -> &'static AtomicU32 { unsafe { &*((addr(s) + at) as *const AtomicU32) } }
+fn slot_of(id: u32) -> usize { id.wrapping_sub(1) as usize % MAX }
+fn find(t: &mut Table, id: u32) -> Option<&mut Surf> { let s = &mut t.s[slot_of(id)]; (id != 0 && s.id == id && s.refs > 0).then_some(s) }
+fn word(s: &Surf, at: u64) -> &'static AtomicU32 { unsafe { &*((s.at + at) as *const AtomicU32) } }
+/// This process's own references to the surface in a slot.
+fn mine(t: &mut Table, slot: usize) -> &mut u16 { &mut t.held[slot][crate::ipc::task().max(0) as usize] }
+/// Surface `id` for a caller that holds a reference, so it cannot go meanwhile: no lock.
+fn held(id: u32) -> Option<&'static Surf> {
+    let t = table();
+    (id != 0 && *mine(t, slot_of(id)) != 0 && t.s[slot_of(id)].id == id).then(|| &t.s[slot_of(id)])
+}
 
 /// The create/lookup reply ("lock result"): 0x88 bytes, then 0x98 a plane (at least one).
 fn reply(s: &Surf) -> Vec<u8> {
     let p = &s.p;
     let mut b = vec![0u8; 0x88 + p.nplanes.max(1) as usize * 0x98];
     let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
-    let a = addr(s);
+    let a = s.at;
     put(0x00, &(a + STATE).to_le_bytes());
     put(0x08, &a.to_le_bytes());
     put(0x10, &(a + STATE2).to_le_bytes());
@@ -180,54 +207,144 @@ fn reply(s: &Surf) -> Vec<u8> {
     b
 }
 
+/// Room for `len` bytes in the surface RAM of `size` bytes: the lowest gap that fits.
+fn ram_room(t: &Table, len: u64, size: u64) -> Option<u64> {
+    let mut taken: Vec<(u64, u64)> = t.s[..t.top as usize].iter().filter(|s| s.id != 0 && s.at >= RAM).map(|s| (s.at - RAM, s.len)).collect();
+    taken.sort_unstable();
+    let mut from = 0;
+    for (at, n) in taken {
+        if at >= from + len { break; }
+        from = from.max(at + n);
+    }
+    (from + len <= size).then_some(RAM + from)
+}
+
 /// A new surface of layout p (already laid out): its lock result.
 pub fn create(p: Props) -> Result<Vec<u8>, i32> {
+    let ram = crate::gpu::surface_ram();
+    let len = STATE + p.alloc;
+    let by_ports: u64 = { let _g = table().lock.lock(); table().s[..table().top as usize].iter().filter(|s| s.id != 0 && s.refs > 0 && s.refs == s.ports).map(|s| s.len).sum() };
+    if by_ports > 128 << 20 { crate::ipc::sweep_for_surfaces(); } // only ports hold these: are they still used?
+    collect();
     let _g = table().lock.lock();
     let t = table();
-    let len = STATE + p.alloc;
-    // A freed block of the same size first (id 0, len kept); shortcut: other sizes are never given back to the arena.
-    let slot = match t.s.iter().position(|s| s.id == 0 && s.len == len) { Some(i) => i, None => t.s.iter().position(|s| s.id == 0 && s.len == 0).ok_or(NO_MEMORY)? };
-    if t.s[slot].len == 0 {
-        t.s[slot].off = shm::alloc_pages(len).ok_or(NO_MEMORY)?;
-        t.s[slot].len = len;
-    } else {
-        unsafe { std::ptr::write_bytes((shm::BASE + t.s[slot].off) as *mut u8, 0, len as usize) };
-    }
-    t.next = t.next.wrapping_add(1).max(1);
+    let used = &t.s[..t.top as usize];
+    let room = ram.and_then(|size| ram_room(t, len, size));
+    // Without room there, an arena block: a freed one of the same size first; shortcut: other sizes are never given back to the arena.
+    let again = if room.is_some() { None } else { used.iter().position(|s| s.id == 0 && s.len == len) };
+    let slot = match again.or_else(|| used.iter().position(|s| s.id == 0 && s.len == 0)) {
+        Some(i) => i,
+        None if used.len() < MAX => { t.top += 1; t.top as usize - 1 }
+        None => return Err(NO_MEMORY),
+    };
     let s = &mut t.s[slot];
-    (s.id, s.refs, s.kv, s.p) = (t.next, 1, 0, p);
-    unsafe { *((addr(s) + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((addr(s) + ST_DISPLAYABLE) as *mut u8) = 1; }
+    if let Some(at) = room { (s.at, s.len) = (at, len); }
+    else if again.is_some() { shm::zero(s.at, len); }
+    else { (s.at, s.len) = (shm::BASE + shm::alloc_pages(len).ok_or(NO_MEMORY)?, len); }
+    s.uses = s.uses.wrapping_add(1) % (1 << 19); // ids stay under 2^31
+    (s.id, s.refs, s.kv, s.on_gpu, s.ports, s.p) = (s.uses * MAX as u32 + slot as u32 + 1, 1, 0, false, 0, p);
+    t.held[slot] = [0; crate::ipc::MAXT];
+    *mine(t, slot) = 1;
+    let s = &t.s[slot];
+    unsafe { *((s.at + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((s.at + ST_DISPLAYABLE) as *mut u8) = 1; }
     word(s, ST_SEED).store(1, Relaxed);
     Ok(reply(s))
 }
 
-/// Another reference to surface id: its lock result.
+/// Another reference of this process to surface id: its lock result.
 pub fn lookup(id: u32) -> Result<Vec<u8>, i32> {
+    let ram = crate::gpu::surface_ram(); // mapped here before an address in it is given
     let _g = table().lock.lock();
     let t = table();
     let s = find(t, id).ok_or(NOT_FOUND)?;
+    if s.at >= RAM && ram.is_none() { return Err(NO_MEMORY); }
     s.refs += 1;
-    Ok(reply(s))
+    let b = reply(s);
+    *mine(t, slot_of(id)) += 1;
+    Ok(b)
 }
 
-/// Holds a reference for a Mach port made for the surface.
+/// A Mach port now names the surface, and holds it until the port table's sweep finds it unused.
+pub fn port_made(id: u32) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { s.refs += 1; s.ports += 1; } }
+pub fn port_gone(id: u32) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { s.ports -= 1; } drop_refs(table(), id, 1); }
+
+/// Holds a reference that is no task's: the screen's.
 pub fn retain(id: u32) -> bool { let _g = table().lock.lock(); let t = table(); find(t, id).map(|s| s.refs += 1).is_some() }
 
-/// Lets go of one reference; the last frees the surface (its block stays for one of the same size).
-pub fn release(id: u32) -> bool {
-    let _g = table().lock.lock();
-    let t = table();
+/// Lets go of `n` references. The last frees the surface: an arena block at once, pages of the
+/// surface RAM once the GPU has let go of them too (collect).
+fn drop_refs(t: &mut Table, id: u32, n: i32) -> bool {
     let Some(s) = find(t, id) else { return false };
-    s.refs -= 1;
-    if s.refs <= 0 {
-        if s.kv != 0 { shm::free(s.kv as *mut u8); }
-        (s.id, s.kv) = (0, 0);
-    }
+    s.refs -= n;
+    if s.refs > 0 { return true; }
+    if s.kv != 0 { shm::free(s.kv as *mut u8); s.kv = 0; }
+    if s.at >= RAM { t.dying += 1; } else { s.id = 0; }
     true
 }
+pub fn release(id: u32) -> bool { let _g = table().lock.lock(); drop_refs(table(), id, 1) }
 
-/// Its layout and pixels' address, for the display (None: no such surface).
-pub fn pixels(id: u32) -> Option<(Props, u64)> { let _g = table().lock.lock(); let t = table(); find(t, id).map(|s| (s.p, addr(s) + STATE)) }
+/// The references a task that ended still had.
+pub fn task_gone(task: usize) {
+    let _g = table().lock.lock();
+    for slot in 0..table().top as usize {
+        let n = std::mem::take(&mut table().held[slot][task]);
+        if n != 0 { let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
+    }
+}
+
+/// Gives the pages of surfaces nobody holds back to the system, once the GPU let go of them: a
+/// Metal buffer or texture can outlive the surface it was made from, so the host is asked, some at
+/// a time. Not for a caller with the kernel lock.
+pub fn collect() {
+    if table().dying == 0 || crate::gpu::surface_ram().is_none() { return; }
+    let mut ask = Vec::new();
+    {
+        let _g = table().lock.lock();
+        let t = table();
+        let (top, from) = (t.top as usize, t.cursor as usize);
+        for i in (0..top).map(|i| (from + i) % top) {
+            if t.s[i].id == 0 || t.s[i].refs > 0 { continue; }
+            if !t.s[i].on_gpu { clear(t, i); } else if ask.len() < 16 { ask.push(t.s[i].id); }
+        }
+        if let Some(&id) = ask.last() { t.cursor = slot_of(id) as u32 + 1; }
+    }
+    if ask.is_empty() { return; }
+    let gone = crate::gpu::released_surfaces(&ask);
+    let _g = table().lock.lock();
+    let t = table();
+    for (bit, &id) in ask.iter().enumerate() {
+        let i = slot_of(id);
+        if gone >> bit & 1 != 0 && t.s[i].id == id && t.s[i].refs <= 0 { clear(t, i); }
+    }
+}
+
+/// A slot's pages of the surface RAM: zero again, and no memory of the phone's until they are used.
+fn clear(t: &mut Table, slot: usize) {
+    let s = &mut t.s[slot];
+    if unsafe { libc::madvise(s.at as _, s.len as usize, libc::MADV_REMOVE) } != 0 { unsafe { std::ptr::write_bytes(s.at as *mut u8, 0, s.len as usize) }; }
+    (s.id, s.len) = (0, 0);
+    t.dying -= 1;
+}
+
+/// The GPU is to work on surface `id` in place, its `length` bytes from `base`: where its pixels lie
+/// in the surface RAM, and how many they are. None for one that does not: it is copied. Takes a
+/// reference, to let go (release) once the host answered: until then a poll would not find its block.
+pub fn gpu_pages(id: u32, base: u64, length: u64) -> Option<(u64, u64)> {
+    let _g = table().lock.lock();
+    let s = find(table(), id)?;
+    if s.at < RAM || base != s.at + STATE || length > s.len - STATE { return None; }
+    s.refs += 1;
+    s.on_gpu = true;
+    word(s, ST_ON_GPU).store(1, Release);
+    Some((s.at + STATE - RAM, s.len - STATE))
+}
+
+/// Its layout and pixels' address, for the display (None: no such surface), holding what the GPU drew.
+pub fn pixels(id: u32) -> Option<(Props, u64)> {
+    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, s.on_gpu) };
+    if on_gpu { crate::gpu::surface_lock(id, true); }
+    Some((p, at))
+}
 
 /// The surface's values: a dictionary in one arena block (u32 length, then OSSerializeBinary).
 fn values(s: &Surf) -> Vec<(String, V)> {
@@ -251,7 +368,7 @@ fn store(s: &mut Surf, d: Vec<(String, V)>) -> Result<(), i32> {
 fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Result<Vec<u8>, i32> {
     let _g = table().lock.lock();
     let s = find(table(), id).ok_or(NOT_FOUND)?;
-    let at = unsafe { std::slice::from_raw_parts_mut((addr(s) + ST_BULK) as *mut u8, BULK) };
+    let at = unsafe { std::slice::from_raw_parts_mut((s.at + ST_BULK) as *mut u8, BULK) };
     for (bit, &(o, n)) in BULK_FIELDS.iter().enumerate() {
         if changed >> bit & 1 == 0 || o + n > have { continue; }
         match from { Some(f) => at[o..o + n].copy_from_slice(&f[o..o + n]), None => at[o..o + n].fill(0) }
@@ -274,7 +391,9 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
         4 => lookup(*scalars.first().ok_or(BAD_ARGUMENT)? as u32),
         13 => { // limits: alignment masks, max bytes per row, width, height; version 1 at 0x22
             let mut b = vec![0u8; 40];
-            b[0..8].copy_from_slice(&[63, 0, 0, 0, 63, 0, 0, 0]);
+            let mask = (crate::gpu::row_alignment() as u32 - 1).to_le_bytes();
+            b[0..4].copy_from_slice(&mask);
+            b[4..8].copy_from_slice(&mask);
             for (i, v) in [16384u64 * 16, 16384, 16384].iter().enumerate() { b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes()); }
             b[0x22] = 1;
             Ok(b)
@@ -282,7 +401,7 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
         34 => lookup(crate::ipc::surface_of_port(*scalars.first().ok_or(BAD_ARGUMENT)? as u32).ok_or(BAD_ARGUMENT)?),
         35 => {
             let id = *scalars.first().ok_or(BAD_ARGUMENT)? as u32;
-            if !retain(id) { return Err(NOT_FOUND); }
+            { let _g = table().lock.lock(); find(table(), id).ok_or(NOT_FOUND)?; }
             if let Some(o) = oscal.first_mut() { *o = crate::ipc::surface_port(id) as u64; }
             Ok(vec![])
         }
@@ -335,28 +454,37 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
     }
 }
 
-/// iokit_user_client_trap on IOSurfaceRoot: index, then its arguments.
+/// iokit_user_client_trap on IOSurfaceRoot: index, then its arguments. CoreAnimation makes many a frame: no lock where the caller's reference is enough.
 pub fn trap(index: u32, p: &[u64]) -> i32 {
     let id = p[0] as u32;
-    let t = table();
     match index {
         0 | 1 => { // the global use count up or down
-            let _g = table().lock.lock();
-            let Some(s) = find(t, id) else { return NOT_FOUND };
-            let n = unsafe { &*((addr(s) + ST_USE) as *const AtomicU64) };
+            let Some(s) = held(id) else { return NOT_FOUND };
+            let n = unsafe { &*((s.at + ST_USE) as *const AtomicU64) };
             if index == 0 { n.fetch_add(1, AcqRel); } else { let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); }
             0
         }
         2 | 3 => { // lock / unlock (id, options, seed*): a writer's unlock changes the seed
-            let _g = table().lock.lock();
-            let Some(s) = find(t, id) else { return NOT_FOUND };
+            let Some(s) = held(id) else { return NOT_FOUND };
+            let read_only = p[1] & 1 != 0;
+            // What the GPU drew is in the pixels once the lock is given, and it reads what is written under one.
+            if index == 2 && word(s, ST_ON_GPU).load(Acquire) != 0 { crate::gpu::surface_lock(id, read_only); }
             let w = word(s, ST_SEED);
-            let seed = if index == 3 && p[1] & 1 == 0 { w.fetch_add(1, AcqRel) + 1 } else { w.load(Acquire) };
+            let seed = if index == 3 && !read_only { w.fetch_add(1, AcqRel) + 1 } else { w.load(Acquire) };
             if p[2] != 0 { unsafe { *(p[2] as *mut u32) = seed }; }
             0
         }
-        4 => { let _g = table().lock.lock(); if find(t, id).is_some() { 0 } else { NOT_FOUND } }
-        5 => if release(id) { 0 } else { NOT_FOUND },
+        4 => if held(id).is_some() { 0 } else { NOT_FOUND }, // the client's end: trap 5 lets go of its reference
+        5 => {
+            {
+                let _g = table().lock.lock();
+                let t = table();
+                if *mine(t, slot_of(id)) == 0 || !drop_refs(t, id, 1) { return NOT_FOUND; }
+                *mine(t, slot_of(id)) -= 1;
+            }
+            collect();
+            0
+        }
         8 => 0, // remove bridged values
         9 => change_bulk(id, None, BULK, p[1]).err().unwrap_or(0), // remove bulk attachments
         _ => UNSUPPORTED,
@@ -395,11 +523,49 @@ mod tests {
         arg[0x88..0x8c].copy_from_slice(&id.to_le_bytes());
         method(27, &[], &arg, &mut []).unwrap();
         let s = find(table(), id).unwrap();
-        let at = |o: usize| unsafe { *((addr(s) + ST_BULK) as *const u8).add(o) };
+        let at = |o: usize| unsafe { *((s.at + ST_BULK) as *const u8).add(o) };
         assert_eq!((at(31), at(32), at(47), at(48), at(100), at(101), at(102)), (0, 7, 7, 0, 0, 7, 0));
         assert_eq!(word(s, ST_ATTACH_SIZE).load(Relaxed), 8);
         assert_eq!(trap(9, &[id as u64, 1 << 1, 0]), 0);
         assert_eq!((at(32), at(101)), (0, 7));
-        assert!(release(id));
+        assert_eq!((trap(5, &[id as u64, 0, 0]), trap(5, &[id as u64, 0, 0])), (0, NOT_FOUND));
+    }
+
+    /// Needs the GPU's host (tools/gpu-linux): ANDROI_GPU=<its socket> cargo test --release -- --ignored
+    #[test]
+    #[ignore]
+    fn the_gpu_works_on_a_surface_in_place_and_its_pages_come_back() {
+        use crate::gpu;
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        unsafe { gpu::WINDOW = |size| Some(libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) as u64) };
+        let mut p = Props { w: 828, h: 1792, fmt: 0x4247_5241, ..Props::default() };
+        assert!(layout(&mut p));
+        let new = || { let b = create(p).unwrap(); let w = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()); (w(0), w(0x18) as u32) };
+        let (base, id) = new();
+        assert!(base >= RAM, "{base:#x}");
+        let px = base as *mut u32;
+        unsafe { px.write_volatile(0xff11_2233) };
+        assert_eq!(gpu::open(gpu::RGFX), 0);
+        gpu::method(gpu::RGFX, 0x100, &[], &[], 0, &mut [0; 5]).unwrap();
+        let mut block = [0; 5];
+        gpu::method(gpu::RGFX, 0x109, &[base, p.alloc, 0x4000, 1, id as u64, 1], &[], 0, &mut block).unwrap();
+        let mut seed = 0u32;
+        assert_eq!(trap(2, &[id as u64, 0, &mut seed as *mut u32 as u64]), 0); // waits for the GPU
+        assert_eq!((seed, unsafe { px.read_volatile() }), (1, 0xff11_2233));
+        assert_eq!(gpu::present_surface(id, 0, 0, 1, 0), None); // no display there
+        // Let go of here while the GPU still has it: another surface gets other pages.
+        assert_eq!(trap(5, &[id as u64, 0, 0]), 0);
+        let (other, other_id) = new();
+        assert!(other != base && other_id != id && find(table(), id).is_none());
+        // Let go of there too: the pages are given out again, as zeroes.
+        gpu::method(gpu::RGFX, 8, &[block[0]], &[], 0, &mut []).unwrap();
+        for _ in 0..100 { collect(); if table().dying == 0 { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        let (again, again_id) = new();
+        assert_eq!((again, unsafe { px.read_volatile() }), (base, 0));
+        assert!(again_id != id);
+        // A task that ends lets go of what it had.
+        task_gone(crate::ipc::task() as usize);
+        assert!(find(table(), other_id).is_none() && find(table(), again_id).is_none());
     }
 }

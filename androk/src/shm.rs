@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 /// Above the guest range, below 512 GiB (phones with a 39-bit address space).
 pub const BASE: u64 = 0x40_0000_0000;
 pub const SIZE: u64 = 4 << 30;
-const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
+pub const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
 
 static FD: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -197,7 +197,7 @@ pub fn alloc_pages(size: u64) -> Option<u64> {
 
 /// Zeroes [at, at + len) of the arena. Whole pages are punched out of the file instead of written,
 /// so memory nobody touches costs no RAM (a written zero page does).
-fn zero(at: u64, len: u64) {
+pub fn zero(at: u64, len: u64) {
     let (lo, hi) = ((at + 0xfff) & !0xfff, (at + len) & !0xfff);
     if hi > lo + 0x4000 {
         unsafe {

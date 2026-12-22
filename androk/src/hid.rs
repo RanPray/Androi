@@ -6,8 +6,17 @@
 use std::sync::Mutex;
 
 const BYTES: usize = 0x10000;
-// IODataQueueMemory: u32 queueSize, u32 head, u32 tail, entries; then an IODataQueueAppendix.
-const SIZE: u32 = (BYTES - 12 - 28) as u32;
+/// The entries' room in an IODataQueueMemory of so many bytes: u32 queueSize, u32 head, u32 tail,
+/// entries; then an IODataQueueAppendix.
+pub const fn queue_size(bytes: usize) -> u32 { (bytes - 12 - 28) as u32 }
+
+/// Memory for an IODataQueue of so many bytes, empty.
+pub fn map_queue(bytes: usize) -> Option<usize> {
+    let at = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
+    if at == libc::MAP_FAILED { return None; }
+    unsafe { *(at as *mut u32) = queue_size(bytes) };
+    Some(at as usize)
+}
 
 /// A service with a client in this process: its registry node, queue and notify port (global id).
 struct Svc { node: usize, queue: usize, port: u32, time: u64 }
@@ -26,42 +35,43 @@ fn svc<'a>(v: &'a mut Vec<Svc>, node: usize) -> &'a mut Svc {
 pub fn queue(node: usize) -> Option<(u64, u64)> {
     let mut v = SVC.lock().unwrap();
     let s = svc(&mut v, node);
-    if s.queue == 0 {
-        let at = unsafe { libc::mmap(std::ptr::null_mut(), BYTES, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
-        if at == libc::MAP_FAILED { return None; }
-        s.queue = at as usize;
-        unsafe { *(at as *mut u32) = SIZE };
-    }
+    if s.queue == 0 { s.queue = map_queue(BYTES)?; }
     Some((s.queue as u64, BYTES as u64))
 }
 
 /// io_connect_set_notification_port.
 pub fn set_port(node: usize, port: u32) { svc(&mut SVC.lock().unwrap(), node).port = port; }
 
-/// IOSharedDataQueue::enqueue; nothing before the client gave its port (the reader is only
-/// told when the queue goes from empty to not).
-fn enqueue(s: &Svc, data: &[u8]) {
+/// IOSharedDataQueue::enqueue on the queue at `queue` with room for `room` bytes of entries. True
+/// where its reader is to be told: only when the queue goes from empty to not.
+pub fn put(queue: usize, room: u32, data: &[u8]) -> bool {
     use std::sync::atomic::{AtomicU32, Ordering::*};
-    if s.queue == 0 || s.port == 0 { return; }
-    let q = unsafe { std::slice::from_raw_parts(s.queue as *const AtomicU32, 3) };
+    let q = unsafe { std::slice::from_raw_parts(queue as *const AtomicU32, 3) };
     let (head, tail) = (q[1].load(Acquire), q[2].load(Acquire));
-    let e = (s.queue + 12) as *mut u8;
+    let e = (queue + 12) as *mut u8;
     let (size, entry) = (data.len() as u32, data.len() as u32 + 4);
-    let put = |at: u32| unsafe {
+    let write = |at: u32| unsafe {
         std::ptr::copy_nonoverlapping(size.to_le_bytes().as_ptr(), e.add(at as usize), 4);
         std::ptr::copy_nonoverlapping(data.as_ptr(), e.add(at as usize + 4), data.len());
     };
     let new_tail = if tail >= head {
-        if tail + entry <= SIZE { put(tail); tail + entry }
+        if tail + entry <= room { write(tail); tail + entry }
         else if head > entry {
             // Wraps: the size at the old tail tells the reader so.
-            if SIZE - tail >= 4 { unsafe { std::ptr::copy_nonoverlapping(size.to_le_bytes().as_ptr(), e.add(tail as usize), 4) } }
-            put(0); entry
-        } else { return } // full: the event is lost
-    } else if head - tail > entry { put(tail); tail + entry } else { return };
+            if room - tail >= 4 { unsafe { std::ptr::copy_nonoverlapping(size.to_le_bytes().as_ptr(), e.add(tail as usize), 4) } }
+            write(0); entry
+        } else { return false } // full: the event is lost
+    } else if head - tail > entry { write(tail); tail + entry } else { return false };
     q[2].store(new_tail, Release);
-    if tail == q[1].load(Acquire) { crate::ipc::kernel_notify(s.port); }
+    tail == q[1].load(Acquire)
 }
+
+/// An event on the service's queue; nothing before the client gave its port. The port to tell (0:
+/// none), once SVC is let go: telling takes the kernel lock, which set_port's caller holds.
+fn enqueue(s: &Svc, data: &[u8]) -> u32 {
+    if s.queue != 0 && s.port != 0 && put(s.queue, queue_size(BYTES), data) { s.port } else { 0 }
+}
+fn tell(port: u32) { if port != 0 { crate::ipc::kernel_notify(port); } }
 
 #[cfg(target_arch = "aarch64")]
 use crate::run::commpage::absolute_time as now;
@@ -125,7 +135,9 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     out.extend(head_opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
     out.extend(hand);
     for (_, e) in fingers { out.extend(e); }
-    enqueue(s, &out);
+    let port = enqueue(s, &out);
+    drop((fs, v));
+    tell(port);
 }
 
 /// A key of the consumer page from the app (0xE9 volume up, 0xEA volume down) on the buttons' service.
@@ -140,5 +152,7 @@ pub fn button(usage: u32, down: bool) {
     for x in [ABSOLUTE, 0, 1] { out.extend(x.to_le_bytes()); } // options, attribute length, event count
     // IOHIDKeyboardEventData: size, type 3, options, depth; page and usage (u16), down, flags, press count.
     for x in [32, 3, ABSOLUTE, 0, 0x0C | usage << 16, down as u32, 0, 1] { out.extend(x.to_le_bytes()); }
-    enqueue(s, &out);
+    let port = enqueue(s, &out);
+    drop(v);
+    tell(port);
 }

@@ -370,33 +370,6 @@ fn frame_stats() {
     *s = Some((now, now, 0, cpu));
 }
 
-/// A swapped surface to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
-fn show(id: u32, swap: u32) {
-    if let Some((p, px)) = crate::iosurface::pixels(id) {
-        if p.bpe == 4 || p.bpr >= p.w * 4 { crate::panel::present(p.w as u32, p.h as u32, p.bpr as usize, px as *const u8, swap); }
-    }
-}
-
-/// With the GPU the swap comes before the picture: the bundle copies it into the surface once
-/// the host finished drawing, and the swap's shared events (which would say when) are not kept
-/// here (gpu.rs). So the last swap's surface is shown again every 250 ms for 10 s after it.
-/// shortcut: polls; wait on the swap's events (iDroid's swap_end) once androk has shared events
-fn reshow(id: u32, swap: u32) {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    static LAST: AtomicU64 = AtomicU64::new(0); // surface id << 32 | swap
-    static AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    LAST.store((id as u64) << 32 | swap as u64, Relaxed);
-    let first = AT.lock().unwrap().replace(std::time::Instant::now()).is_none();
-    if first {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let fresh = AT.lock().unwrap().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10));
-            let l = LAST.load(Relaxed);
-            if fresh { show((l >> 32) as u32, l as u32); }
-        });
-    }
-}
-
 /// This process gets no GPU (run/mod.rs): the accelerator does not match for it.
 pub static mut NO_GPU: bool = false;
 
@@ -599,8 +572,12 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
         2817 => need(&|n| Out::port(Obj::Entry(n))), // io_connect_get_service
-        // io_connect_map_memory_into_task: a HID service's event queue
-        2863 => need(&|n| match crate::hid::queue(n).filter(|_| conforms(&reg()[n], "IOHIDEventService")) { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }),
+        // io_connect_map_memory_into_task(type, ...): a HID service's event queue, or the display's frame info
+        2863 => need(&|n| {
+            let mem = if reg()[n].cls == "IOMobileFramebufferShim" { if data_of_open(d) == crate::display::INFO_TYPE { crate::display::info_queue() } else { None } }
+                else if conforms(&reg()[n], "IOHIDEventService") { crate::hid::queue(n) } else { None };
+            match mem { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }
+        }),
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
         _ => { log(&format!("androk: IOKit MIG {id} ({}) missing", crate::names::mig(id))); Out::err(UNSUPPORTED) }
     }
@@ -643,12 +620,12 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     if cls == "IOSurfaceRoot" {
         if async_call { return Out::ok().inband(&[]).u32(scalar_out).u64(0); } // notifications: accepted, never fired
         use crate::iosurface as ios;
-        let r = if sel == 0 {
-            match unserialize(&inband) {
-                Some(d) => { let mut p = ios::props(&d); if ios::layout(&mut p) { ios::create(p) } else { Err(if p.fmt >> 24 == b'&' as u32 { ios::UNSUPPORTED } else { ios::BAD_ARGUMENT }) } }
-                None => Err(ios::BAD_ARGUMENT),
-            }
-        } else { ios::method(sel, &scalars, &inband, &mut oscal) };
+        // A surface's ports (34, 35) are the kernel's; the rest has a lock of its own, and can ask the GPU's host.
+        let r = if matches!(sel, 34 | 35) { ios::method(sel, &scalars, &inband, &mut oscal) } else { crate::ipc::unlocked(|| {
+            if sel != 0 { return ios::method(sel, &scalars, &inband, &mut oscal); }
+            let mut p = ios::props(&unserialize(&inband).ok_or(ios::BAD_ARGUMENT)?);
+            if ios::layout(&mut p) { ios::create(p) } else { Err(if p.fmt >> 24 == b'&' as u32 { ios::UNSUPPORTED } else { ios::BAD_ARGUMENT }) }
+        }) };
         let b = match r { Ok(b) => b, Err(e) => { log(&format!("androk: IOSurface method {sel}: {e:#x}")); return Out::err(e); } };
         let mut ool_written = 0u64;
         if b.len() > inband_out as usize {
@@ -710,31 +687,27 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             if !HINTED.with(|h| h.replace(true)) { crate::ipc::unlocked(|| crate::gpu::frame_thread(true)); }
             frame_stats();
             static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
-        // SwapEnd: the swap id at 0x98, then each of 4 layers' surface id (iDroid's layout).
-        // shortcut: logged (the first frames, then every 60th), shown nowhere until the app reads them
+        // SwapEnd: the presentation time asked for at 0, the swap id at 0x98, then each of 4 layers' surface id.
+        // shortcut: the bottom layer only; blend the others when iOS uses them
         ("IOMobileFramebufferShim", 5 | 6) => {
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-            let swap = w(0x98);
             crate::panel::SWAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::panel::serve(); // touches come over it, also when no frame does
-            // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
             if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
-                // With the GPU the host draws the picture into the app's layer itself, no copy.
-                // The host may wait for the picture: without the kernel lock, or every task waits with it.
-                if !(crate::gpu::present() && crate::ipc::unlocked(|| crate::gpu::present_surface(id))) {
-                    show(id, swap);
-                    if crate::gpu::present() { reshow(id, swap); }
-                }
-            }
-            if swap <= 5 || swap % 60 == 0 {
-                for l in 1..=4 {
-                    let id = w(0x98 + 4 * l);
-                    let Some((p, px)) = (id != 0).then(|| crate::iosurface::pixels(id)).flatten() else { continue };
-                    let lit = unsafe { std::slice::from_raw_parts(px as *const u8, (p.bpr * p.h) as usize) }.iter().filter(|&&b| b != 0).count();
-                    log(&format!("androk: frame {swap} layer {l} surface {id} {}x{} fmt {:#x}: {lit} nonzero bytes", p.w, p.h, p.fmt));
-                }
+                crate::ipc::unlocked(|| crate::display::swap_end(w(0x98), id, w(0) as u64 | (w(4) as u64) << 32));
             }
         }
+        // The frame info (display.rs): a value's name, the values wanted, on or off. No names without the GPU's
+        // host: nothing tells when a swap was on the glass then, and the compositor's timer runs free.
+        ("IOMobileFramebufferShim", 74) if oscal.len() >= 2 && !scalars.is_empty() => {
+            use crate::display::INFO_NAMES as N;
+            let told = N.get(scalars[0] as usize).filter(|_| crate::gpu::present());
+            if told.is_none() && scalars[0] != 0 { return Out::err(BAD_ARGUMENT); }
+            if let Some(name) = told { oscal[..2].copy_from_slice(&[N.len() as u64, 1]); obytes = name.as_bytes().to_vec(); } // 1: by a data queue
+            obytes.resize(inband_out as usize, 0);
+        }
+        ("IOMobileFramebufferShim", 73) if scalars.len() >= 2 && scalars[0] == crate::display::INFO_TYPE as u64 => crate::display::want(scalars[1]),
+        ("IOMobileFramebufferShim", 72) if scalars.len() >= 3 && scalars[2] == crate::display::INFO_TYPE as u64 => crate::display::enable(scalars[0] != 0),
         // The volume role (APFS_VOL_ROLE_*, u16) by index, in the order of storage().
         ("AppleAPFSContainer", 9) if inband.len() >= 4 => {
             const ROLES: [u16; 7] = [0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140];

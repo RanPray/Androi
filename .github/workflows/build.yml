@@ -233,7 +233,7 @@ jobs:
       - name: GPU host for Linux
         if: steps.gpu.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -q; sudo apt-get install -y -q libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev
+          sudo apt-get update -q; sudo apt-get install -y -q libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libdecor-0-dev libvulkan-dev
           git config --global user.name ci; git config --global user.email ci@localhost
           tools/gpu-linux/build.sh
           rm -rf androgpu/reims/work

@@ -17,6 +17,7 @@ mod panel;
 mod hid;
 mod audio;
 mod gpu;
+mod display;
 mod names;
 mod path;
 mod attrlist;

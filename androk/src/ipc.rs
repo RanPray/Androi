@@ -47,7 +47,7 @@ const PORT_SEND_ONCE: u32 = 18;
 enum Kobj { None, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport }
 
 const MAXP: usize = 1 << 17;
-const MAXT: usize = 256;
+pub const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
@@ -56,7 +56,7 @@ struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
 /// The last battery reading (none while `readings` is 0) and who is told of a new one.
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryClient; 64] }
@@ -174,9 +174,20 @@ fn sweep_ports() {
         };
         if !may || held[id] { p.idle = 0; }
         else if p.idle == 0 { p.idle = now; }
-        else if now.saturating_sub(p.idle) >= 2 { p.used = 0; freed += 1; }
+        else if now.saturating_sub(p.idle) >= 2 {
+            p.used = 0;
+            freed += 1;
+            if p.kobj == Kobj::IoSurface { crate::iosurface::port_gone(p.kdata as u32); }
+        }
     }
     log(&format!("androk: ports: {used} in use, {freed} freed"));
+}
+
+/// The sweep now, for its surfaces' ports, but not again within 2 s: a port goes at the second one.
+pub fn sweep_for_surfaces() {
+    let _g = lock();
+    let now = monotonic_seconds() as u32;
+    if now.saturating_sub(k().swept) >= 2 { k().swept = now; sweep_ports(); }
 }
 
 /// Task `t`'s process is gone: its receive rights are destroyed, its task and thread ports are dead
@@ -186,6 +197,7 @@ fn task_gone(t: usize) {
     for p in k().ports.iter_mut() {
         if p.used != 0 && matches!(p.kobj, Kobj::Task | Kobj::Thread) && p.kdata == t as u64 { p.kobj = Kobj::None; p.recv_task = DEAD; }
     }
+    crate::iosurface::task_gone(t);
     k().tasks[t].used = 0;
 }
 
@@ -434,7 +446,12 @@ fn kernel_port_with(kind: Kobj, data: u64) -> u32 {
     let seen = seen.get_or_insert_with(HashMap::new);
     let id = match seen.get(&key) {
         Some(&id) if kind != Kobj::IoIterator && { let p = &k().ports[id as usize]; p.used != 0 && p.kobj == kind && p.kdata == data } => id,
-        _ => { let id = new_id(kind, data, -1); if kind != Kobj::IoIterator { seen.insert(key, id); } id }
+        _ => {
+            let id = new_id(kind, data, -1);
+            if kind != Kobj::IoIterator { seen.insert(key, id); }
+            if kind == Kobj::IoSurface { crate::iosurface::port_made(data as u32); } // held for as long as the port lives (sweep_ports)
+            id
+        }
     };
     name_in(me(), id)
 }
@@ -1692,8 +1709,12 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         _ => (3, Some(kdata & 0xffff_ffff), (kdata >> 32) as u32),
     };
     let mut none = (vec![], 0);
-    // io_connect_set_notification_port(_64): the port a HID service's queue tells (hid.rs).
-    if k == 3 && (id == 2818 || id == 2867) && u32_at(msg, 0) & COMPLEX != 0 && msg.len() >= 40 { let id = id_of(me(), u32_at(msg, 28)); crate::hid::set_port(kdata & 0xffff_ffff, id); }
+    // io_connect_set_notification_port(_64): the port a HID service's queue tells (hid.rs), or the display's (display.rs).
+    if k == 3 && (id == 2818 || id == 2867) && u32_at(msg, 0) & COMPLEX != 0 && msg.len() >= 40 {
+        let (node, port) = (kdata & 0xffff_ffff, id_of(me(), u32_at(msg, 28)));
+        if iokit::reg()[node].cls != "IOMobileFramebufferShim" { crate::hid::set_port(node, port); }
+        else if data_of(msg).get(..4) == Some(&crate::display::INFO_TYPE.to_le_bytes()) { crate::display::set_port(port); }
+    }
     // ITERS only around an iterator's own call: a user client's call can let the kernel lock go
     // (the GPU host), and a thread holding ITERS then would stop the next IOKit call, which waits
     // for ITERS with the kernel lock held: every task stopped (the GPU boot, Dec 21).

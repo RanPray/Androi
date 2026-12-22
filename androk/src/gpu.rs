@@ -4,9 +4,10 @@
 //! go as they are to the GPU's host process (gpu-host, in the app) over the socket in
 //! ANDROI_GPU. The host holds reims-vgpu's device and does the guest kext's part; androk maps
 //! the blocks of the device's region it hands out into the caller's window.
+//! The IOSurfaces' memory is the host's too (surface_ram), so the GPU works on them in place.
 //! A port of iDroid's kernel/gpu.cpp (GPL-3.0) host path; the wire is its kernel/gpu_link.h.
-//! shortcut: no shared events across processes ('RGSE') and no surfaces in place yet; add both
-//! when CA's cross-process drawing needs them.
+//! shortcut: no shared events across processes ('RGSE'): iOS 18.7.2's CoreAnimation has them off
+//! (CADeviceUseSharedEvents); add them for an iOS that opens that client.
 
 use std::collections::BTreeMap;
 use std::os::fd::RawFd;
@@ -19,6 +20,12 @@ const HELLO: u32 = 1;
 const OPEN: u32 = 2;
 const ATTACH: u32 = 3;
 const METHOD: u32 = 4;
+const PRESENT: u32 = 11;
+const SURFACE_RAM: u32 = 12;
+const SURFACE_LOCK: u32 = 13;
+const SHOWN: u32 = 16;
+const FRAME_THREAD: u32 = 17;
+const SURFACE_POLL: u32 = 18;
 
 const RECORD_MAGIC: u32 = 0x56444749; // "IGDV"
 const WIRE_VERSION: u32 = 3;
@@ -120,8 +127,9 @@ fn dial(path: &str) -> Option<RawFd> {
     Some(fd)
 }
 
-/// The device the host gave (its record): the region's size.
-struct Device { host: String, region_size: u64 }
+/// The device the host gave (its record): the region's size, and the alignment it wants of the
+/// rows of a surface that a texture lies over in place.
+struct Device { host: String, region_size: u64, row_alignment: u64 }
 
 /// The host's device, asked once a process (a fork's child has its parent's answer).
 fn device() -> Option<&'static Device> {
@@ -140,18 +148,23 @@ fn device() -> Option<&'static Device> {
             log(&format!("androk: GPU host's device record is not one androk reads (wire {})", u32_at(4)));
             return None;
         }
-        log(&format!("androk: GPU host at {host}: a region of {} MiB", region_size >> 20));
-        Some(Device { host, region_size })
+        // The device info follows the 48 bytes above: its version, and linear_row_alignment at 0x454.
+        let row_alignment = if b.len() >= 48 + 0x458 && u32_at(48) >= 3 { u32_at(48 + 0x454) as u64 } else { 64 };
+        let row_alignment = if row_alignment.is_power_of_two() && (64..=4096).contains(&row_alignment) { row_alignment } else { 64 };
+        log(&format!("androk: GPU host at {host}: a region of {} MiB, rows of {row_alignment}", region_size >> 20));
+        Some(Device { host, region_size, row_alignment })
     }).as_ref()
 }
 
 /// Whether there is a GPU: the registry has the accelerator only then.
 pub fn present() -> bool { device().is_some() }
+/// What an IOSurface's rows are aligned to.
+pub fn row_alignment() -> u64 { device().map_or(64, |d| d.row_alignment) }
 
 /// This process's client at the host and its window.
 #[derive(Default)]
-struct Client { client: u64, key: u64, region: Option<RawFd>, idle: Vec<RawFd>, generation: u32, window: u64, blocks: BTreeMap<u64, u64>, opens: u32, pid: u32 }
-static C: Mutex<Client> = Mutex::new(Client { client: 0, key: 0, region: None, idle: Vec::new(), generation: 0, window: 0, blocks: BTreeMap::new(), opens: 0, pid: 0 });
+struct Client { client: u64, key: u64, region: Option<RawFd>, idle: Vec<RawFd>, plain: Vec<RawFd>, generation: u32, window: u64, blocks: BTreeMap<u64, u64>, opens: u32, pid: u32 }
+static C: Mutex<Client> = Mutex::new(Client { client: 0, key: 0, region: None, idle: Vec::new(), plain: Vec::new(), generation: 0, window: 0, blocks: BTreeMap::new(), opens: 0, pid: 0 });
 
 /// The client's state here, forgotten in a fork's child (the parent's is the parent's).
 fn me() -> std::sync::MutexGuard<'static, Client> {
@@ -159,7 +172,7 @@ fn me() -> std::sync::MutexGuard<'static, Client> {
     let pid = std::process::id();
     if c.pid != pid {
         // A child: the parent's connections and region are only closed here.
-        for fd in c.idle.drain(..) { unsafe { libc::close(fd) }; }
+        for fd in std::mem::take(&mut c.idle).into_iter().chain(std::mem::take(&mut c.plain)) { unsafe { libc::close(fd) }; }
         if let Some(f) = c.region.take() { unsafe { libc::close(f) }; }
         *c = Client { pid, generation: c.generation + 1, ..Default::default() };
     }
@@ -191,33 +204,84 @@ fn give(fd: RawFd, generation: u32, good: bool) {
     if good && generation == c.generation { c.idle.push(fd); } else { unsafe { libc::close(fd) }; }
 }
 
-/// IOServiceOpen on the accelerator with this connect type: an IOReturn.
-/// gpu_link.h's kPresent: the host shows the surface `id` from its own picture of it, on the GPU,
-/// in the app's display layer (display_link.h). False where it cannot (no app layer, or no
-/// picture of the surface): the caller shows the surface's pages itself.
-pub fn present_surface(id: u32) -> bool {
-    const PRESENT: u32 = 11;
-    let Some(d) = device() else { return false };
-    let Some((fd, generation)) = take(d) else { return false };
-    let rq = request(PRESENT, 0, 0, 0, 1, 1, 0, 0, &[id as u64]);
-    let r = exchange(fd, &rq, &[]);
-    give(fd, generation, r.is_some());
-    let Some((rp, extra)) = r else { return false };
-    if let Some(f) = extra { unsafe { libc::close(f) }; }
-    rp.result == 0
+/// A request of no client's (the surfaces' and the display's), on a connection kept for those.
+/// None: the host is gone, or there is none.
+fn plain(op: u32, scalars: &[u64], n_out: usize) -> Option<(Reply, Option<RawFd>)> {
+    let d = device()?;
+    let kept = me().plain.pop();
+    let fd = kept.or_else(|| dial(&d.host))?;
+    let r = exchange(fd, &request(op, 0, 0, 0, scalars.len(), n_out, 0, 0, scalars), &[]);
+    if r.is_some() { me().plain.push(fd); } else { unsafe { libc::close(fd) }; }
+    r
+}
+
+/// The host's surface RAM: the memory of the IOSurfaces the GPU works on in place, mapped at
+/// iosurface::RAM in this process from its first use of it on. Its size; None where the device
+/// takes no surface in place (surfaces then lie in the arena and are copied).
+pub fn surface_ram() -> Option<u64> {
+    static R: OnceLock<Option<u64>> = OnceLock::new();
+    *R.get_or_init(|| {
+        let (rp, fd) = plain(SURFACE_RAM, &[], 2)?;
+        let fd = fd?;
+        let (size, at) = (rp.out[0], crate::iosurface::RAM as *mut libc::c_void);
+        // Without the poll (out[1] bit 0) nothing says when a surface's pages are free again.
+        let ok = rp.result == 0 && rp.out[1] & 1 != 0 && size != 0 && size % 0x4000 == 0 && unsafe {
+            let got = libc::mmap(at, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_NORESERVE | crate::shm::MAP_FIXED_NOREPLACE, fd, 0);
+            if got != at && got != libc::MAP_FAILED { libc::munmap(got, size as usize); }
+            got == at
+        };
+        unsafe { libc::close(fd) };
+        if !ok { log(&format!("androk: no surface RAM (result {:#x}, {size} bytes): the surfaces are copied", rp.result)); }
+        ok.then_some(size)
+    })
+}
+
+/// A CPU's lock of a surface the GPU works on: its pages hold what the GPU drew on return, and the
+/// GPU reads them again after a lock that writes.
+pub fn surface_lock(id: u32, read_only: bool) {
+    if let Some((rp, _)) = plain(SURFACE_LOCK, &[id as u64, read_only as u64], 0) { if rp.result != 0 { log(&format!("androk: surface {id}'s pages may miss what the GPU drew ({:#x})", rp.result)); } }
+}
+
+/// Which of these surfaces (16 at most, gone from every process) the GPU has let go of: a bit each.
+pub fn released_surfaces(ids: &[u32]) -> u64 {
+    let ids: Vec<u64> = ids.iter().map(|&i| i as u64).collect();
+    plain(SURFACE_POLL, &ids, 1).filter(|(rp, _)| rp.result == 0).map_or(0, |(rp, _)| rp.out[0])
+}
+
+/// The host shows the surface `id` (0: none) from its own picture of it, on the GPU, in the app's
+/// display layer: `swap`'s, which SwapEnd gave at `since` (ns), not before `not_before`, on a screen
+/// with this refresh period. Some(whether the screen has its own copy of it already), None where the
+/// host cannot (no app layer, or no picture of the surface): the caller shows the surface's pages.
+pub fn present_surface(id: u32, since: u64, period: u64, swap: u32, not_before: u64) -> Option<bool> {
+    let (rp, _) = plain(PRESENT, &[id as u64, since, period, swap as u64, not_before], 1)?;
+    (rp.result == 0).then_some(rp.out[0] == 1)
+}
+
+/// A swap the screen has shown: on the glass at `glass` (CLOCK_MONOTONIC ns), taken by Android's
+/// compositor `lead` ns before; from the host's send of its picture, `age` ns to the glass and
+/// `transit` until it was ready (0: not measured).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown { pub swap: u32, pub glass: u64, pub lead: u64, pub age: u64, pub transit: u64 }
+
+/// The swaps shown since the last call, waiting up to a second for one. None: the host tells of
+/// none, now or ever.
+pub fn shown() -> Option<Vec<Shown>> {
+    const TRANSIT: u64 = 2;
+    let (rp, _) = plain(SHOWN, &[1000, TRANSIT], SCALARS)?;
+    if rp.result != 0 { return None; }
+    Some(rp.out[1..].chunks_exact(5).take(rp.out[0] as usize)
+        .map(|w| Shown { swap: w[0] as u32, glass: w[1], lead: w[2], age: w[4] >> 32, transit: w[4] & 0xffff_ffff }).collect())
 }
 
 /// This thread carries the screen's frames (`compositor`: it gives the swaps): the host puts it under
 /// Android's performance hint, which keeps it on a fast core at a fast clock. After iDroid's gpu.cpp.
 pub fn frame_thread(compositor: bool) {
-    const FRAME_THREAD: u32 = 17;
-    let Some(fd) = device().and_then(|d| dial(&d.host)) else { return };
     let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u64;
-    let r = exchange(fd, &request(FRAME_THREAD, 0, 0, 0, 2, 0, 0, 0, &[tid, compositor as u64]), &[]);
-    unsafe { libc::close(fd) };
+    let r = plain(FRAME_THREAD, &[tid, compositor as u64], 0);
     log(&format!("androk: frame thread {tid} hinted: {:?}", r.map(|(rp, _)| rp.result)));
 }
 
+/// IOServiceOpen on the accelerator with this connect type: an IOReturn.
 pub fn open(t: u32) -> i32 {
     if !present() { return UNSUPPORTED; }
     if t == RGFX { me().opens += 1; return 0; }
@@ -240,8 +304,17 @@ pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u
     }
     if inp.len() > SCALARS || out.len() > SCALARS || struct_in.len() > STRUCT_MAX { return Err(BAD_ARGUMENT); }
     if me().opens == 0 { return Err(NOT_OPEN); }
-    // A surface's block in place: no surface RAM here, so the bundle copies the surface.
-    if sel == SEL_SURFACE_BLOCK && inp.len() == 6 { return Err(UNSUPPORTED); }
+    // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host hears
+    // where the pixels lie in its surface RAM. One that lies elsewhere is copied by the bundle.
+    if sel == SEL_SURFACE_BLOCK && inp.len() == 6 {
+        let id = inp[4] as u32;
+        let (at, length) = crate::iosurface::gpu_pages(id, inp[0], inp[1]).ok_or(UNSUPPORTED)?;
+        let r = method(t, sel, &[inp, &[at, length]].concat(), struct_in, struct_out_max, out);
+        // shortcut: after a call cut off halfway the host may still name the pages, so the surface
+        // stays for good; ask for the client's end (kSurfaceClientGone) if that ever fills the RAM.
+        if !matches!(r, Err(ABORTED)) { crate::iosurface::release(id); }
+        return r;
+    }
     if sel == SEL_FREE && inp.len() == 1 {
         // The block leaves the process before the host learns of its release.
         let mut c = me();
