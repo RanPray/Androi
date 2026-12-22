@@ -79,7 +79,10 @@ std::arch::global_asm!(
     "stp q24, q25, [x4, #384]", "stp q26, q27, [x4, #416]", "stp q28, q29, [x4, #448]", "stp q30, q31, [x4, #480]",
     "mrs x5, fpsr", "str x5, [x4, #512]",
     "mov x29, xzr", "mov x30, xzr", "mov x19, sp",
-    "bl {top}", "mov sp, x0", "mov x0, x19", "bl {call}", "mov sp, x19",
+    "bl {top}", "mov sp, x0",
+    // A frame record of the guest's fp and lr, so a stack walk (perf) goes on into the guest's frames.
+    "ldr x8, [x19, #232]", "ldr x9, [x19, #240]", "stp x8, x9, [sp, #-16]!", "mov x29, sp",
+    "mov x0, x19", "bl {call}", "mov sp, x19",
     "add x4, sp, #272",
     "ldr x5, [x4, #512]", "msr fpsr, x5",
     "ldp q0, q1, [x4]", "ldp q2, q3, [x4, #32]", "ldp q4, q5, [x4, #64]", "ldp q6, q7, [x4, #96]",

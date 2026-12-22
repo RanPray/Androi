@@ -2,6 +2,7 @@
 //! Layout from XNU's osfmk/arm/cpu_capabilities.h, as iDroid fills it (GPL-3.0), minus its fast clock.
 
 use super::vm;
+use std::sync::atomic::{AtomicU64, Ordering::{Relaxed, SeqCst}};
 
 /// mach_absolute_time ticks at 24 MHz, as on the A12.
 pub const FREQ: u64 = 24_000_000;
@@ -55,20 +56,58 @@ fn rate() -> u64 {
     })
 }
 
+/// Linux's AT_HWCAP2 bits (asm/hwcap.h), which the libc crate lacks for musl.
+pub const HWCAP2_DCPODP: u64 = 1 << 0;
+pub const HWCAP2_FLAGM2: u64 = 1 << 7;
+pub const HWCAP2_FRINT: u64 = 1 << 8;
+pub const HWCAP2_I8MM: u64 = 1 << 13;
+pub const HWCAP2_BF16: u64 = 1 << 14;
+pub const HWCAP2_BTI: u64 = 1 << 17;
+
+/// cpu_capabilities64: what iOS's libraries choose their code by. The host's features, as iDroid's commpage.cpp
+/// names them; pointer authentication and SME stay unsaid.
 fn capabilities(ncpu: u64, lse: bool) -> u64 {
+    let (hw, hw2) = unsafe { (libc::getauxval(libc::AT_HWCAP), libc::getauxval(libc::AT_HWCAP2)) };
     // AdvSIMD, Vfp, Event, FMA, Cache64, FastThreadLocalStorage, UCNormalMemory.
     let mut c = 0x100 | 0x400 | 0x1000 | 0x2000 | 0x20 | 0x80 | 0x800 | (ncpu & 0xFF) << 16;
     if lse { c |= 0x0200_0000; }
+    for (bit, cap) in [(libc::HWCAP_FPHP, 0x8), (libc::HWCAP_ASIMDHP, 0x200), (libc::HWCAP_ASIMDFHM, 0x4000), (libc::HWCAP_AES, 0x0100_0000),
+        (libc::HWCAP_CRC32, 0x0400_0000), (libc::HWCAP_SHA512, 0x8000_0000), (libc::HWCAP_SHA3, 1 << 32), (libc::HWCAP_FCMA, 1 << 33),
+        (libc::HWCAP_FLAGM, 1 << 40), (libc::HWCAP_ASIMDDP, 1 << 42), (libc::HWCAP_ASIMDRDM, 1 << 43), (libc::HWCAP_SB, 1 << 45),
+        (libc::HWCAP_LRCPC, 1 << 48), (libc::HWCAP_ILRCPC, 1 << 49), (libc::HWCAP_JSCVT, 1 << 50), (libc::HWCAP_DCPOP, 1 << 52),
+        (libc::HWCAP_USCAT, 1 << 54), (libc::HWCAP_DIT, 1 << 57)] { if hw & bit != 0 { c |= cap; } }
+    for (bit, cap) in [(HWCAP2_FLAGM2, 1 << 41), (HWCAP2_FRINT, 1 << 46), (HWCAP2_DCPODP, 1 << 53)] { if hw2 & bit != 0 { c |= cap; } }
     c
+}
+
+/// The commpage as androk may write it (the guest's views are read-only).
+static WRITABLE: AtomicU64 = AtomicU64::new(0);
+
+/// Moves _COMM_PAGE_CPU_QUIESCENT_COUNTER on, at most every 4 ms, on the way through a system call. A
+/// dispatch_once whose work is done says so to everybody only once it has moved by four; it stood still, so every
+/// later pass took the slow way for good. After iDroid's commpage.cpp and quiescent.h.
+pub fn tick() {
+    static DUE: AtomicU64 = AtomicU64::new(0);
+    let now: u64;
+    unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) now, options(nomem, nostack)) };
+    let (due, page) = (DUE.load(Relaxed), WRITABLE.load(Relaxed));
+    if now < due || page == 0 || DUE.compare_exchange(due, now + rate() / 250, SeqCst, Relaxed).is_err() { return; }
+    unsafe { &*((page + 0x180) as *const AtomicU64) }.fetch_add(1, SeqCst);
 }
 
 pub fn install(lse: bool) -> Result<(), String> {
     let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) }.max(1) as u64;
     let mem = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 };
-    for a in [vm::COMMPAGE, vm::COMMPAGE_RO] {
-        let r = unsafe { libc::mmap(a as _, vm::PAGE as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
-        if r == libc::MAP_FAILED { return Err("commpage".into()); }
-        let p = unsafe { std::slice::from_raw_parts_mut(a as *mut u8, vm::PAGE as usize) };
+    let page = vm::PAGE as usize;
+    let fd = unsafe { libc::memfd_create(c"androk-commpage".as_ptr(), libc::MFD_CLOEXEC) };
+    let map = |at: u64, prot: i32, fixed: i32| {
+        let r = unsafe { libc::mmap(at as _, page, prot, libc::MAP_SHARED | fixed, fd, 0) };
+        if r == libc::MAP_FAILED { Err(format!("commpage: {}", std::io::Error::last_os_error())) } else { Ok(r as u64) }
+    };
+    if fd < 0 || unsafe { libc::ftruncate(fd, page as i64) } != 0 { return Err(format!("commpage: {}", std::io::Error::last_os_error())); }
+    let w = map(0, libc::PROT_READ | libc::PROT_WRITE, 0)?;
+    {
+        let p = unsafe { std::slice::from_raw_parts_mut(w as *mut u8, page) };
         let mut put = |o: usize, v: &[u8]| p[o..o + v.len()].copy_from_slice(v);
         let caps = capabilities(ncpu, lse);
         put(0x000, b"commpage 64-bit\0");
@@ -92,8 +131,10 @@ pub fn install(lse: bool) -> Result<(), String> {
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
         let wall_us = now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000;
         put(0x0A0, &(wall_us - absolute_time() / (FREQ / 1_000_000)).to_le_bytes()); // boot time
-        unsafe { libc::mprotect(a as _, vm::PAGE as usize, libc::PROT_READ) };
     }
+    for a in [vm::COMMPAGE, vm::COMMPAGE_RO] { map(a, libc::PROT_READ, libc::MAP_FIXED)?; }
+    unsafe { libc::close(fd) };
+    WRITABLE.store(w, SeqCst);
     Ok(())
 }
 

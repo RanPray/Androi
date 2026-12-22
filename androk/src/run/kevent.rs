@@ -95,13 +95,16 @@ fn bridge() {
 
 /// What a wait may sleep on: its descriptors, and at most how long.
 type Wait = (Vec<libc::pollfd>, Duration);
-/// How long a wait sleeps at most, in case something it looks at changed without a word.
+/// How long a wait sleeps at most, in case something it looks at changed without a word: `quiet` sleeps
+/// in a row that nobody ended make it longer, up to 8 s. Two hundred idle processes that each looked at all
+/// they wait for four times a second kept a phone busy for nothing.
 const LONGEST: Duration = Duration::from_millis(250);
+fn longest(quiet: u32) -> Duration { LONGEST * (1 << quiet.min(5)) }
 
 /// `managed`: the event manager's thread is out, so its knotes wait for its return.
-fn wait_on<'a>(lists: impl Iterator<Item = &'a Vec<Knote>>, managed: bool) -> Wait {
+fn wait_on<'a>(lists: impl Iterator<Item = &'a Vec<Knote>>, managed: bool, quiet: u32) -> Wait {
     let now = Instant::now();
-    let (mut fds, mut most) = (Vec::new(), LONGEST);
+    let (mut fds, mut most) = (Vec::new(), longest(quiet));
     for k in lists.flatten().filter(|k| k.enabled && !k.inflight && !(managed && is_manager(k))) {
         if let Some(p) = pollfd(k) { fds.push(p); }
         match k.ev.filter {
@@ -647,6 +650,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         Some(Instant::now() + Duration::new(t[0].max(0) as u64, t[1].clamp(0, 999_999_999) as u32))
     } else { None };
     let (mut buf, mut left) = if n == 374 && a[5] != 0 && a[6] != 0 { unsafe { (*(a[5] as *const u64), *(a[6] as *const u64)) } } else { (0, 0) };
+    let mut quiet = 0;
     loop {
         let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
@@ -658,15 +662,17 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         }
         let left = end.map(|e| e.saturating_duration_since(Instant::now()));
         if left == Some(Duration::ZERO) { return Ok(0); }
-        let (fds, most) = wait_on(g.as_ref().unwrap().kqs.get(&kq).into_iter(), false);
+        let (fds, most) = wait_on(g.as_ref().unwrap().kqs.get(&kq).into_iter(), false, quiet);
         drop(g);
         sleep(seen, (fds, left.map_or(most, |l| most.min(l))));
+        quiet = if crate::ipc::events().load(Acquire) == seen { quiet + 1 } else { 0 };
     }
 }
 
 /// The workqueue's queue and the workloops: ready events (or a workloop's thread request) start
 /// kevent threads.
 fn poller() {
+    let (mut quiet, mut untold) = (0, false);
     loop {
         let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
@@ -710,10 +716,18 @@ fn poller() {
                 started = true;
             }
         }
-        if started { continue; }
-        let wait = wait_on(kqs.iter().filter(|k| **k != MGR).filter_map(|k| s.kqs.get(k)), s.serving.contains_key(&MGR));
+        if started {
+            if untold { log(&format!("androk: found work nobody told of, {:?} at most late", longest(quiet - 1))); }
+            (quiet, untold) = (0, false);
+            continue;
+        }
+        let wait = wait_on(kqs.iter().filter(|k| **k != MGR).filter_map(|k| s.kqs.get(k)), s.serving.contains_key(&MGR), quiet);
         drop(g);
+        let (most, whole) = (wait.1, Instant::now());
         sleep(seen, wait);
+        let same = crate::ipc::events().load(Acquire) == seen;
+        untold = same && most == longest(quiet) && whole.elapsed() >= most;
+        quiet = if same { quiet + 1 } else { 0 };
     }
 }
 
@@ -801,7 +815,7 @@ mod proc_tests {
         while t.elapsed() < Duration::from_secs(5) {
             let seen = crate::ipc::events().load(Acquire);
             if collect(&mut s, 9, 1, &mut buf, &mut left, false).len() == 1 { break; }
-            sleep(seen, wait_on(s.kqs.values(), false));
+            sleep(seen, wait_on(s.kqs.values(), false, 0));
         }
         assert!(t.elapsed() < Duration::from_millis(1000));
         c.wait().unwrap();

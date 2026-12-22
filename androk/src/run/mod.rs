@@ -208,9 +208,12 @@ thread_local! {
 
 /// Each host thread answers its guest's system calls on a stack of its own.
 pub fn altstack() {
+    // For perf in the CI: it only walks up, and stacks below the guest's memory have its frames above them.
+    static LOW: std::sync::OnceLock<Option<std::sync::atomic::AtomicUsize>> = std::sync::OnceLock::new();
+    let size = 256 << 10;
+    let at = LOW.get_or_init(|| std::env::var_os("ANDROK_LOW_STACKS").map(|_| 0x1000_0000.into())).as_ref().map_or(0, |a| a.fetch_add(size, std::sync::atomic::Ordering::Relaxed));
     unsafe {
-        let size = 256 << 10;
-        let st = libc::stack_t { ss_sp: libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
+        let st = libc::stack_t { ss_sp: libc::mmap(at as _, size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
         libc::sigaltstack(&st, std::ptr::null_mut());
         ALTSTACK.with(|c| c.set(st.ss_sp as u64 + size as u64));
     }

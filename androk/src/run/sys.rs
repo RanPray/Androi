@@ -357,6 +357,7 @@ thread_local! {
 }
 
 pub fn call(m: &mut super::fast::Regs) {
+    commpage::tick();
     WAIT.with(|c| c.set(None));
     LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
     let x = &mut m.regs;
@@ -593,6 +594,7 @@ fn boottime() -> Vec<u8> {
     [us / 1_000_000, us % 1_000_000].iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 fn hwcap(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP) } & bit != 0) as i32 }
+fn hwcap2(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP2) } & bit != 0) as i32 }
 
 /// Named sysctls; name2oid gives each the oid [0x7fff, index]. Values for an iPhone XR on iOS 18.7.2;
 /// the list after iDroid's kernel/bsd_sysctl.cpp (GPL-3.0).
@@ -633,8 +635,21 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.perflevel0.physicalcpu_max", || i32v(ncpu())), ("hw.perflevel0.logicalcpu_max", || i32v(ncpu())),
     ("hw.optional.arm64", || i32v(1)), ("hw.optional.neon", || i32v(1)), ("hw.optional.floatingpoint", || i32v(1)),
     ("hw.optional.armv8_crc32", || i32v(hwcap(libc::HWCAP_CRC32))), ("hw.optional.armv8_1_atomics", || i32v(hwcap(libc::HWCAP_ATOMICS))),
-    ("hw.optional.armv8_2_fhm", || i32v(0)), ("hw.optional.armv8_2_sha3", || i32v(0)), ("hw.optional.armv8_2_sha512", || i32v(0)),
+    ("hw.optional.armv8_2_fhm", || i32v(hwcap(libc::HWCAP_ASIMDFHM))), ("hw.optional.armv8_2_sha3", || i32v(hwcap(libc::HWCAP_SHA3))),
+    ("hw.optional.armv8_2_sha512", || i32v(hwcap(libc::HWCAP_SHA512))),
     ("hw.optional.armv8_3_compnum", || i32v(hwcap(libc::HWCAP_FCMA))), ("hw.optional.amx_version", || i32v(0)),
+    ("hw.optional.arm.FEAT_LSE", || i32v(hwcap(libc::HWCAP_ATOMICS))), ("hw.optional.arm.FEAT_LSE2", || i32v(hwcap(libc::HWCAP_USCAT))),
+    ("hw.optional.arm.FEAT_FP16", || i32v(hwcap(libc::HWCAP_FPHP))), ("hw.optional.arm.FEAT_FHM", || i32v(hwcap(libc::HWCAP_ASIMDFHM))),
+    ("hw.optional.arm.FEAT_DotProd", || i32v(hwcap(libc::HWCAP_ASIMDDP))), ("hw.optional.arm.FEAT_FCMA", || i32v(hwcap(libc::HWCAP_FCMA))),
+    ("hw.optional.arm.FEAT_JSCVT", || i32v(hwcap(libc::HWCAP_JSCVT))), ("hw.optional.arm.FEAT_LRCPC", || i32v(hwcap(libc::HWCAP_LRCPC))),
+    ("hw.optional.arm.FEAT_LRCPC2", || i32v(hwcap(libc::HWCAP_ILRCPC))), ("hw.optional.arm.FEAT_SHA3", || i32v(hwcap(libc::HWCAP_SHA3))),
+    ("hw.optional.arm.FEAT_SHA512", || i32v(hwcap(libc::HWCAP_SHA512))), ("hw.optional.arm.FEAT_FlagM", || i32v(hwcap(libc::HWCAP_FLAGM))),
+    ("hw.optional.arm.FEAT_FlagM2", || i32v(hwcap2(commpage::HWCAP2_FLAGM2))), ("hw.optional.arm.FEAT_FRINTTS", || i32v(hwcap2(commpage::HWCAP2_FRINT))),
+    ("hw.optional.arm.FEAT_I8MM", || i32v(hwcap2(commpage::HWCAP2_I8MM))), ("hw.optional.arm.FEAT_BF16", || i32v(hwcap2(commpage::HWCAP2_BF16))),
+    ("hw.optional.arm.FEAT_DIT", || i32v(hwcap(libc::HWCAP_DIT))), ("hw.optional.arm.FEAT_DPB", || i32v(hwcap(libc::HWCAP_DCPOP))),
+    ("hw.optional.arm.FEAT_DPB2", || i32v(hwcap2(commpage::HWCAP2_DCPODP))), ("hw.optional.arm.FEAT_SB", || i32v(hwcap(libc::HWCAP_SB))),
+    ("hw.optional.arm.FEAT_BTI", || i32v(hwcap2(commpage::HWCAP2_BTI))), ("hw.optional.arm.FEAT_SME", || i32v(0)),
+    ("hw.optional.arm.FEAT_SME2", || i32v(0)),
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
     ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
