@@ -724,13 +724,24 @@ fn mmap(a: [u64; 8]) -> R {
     let at = if fixed { addr } else { vm::alloc(len, vm::PAGE).ok_or(12)? };
     if !vm::inside(at, len) { return Err(EINVAL); }
     let anon = flags & 0x1000 != 0;
-    let mut lf = libc::MAP_FIXED | if flags & 1 != 0 { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
+    // MAP_JIT (0x800) is shared memory: JavaScriptCore writes its code at a second address (vm::share), and
+    // of private memory that can execute it got a copy, so Safari's pages ran into empty code.
+    let shared = flags & 1 != 0 || anon && flags & 0x800 != 0;
+    let mut lf = libc::MAP_FIXED | if shared { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
     if anon { lf |= libc::MAP_ANONYMOUS; }
     // WebKit's 32 GiB cage: more than Linux promises to back.
     if anon && len >= 256 << 20 { lf |= libc::MAP_NORESERVE; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
     if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
+    // What follows a file's end in its last page is zeroes; of a 16 KiB page Linux gives only its own 4 KiB
+    // one so, and SIGBUS after it (after iDroid's do_mmap).
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if !anon && !shared && unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_size > off {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let (end, last) = (((st.st_size - off) as u64).next_multiple_of(page), vm::round((st.st_size - off) as u64).min(len));
+        if last > end { unsafe { libc::mmap((at + end) as _, (last - end) as usize, prot, libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) }; }
+    }
     if !anon && prot & 4 != 0 {
         // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
         // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
@@ -1719,5 +1730,24 @@ mod xattr_tests {
         let mut names = [0u8; 64];
         assert_eq!(super::listxattr(&file, names.as_mut_ptr() as u64, 64), Ok((27, 0)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod mmap_tests {
+    #[test]
+    fn a_file_ends_in_zeroes_and_jit_memory_is_shared() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("androk-map-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 5000]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let (at, _) = super::mmap([0, 0x8000, 1, 2, file.as_raw_fd() as u64, 0, 0, 0]).unwrap(); // PROT_READ, MAP_PRIVATE
+        let page = unsafe { std::slice::from_raw_parts(at as *const u8, 0x4000) };
+        assert!(page[..5000].iter().all(|&b| b == 7) && page[5000..].iter().all(|&b| b == 0));
+        std::fs::remove_file(&path).unwrap();
+        let (jit, _) = super::mmap([0, 0x8000, 7, 0x1802, u64::MAX, 0, 0, 0]).unwrap(); // RWX, MAP_JIT | MAP_ANON | MAP_PRIVATE
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let line = maps.lines().find(|l| l.starts_with(&format!("{jit:x}-")) || l.starts_with(&format!("{jit:08x}-"))).unwrap();
+        assert_eq!(line.split_whitespace().nth(1), Some("rwxs"));
     }
 }

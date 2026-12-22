@@ -58,6 +58,16 @@ fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
     d
 }
 
+/// The data container a new program gets: launchd's, or the home folder in a container it starts with (after
+/// iDroid's proc.cpp). PlugInKit ends an extension that has none.
+/// shortcut: for an extension with neither the Sandbox policy asks containermanagerd; this names the user's
+/// home, until one needs a folder of its own
+fn container<'a>(d: &'a Desc, env: &'a [CString], path: &[u8]) -> Option<&'a [u8]> {
+    if !d.container.is_empty() { return Some(&d.container); }
+    let home = |name: &[u8]| env.iter().find_map(|e| e.to_bytes().strip_prefix(name)).filter(|h| h.starts_with(b"/private/var/mobile/Containers/Data/") || h.starts_with(b"/var/mobile/Containers/Data/"));
+    home(b"CFFIXED_USER_HOME=").or_else(|| home(b"HOME=")).or_else(|| path.windows(7).any(|w| w == b".appex/").then_some(&b"/private/var/mobile"[..]))
+}
+
 /// execve has no spawn descriptor: syscall 59 only carries path, argv and envp, and always turns
 /// the calling process into the new program (SETEXEC, 0x40). The old code handed posix_spawn a
 /// descriptor on androk's own stack; after desc_of started checking that every word lies in guest
@@ -132,13 +142,14 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     if setexec { crate::ipc::exec_ports(&ports); }
     let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or_else(|| { log("androk: task table full: nothing more starts"); 35 })? };
     if let Some(p) = persona { crate::ipc::adopt_persona(task, p); }
-    if !d.container.is_empty() { crate::ipc::set_container(task, &d.container); }
+    let env = strings(a[4]);
+    if let Some(c) = container(&d, &env, &path) { crate::ipc::set_container(task, c); }
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];
     for v in ["--shm".to_string(), crate::shm::fd().to_string(), "--task".into(), task.to_string()] { args.push(CString::new(v).unwrap()); }
     if sp.trace { args.push(c"--trace".into()); }
     if let Some(l) = &sp.log { args.push(c"--log".into()); args.push(CString::new(l.as_str()).unwrap()); }
-    for e in strings(a[4]) { args.push(c"-e".into()); args.push(e); }
+    for e in env { args.push(c"-e".into()); args.push(e); }
     let argv = strings(a[3]);
     args.push(CString::new(path.clone()).unwrap()); // shortcut: the program's argv[0] becomes its path
     args.extend(argv.into_iter().skip(1));
@@ -232,5 +243,13 @@ mod tests {
         assert_eq!(d.port_actions, 0);
         assert_eq!(d.persona, Some([501, 0, 501, 20]));
         assert_eq!(d.container, b"/a/b");
+        // Without one in the descriptor: the container the program's home is in; the user's home for an extension.
+        let none = exec_desc();
+        let env = |home: &str| vec![c"A=1".into(), CString::new(format!("HOME={home}")).unwrap()];
+        let (there, user) = (env("/var/mobile/Containers/Data/PluginKitPlugin/X"), env("/var/mobile"));
+        assert_eq!(container(&d, &there, b"/x"), Some(&b"/a/b"[..]));
+        assert_eq!(container(&none, &there, b"/x"), Some(&b"/var/mobile/Containers/Data/PluginKitPlugin/X"[..]));
+        assert_eq!(container(&none, &user, b"/A.app/PlugIns/B.appex/B"), Some(&b"/private/var/mobile"[..]));
+        assert_eq!(container(&none, &user, b"/usr/libexec/lsd"), None);
     }
 }
