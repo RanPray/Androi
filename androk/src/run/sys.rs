@@ -505,7 +505,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         77 => { // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
             let id = a[2] as u32;
             if id == 69 { ipc::notify_destroyed(a[1] as u32, a[4] as u32) }
-            else if id != 0 { log(&format!("androk: request_notification name {:#x} id {} notify {:#x} (not delivered)", a[1], id, a[4])); }
+            else if id != 0 && unsafe { super::TRACE } { log(&format!("androk: request_notification name {:#x} id {} notify {:#x} (not delivered)", a[1], id, a[4])); }
             if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } };
             OK
         }
@@ -710,6 +710,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG or 0)
         96 if a[0] == 3 && a[1] == 0 => { super::thread::background(a[2] & 0x1000 != 0); ok(0) }
         336 => proc_info(a),
+        // pid_suspend, pid_resume. shortcut: accepted, the process runs on (iDroid holds only one not yet started); runningboardd retried
+        433 | 434 => if ipc::exe_of(a[0] as i32).is_some() { ok(0) } else { Err(3) }, // ESRCH
         // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
         // The sender keeps a duplicate open (any number: F_DUPFD past RLIMIT_NOFILE is EINVAL); the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
         // shortcut: the duplicate stays open until the sender exits (no port-gone hook yet).

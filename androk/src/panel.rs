@@ -88,12 +88,34 @@ mod tests {
     }
 }
 
+/// Frames iOS gave the screen.
+pub static SWAPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A swipe ended and no frame came since it began: the screen hangs. Two seconds later, if still so, the
+/// log gets every thread of the compositor, SpringBoard and the open apps (4 times at most).
+fn watch(swaps: u32) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    if SWAPS.load(Relaxed) != swaps || TOLD.load(Relaxed) >= 4 { return; }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if SWAPS.load(Relaxed) != swaps || TOLD.fetch_add(1, Relaxed) >= 4 { return; }
+        crate::ipc::log(&format!("androk: no frame since a swipe began, frame {swaps}: thread dump"));
+        #[cfg(target_arch = "aarch64")]
+        for (pid, _, _, exe) in crate::ipc::tasks() {
+            let app = exe.contains(".app/") && !exe.contains(".appex/") && (exe.contains("/Applications/") || exe.contains("/Bundle/Application/"));
+            if app || exe.ends_with("/backboardd") || exe.ends_with("/SpringBoard") { crate::run::dump_threads(pid); }
+        }
+    });
+}
+
 /// Input from the viewer, 5 words each: 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y
 /// (0..1); 'IDKY', consumer usage, down, 0, 0; or 'IDBT' and the 9 words of a battery reading.
 fn touches(mut c: UnixStream) {
     use std::io::Read;
     let mut b = [0u8; 20];
     let mut first = true;
+    let (mut swaps, mut moves) = (0, 0); // at the last finger down
     while c.read_exact(&mut b).is_ok() {
         let v = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         match &b[..4] {
@@ -109,6 +131,12 @@ fn touches(mut c: UnixStream) {
             _ => return,
         }
         if std::mem::take(&mut first) { crate::ipc::log("androk: first touch from the app"); }
+        match v(2) {
+            0 => (swaps, moves) = (SWAPS.load(std::sync::atomic::Ordering::Relaxed), 0),
+            1 => moves += 1,
+            _ => {}
+        }
         crate::hid::touch(v(1), v(2), f32::from_bits(v(3)), f32::from_bits(v(4)));
+        if v(2) == 2 && moves > 5 { watch(swaps); }
     }
 }

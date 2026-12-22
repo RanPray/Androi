@@ -64,7 +64,7 @@ fn nice(qos: u32) {
     // Going back up takes RLIMIT_NICE (Android gives every process 40); without it nothing changes.
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*USABLE.get_or_init(|| unsafe { let mut l: libc::rlimit = std::mem::zeroed(); libc::getrlimit(libc::RLIMIT_NICE, &mut l) == 0 && l.rlim_cur >= 27 }) { return; }
-    let n = nice_of(qos);
+    let n = nice_of(qos) + NICE_BASE.load(Relaxed);
     if NICE.with(|c| c.replace(n)) != n { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, n) }; }
 }
 fn nice_of(qos: u32) -> i32 { match qos { 1 | 2 => 6, 3 => 2, 5 => -2, 6 => -4, _ => 0 } }
@@ -78,8 +78,15 @@ pub fn set_self(pp: u64, flags: u64) {
     if flags & 4 != 0 { nice(0); } else if flags & 1 != 0 && qos_of(pp) != 0 { nice(qos_of(pp)); }
 }
 pub fn background(on: bool) { nice(if on { 2 } else { 0 }); }
+/// Added to every thread's niceness: an app extension (widgets, the dozens Settings indexes at its
+/// first start) goes after the app on the screen.
+static NICE_BASE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// A process starts at the normal niceness, whatever thread spawned it.
-pub fn nice_reset() { NICE.with(|c| c.set(i32::MIN)); nice(0); }
+pub fn nice_reset(program: &str) {
+    NICE_BASE.store(if program.contains(".appex/") { 6 } else { 0 }, Relaxed);
+    NICE.with(|c| c.set(i32::MIN));
+    nice(0);
+}
 
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
 pub fn create(a: [u64; 8]) -> Result<u64, i32> {

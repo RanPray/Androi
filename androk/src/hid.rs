@@ -132,6 +132,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
 pub fn button(usage: u32, down: bool) {
     let mut v = SVC.lock().unwrap();
     let Some(s) = v.iter_mut().find(|s| crate::iokit::reg()[s.node].name == "buttons") else { return };
+    if down { crate::ipc::log(&format!("androk: key {usage:#x} from the app, read by iOS: {}", s.queue != 0 && s.port != 0)); }
     s.time = now().max(s.time);
     const ABSOLUTE: u32 = 1;
     let mut out = Vec::with_capacity(60);

@@ -368,7 +368,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
 }
 
 /// Applies one change; the error code (0 for none).
-fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
+fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
     let list = s.kqs.entry(kq).or_default();
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
     let at = list.iter().position(same);
@@ -383,9 +383,10 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     let i = match (at, e.flags & EV_ADD != 0) {
         (Some(i), _) => i,
         (None, true) => {
-            if e.filter == USER { e.fflags &= 0x00ff_ffff; }
+            // Only the stored flags lose the control bits: NOTE_TRIGGER in the adding change fires below.
+            let ev = if e.filter == USER { Ev { fflags: e.fflags & 0x00ff_ffff, ..e } } else { e };
             s.next += 1;
-            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
+            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -417,7 +418,7 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
             }
         }
     }
-    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
     if unsafe { super::TRACE } && e.filter == MACHPORT {
@@ -798,6 +799,17 @@ mod proc_tests {
 #[cfg(test)]
 mod workloop_tests {
     use super::*;
+
+    #[test]
+    fn a_user_event_added_with_its_trigger_fires_once() {
+        // identityservicesd stops a thread so and joins it; without the trigger it never came up.
+        let mut s = State::default();
+        assert_eq!(change(&mut s, 9, Ev { ident: 1, filter: USER, flags: EV_ADD | 0x20, fflags: 0x0100_0000, ..Ev::default() }), 0);
+        let (mut buf, mut left) = (0, 0);
+        let got = collect(&mut s, 9, 1, &mut buf, &mut left, false);
+        assert_eq!(got.iter().map(|(e, _)| (e.ident, e.filter, e.fflags)).collect::<Vec<_>>(), [(1, USER, 0)]);
+        assert!(collect(&mut s, 9, 1, &mut buf, &mut left, false).is_empty());
+    }
 
     #[test]
     fn close_drops_the_descriptors_knotes_only() {

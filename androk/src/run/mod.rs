@@ -245,6 +245,15 @@ extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void)
     }
 }
 
+/// Every other thread of the process logs where its guest is.
+pub fn dump_threads(pid: i32) {
+    let me = unsafe { libc::gettid() };
+    for t in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+        let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
+        if tid != me && tid != 0 { unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, 39) }; }
+    }
+}
+
 fn handlers() {
     altstack();
     unsafe {
@@ -284,7 +293,9 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
-    thread::nice_reset();
+    thread::nice_reset(o.argv.first().map_or("", |p| p));
+    // Yama lets only a parent take a child's descriptors (pidfd_getfd); launchd gives its children sockets. No effect on Android.
+    unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
     // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
     std::panic::set_hook(Box::new(|i| log(&format!("androk: panic: {i}"))));
     unsafe {
@@ -302,11 +313,7 @@ pub fn run(o: Options) -> Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_secs(secs));
                 log("androk: thread dump");
                 kevent::dump_ownership();
-                let me = libc::gettid();
-                for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
-                    let tid: i32 = t.file_name().to_string_lossy().parse().unwrap_or(0);
-                    if tid != me && tid != 0 { libc::syscall(libc::SYS_tgkill, libc::getpid(), tid, 39); }
-                }
+                dump_threads(libc::getpid());
             });
         }
         // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
