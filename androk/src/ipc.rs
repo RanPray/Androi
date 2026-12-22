@@ -52,7 +52,7 @@ pub const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watched: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32 }
 /// A port's place in a port set (Kobj::Set). As in XNU a port may be in many sets at once (CFRunLoop
 /// has one for each mode) and its messages stay on the port. `next`: the port's next link. A set's
 /// list (`before`, `after`; `head` its first) begins with the links whose ports hold messages, the
@@ -120,7 +120,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.idle = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.watched = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.idle = 0;
             return k.next_port;
         }
     }
@@ -677,7 +677,14 @@ fn signal(id: u32) {
     let p = &k().ports[id as usize];
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
-    raise(p.recv_task);
+    if p.watched { raise(p.recv_task); }
+}
+
+/// A MACHPORT knote looks at this port or set from now on: its messages move the task's event word.
+/// The others' only wake the threads that receive on it, not the kevent poller as well.
+pub fn watch(name: u32) {
+    let _g = lock();
+    if let Some(id) = receive_id(name) { k().ports[id as usize].watched = true; }
 }
 
 /// Where a receive on `id` finds its first message: the port itself, or the member of the set that
@@ -1044,6 +1051,9 @@ fn run(m: &Msg) -> u64 {
                     if trace_request != 0 {
                         log(&format!("androk: Mach trace {trace_request} Reply timed out on port {id}"));
                     }
+                    if m.timeout_ms >= 1000 {
+                        log(&format!("androk: a receive on port {id} waited {} ms for nothing, thread {}", m.timeout_ms, unsafe { libc::gettid() }));
+                    }
                     return RCV_TIMED_OUT;
                 }
                 Some(e - now)
@@ -1284,6 +1294,7 @@ fn begin_receive_move(id: u32, sender: i32, carrier: u32, msg_id: u32) {
 fn finish_receive_move(id: u32, receiver: usize) {
     let port = &mut k().ports[id as usize];
     port.recv_task = receiver as i32;
+    port.watched = true; // a knote may have waited for this name
     if std::mem::take(&mut port.trace_move) {
         log(&format!("androk: Mach receive right {id} arrived in task {receiver}"));
     }
@@ -2372,6 +2383,13 @@ pub(crate) mod tests {
         set_limit(other, 2);
         assert_eq!([send(other, 15, 0x10), send(other, 16, 0x10), send(other, 17, 0x10)], [0, 0, 0]);
         assert_eq!([recv(other), recv(other), recv(other)], [15, 16, 17]);
+        // Only a port that a knote looks at, or whose set one does, moves the event word.
+        let moved = |f: &dyn Fn()| { let seen = events().load(Acquire); f(); events().load(Acquire) != seen };
+        assert!(!moved(&|| assert_eq!(send(other, 18, 0), 0)));
+        watch(b);
+        assert_eq!(set_member(other, b, true, false), 0);
+        assert!(moved(&|| assert_eq!(send(other, 19, 0), 0)));
+        assert_eq!((set_member(other, b, false, false), recv(other), recv(other)), (0, 18, 19));
         // mach_msg2's timeout is its last argument.
         let (mut m, from) = ([0u32; 32], std::time::Instant::now());
         assert_eq!(mach_msg2([m.as_mut_ptr() as u64, 0x102, 0, 0, 0, (b as u64) << 32, 128, 30]), RCV_TIMED_OUT);

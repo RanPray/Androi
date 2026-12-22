@@ -391,6 +391,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
         }
         (None, false) => return 2, // ENOENT
     };
+    if e.filter == MACHPORT && e.flags & EV_ADD != 0 { crate::ipc::watch(e.ident as u32); }
     let k = &mut list[i];
     if at.is_some() && e.flags & EV_ADD != 0 {
         k.ev.udata = e.udata;
@@ -484,6 +485,11 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
     Some(e)
 }
 
+/// Whether a waiter has to look at this knote now: it is ready, or waits for more than a word.
+fn calls(k: &Knote, now: Instant) -> bool {
+    match k.ev.filter { MACHPORT => ready(k, now).is_some(), USER | WORKLOOP => k.triggered, _ => k.enabled && !k.inflight }
+}
+
 /// Whether a process has exited: gone, or a zombie waiting for wait4.
 fn proc_gone(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z') || r.starts_with('X')))
@@ -564,6 +570,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     // Changes, with receipts or errors in the event list.
     let mut out = 0u64;
     let room = a[4];
+    let mut look = false;
     for i in 0..a[2] {
         let mut e = read(n, a[1] + i * size);
         if unsafe { super::TRACE } { log(&format!("  change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x} qos {:#x} ext {:x?}", e.ident, e.filter, e.flags, e.fflags, e.qos, e.ext)); }
@@ -598,7 +605,13 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                     0
                 }
             }
-        } else { change(s, kq, e) };
+        } else {
+            let err = change(s, kq, e);
+            // A Mach knote is mostly put back to wait for its next message, which tells the waiters itself.
+            look |= !matches!(e.filter, MACHPORT | USER) || s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| k.ev.filter == e.filter && k.ev.ident == e.ident && calls(k, Instant::now())));
+            err
+        };
+        look |= e.filter == WORKLOOP;
         if (e.flags & EV_RECEIPT != 0 || err != 0) && out < room && !(flags & ERROR_EVENTS != 0 && err == 0) {
             let mut r = e;
             r.flags |= EV_ERROR;
@@ -610,7 +623,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         }
     }
     drop(g);
-    wake();
+    if look { wake(); }
     if n == 375 {
         // As XNU's kevent_internal: with KEVENT_FLAG_ERROR_EVENTS (libdispatch's flush, 0x403) only
         // change errors come back; without it and with events and room asked for (the workloop's
@@ -734,8 +747,10 @@ pub fn returned(changes: u64, n: u64) {
     let kq = LOOP.with(|l| l.replace(0));
     let serving = kq;
     let kq = match kq { 0 | MGR => -1, kq => kq };
+    let mut changed = false;
     for i in 0..n.min(64) {
         let mut e = read(374, changes + i * 72);
+        changed |= !matches!(e.filter, MACHPORT | USER);
         if unsafe { super::TRACE } { log(&format!("  return change kq {kq:#x} ident {:#x} filter {} flags {:#x} fflags {:#x}", e.ident, e.filter, e.flags, e.fflags)); }
         // shortcut: a sync wait among a returning thread's changes does not wait (it is leaving).
         if e.filter == WORKLOOP {
@@ -752,8 +767,11 @@ pub fn returned(changes: u64, n: u64) {
     for (kq, id) in mine {
         if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
     }
+    // The poller left this queue out while the thread had it.
+    let now = Instant::now();
+    let look = changed || s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| calls(k, now)));
     drop(g);
-    wake();
+    if look { wake(); }
 }
 
 #[cfg(test)]
