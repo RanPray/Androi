@@ -211,6 +211,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     if: github.ref == 'refs/heads/androk-dev'
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        off: [none, timeout, limit, destroy, codes]
+    env:
+      ANDROK_OFF: ${{ matrix.off }}
+      ANDROK_DUMP_FOR: ${{ matrix.off == 'none' && ':70' || 'SpringBoard:120,backboardd:120' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -297,7 +304,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ui-test
+          name: ui-test-${{ matrix.off }}
           path: |
             ui/*.png
             ui/*.txt

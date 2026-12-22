@@ -591,7 +591,7 @@ pub fn destroy_receive(name: u32) {
     let id = id_of(me(), name);
     if id == 0 { return; }
     let p = &k().ports[id as usize];
-    if p.kobj != Kobj::None || p.recv_task != me() as i32 { return; }
+    if p.kobj != Kobj::None || p.recv_task != me() as i32 || p.links != 0 && off("destroy") { return; }
     destroy_receive_id(id);
     drop_ref(name); // the send rights left, if any, are a dead name
 }
@@ -614,6 +614,12 @@ fn destroy_set_id(id: u32) {
 }
 
 fn link(at: u64) -> Option<&'static mut LinkS> { (at != 0).then(|| unsafe { &mut *(at as *mut LinkS) }) }
+
+/// Diagnosis only: ANDROK_OFF=a,b leaves out parts of the port set change.
+fn off(what: &str) -> bool {
+    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| std::env::var("ANDROK_OFF").unwrap_or_default()).split(',').any(|x| x == what)
+}
 
 /// Takes a link out of its set's list.
 fn unlist(l: &LinkS) {
@@ -799,7 +805,7 @@ pub fn kernel_notify(id: u32) {
     let _g = lock();
     let p = &k().ports[id as usize];
     // XNU sends these without waiting: a queue that is full (5 messages, or the owner's limit) has it told already.
-    if p.recv_task == DEAD || p.count >= if p.limit != 0 { p.limit } else { 5 } { return; }
+    if !off("limit") && (p.recv_task == DEAD || p.count >= if p.limit != 0 { p.limit } else { 5 }) { return; }
     enqueue_from(id, bytemuck(&[17u32 << 8, 24, 0, id, 0, 0]).to_vec(), -1);
 }
 
@@ -945,8 +951,8 @@ pub fn set_member(member: u32, set: u32, insert: bool, only: bool) -> u64 {
     if only && set == 0 { return 0; }
     let Some(s) = is(set, Kobj::Set) else { return 15 };
     match insert {
-        true => if join_set(m, s) { 0 } else { ALREADY_IN_SET },
-        false => if leave_set(m, s) { 0 } else { NOT_IN_SET },
+        true => if join_set(m, s) || off("codes") { 0 } else { ALREADY_IN_SET },
+        false => if leave_set(m, s) || off("codes") { 0 } else { NOT_IN_SET },
     }
 }
 
@@ -959,7 +965,7 @@ pub fn port_type(name: u32) -> Option<u32> {
     let p = &k().ports[id as usize];
     let once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
     Some(if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
-        else if p.kobj == Kobj::Set { 0x8_0000 }
+        else if p.kobj == Kobj::Set { if off("codes") { 0x3_0000 } else { 0x8_0000 } }
         else if once { 0x4_0000 }
         else if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 } else { 0x1_0000 })
 }
@@ -981,7 +987,8 @@ fn note_error(m: &Msg, r: u64) -> u64 {
 }
 
 /// mach_msg2_trap: the header in registers, the rest in the buffer (iDroid mach.cpp, mach_msg2).
-pub fn mach_msg2(a: [u64; 8]) -> u64 {
+pub fn mach_msg2(mut a: [u64; 8]) -> u64 {
+    if off("timeout") { a[7] = 0; }
     let options = a[1];
     if options & (1 << 32) != 0 {
         // MACH64_MSG_VECTOR: a[0] points at {data, rcv_addr, send_size | rcv_size << 32}.
@@ -1095,7 +1102,7 @@ fn send(m: &Msg) -> u64 {
     // A queue as full as its owner lets it be refuses a sender that will not wait. The ports that wake
     // a run loop hold one message, so many CFRunLoopWakeUp calls make one pass of the loop.
     // shortcut: no other sender waits for room; one that asks to be told of it (MACH_SEND_NOTIFY) is never refused.
-    if p.limit != 0 && p.count >= p.limit && m.options & (MACH_SEND_TIMEOUT | MACH_SEND_NOTIFY) == MACH_SEND_TIMEOUT && m.timeout_ms == 0 && !matches!(bits & 0x1f, 18 | 21) {
+    if !off("limit") && p.limit != 0 && p.count >= p.limit && m.options & (MACH_SEND_TIMEOUT | MACH_SEND_NOTIFY) == MACH_SEND_TIMEOUT && m.timeout_ms == 0 && !matches!(bits & 0x1f, 18 | 21) {
         return SEND_TIMED_OUT;
     }
     if p.kobj != Kobj::None {
