@@ -697,8 +697,9 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             if !ok || (inband_out as usize) < inband.len() - 8 { return Out::err(BAD_ARGUMENT); }
             obytes = inband[8..].to_vec();
         }
-        // aks_get_device_state: a DER SET with "sls" (lock state) 3, disabled: no passcode.
-        ("AppleKeyStore", 17) => obytes = vec![0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3],
+        // aks_get_device_state (17), aks_get_extended_device_state (35): a DER SET with "sls" (lock
+        // state) 3, disabled: no passcode. SpringBoard takes zeroes (state 0) for a phone with one.
+        ("AppleKeyStore", 17 | 35) => obytes = vec![0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3],
         // The panel, as iBoot leaves it: the XR's 828 x 1792 at 326 ppi, on, the main display.
         ("IOMobileFramebufferShim", 8) => { if oscal.len() >= 2 { oscal[0] = 828; oscal[1] = 1792; } }
         ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }

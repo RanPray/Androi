@@ -21,8 +21,11 @@ const ST_USE: u64 = 0x18;
 const ST_ATTACH_SEED: u64 = 0x20;
 const ST_ATTACH_SIZE: u64 = 0x28;
 const ST_DISPLAYABLE: u64 = 0x2d;
-const ST_BULK: u64 = 0x34;
-const BULK: usize = 0x84;
+const ST_BULK: u64 = 0x30;
+/// The bulk attachments (colour description, alpha, ...) of iOS 18; iOS 27 has 0x84 bytes at 0x34.
+const BULK: usize = 0x74;
+/// (offset, size) of what each bit of a change stands for, as IOSurface.framework's _getDirtyMask compares them.
+const BULK_FIELDS: [(usize, usize); 18] = [(0, 32), (32, 16), (48, 8), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 24), (88, 4), (92, 8), (100, 1), (104, 8), (112, 4), (101, 1)];
 const STATE2: u64 = 0x2000;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -244,6 +247,24 @@ fn store(s: &mut Surf, d: Vec<(String, V)>) -> Result<(), i32> {
     Ok(())
 }
 
+/// Puts the changed bulk attachments of `from` into the state page, where every client reads them; without `from`, zeros.
+fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Result<Vec<u8>, i32> {
+    let _g = table().lock.lock();
+    let s = find(table(), id).ok_or(NOT_FOUND)?;
+    let at = unsafe { std::slice::from_raw_parts_mut((addr(s) + ST_BULK) as *mut u8, BULK) };
+    for (bit, &(o, n)) in BULK_FIELDS.iter().enumerate() {
+        if changed >> bit & 1 == 0 || o + n > have { continue; }
+        match from { Some(f) => at[o..o + n].copy_from_slice(&f[o..o + n]), None => at[o..o + n].fill(0) }
+    }
+    // QuartzCore looks a key up in IOSurfaceCopyAllValues' result of such a surface without checking it:
+    // NULL while the size is 0. An empty dictionary takes 8 bytes.
+    if from.is_some() && changed != 0 && word(s, ST_ATTACH_SIZE).load(Relaxed) == 0 {
+        word(s, ST_ATTACH_SIZE).store(8, Relaxed);
+        let _ = word(s, ST_ATTACH_SEED).compare_exchange(0, 3, Relaxed, Relaxed);
+    }
+    Ok(vec![])
+}
+
 fn key_of(b: &[u8]) -> String { String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned() }
 
 /// A user-client method other than create (selector 0); its struct output.
@@ -303,15 +324,11 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             b.extend(crate::iokit::serialize(&v));
             Ok(b)
         }
-        27 => { // set bulk attachments (id, pad, mask at 8?, then the attachments)
-            // shortcut: all of them at once, not per the changed mask iDroid honours
-            if inb.len() < 0xa0 { return Err(BAD_ARGUMENT); }
-            let _g = table().lock.lock();
-            let t = table();
-            let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
-            let from = &inb[inb.len() - BULK..];
-            unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), (addr(s) + ST_BULK) as *mut u8, BULK) };
-            Ok(vec![])
+        27 => { // set bulk attachments (the attachments, how many bytes of them at 0x78, the changed ones at 0x80, id at 0x88)
+            if inb.len() < 0x90 { return Err(BAD_ARGUMENT); }
+            let have = u64::from_le_bytes(inb[0x78..0x80].try_into().unwrap());
+            if have > BULK as u64 { return Err(BAD_ARGUMENT); }
+            change_bulk(id_in(&inb[0x88..]), Some(inb), have as usize, u64::from_le_bytes(inb[0x80..0x88].try_into().unwrap()))
         }
         5 | 12 | 17..=22 | 24 | 31 | 33 | 43 | 44 | 50 | 52 | 54 => Ok(vec![]),
         _ => Err(UNSUPPORTED),
@@ -340,7 +357,8 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
         }
         4 => { let _g = table().lock.lock(); if find(t, id).is_some() { 0 } else { NOT_FOUND } }
         5 => if release(id) { 0 } else { NOT_FOUND },
-        8 | 9 => 0, // remove bridged values / bulk attachments
+        8 => 0, // remove bridged values
+        9 => change_bulk(id, None, BULK, p[1]).err().unwrap_or(0), // remove bulk attachments
         _ => UNSUPPORTED,
     }
 }
@@ -359,5 +377,29 @@ mod tests {
         assert!(layout(&mut y));
         assert_eq!(y.nplanes, 2);
         assert_eq!(y.planes[1].offset, align(128 * 50, 64));
+    }
+
+    /// The call as iOS 18.7.2's IOSurfaceClientSetBulkAttachments makes it (0x90 bytes).
+    #[test]
+    fn bulk_attachments() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let b = create(p).unwrap();
+        let id = u32::from_le_bytes(b[0x18..0x1c].try_into().unwrap());
+        let mut arg = vec![7u8; BULK];
+        arg.resize(0x90, 0);
+        arg[0x78..0x80].copy_from_slice(&(BULK as u64).to_le_bytes());
+        arg[0x80..0x88].copy_from_slice(&(1u64 << 1 | 1 << 17).to_le_bytes());
+        arg[0x88..0x8c].copy_from_slice(&id.to_le_bytes());
+        method(27, &[], &arg, &mut []).unwrap();
+        let s = find(table(), id).unwrap();
+        let at = |o: usize| unsafe { *((addr(s) + ST_BULK) as *const u8).add(o) };
+        assert_eq!((at(31), at(32), at(47), at(48), at(100), at(101), at(102)), (0, 7, 7, 0, 0, 7, 0));
+        assert_eq!(word(s, ST_ATTACH_SIZE).load(Relaxed), 8);
+        assert_eq!(trap(9, &[id as u64, 1 << 1, 0]), 0);
+        assert_eq!((at(32), at(101)), (0, 7));
+        assert!(release(id));
     }
 }
