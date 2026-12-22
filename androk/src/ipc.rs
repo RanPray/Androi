@@ -949,7 +949,7 @@ fn destroy_receive_id(id: u32) {
 /// The thread that is ending this process (0: none). Its ports go before the process does: another
 /// thread that sees them gone would crash on it, and could take the shared lock into the grave.
 static ENDING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-fn stay_if_ending() {
+pub fn stay_if_ending() {
     let t = ENDING.load(Acquire);
     if t != 0 && t != unsafe { libc::gettid() } { k().lock.release_if_mine("a task's end"); loop { unsafe { libc::pause() }; } }
 }
@@ -2048,7 +2048,17 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3420 | 3407 | 3408 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port attributes
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
         (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context
-        (Kobj::Thread, 3605 | 3606) => Reply::simple(0, &[]), // thread suspend, resume
+        #[cfg(target_arch = "aarch64")]
+        (Kobj::Thread, 3603) if kdata == me() && arg(msg, 0) == 6 => { // thread_get_state(ARM_THREAD_STATE64)
+            let name = u32_at(msg, 8);
+            match unlocked(|| crate::run::thread::state(name)) { Ok(v) => Reply::simple(0, &counted(v.to_vec(), arg(msg, 1))), Err(e) => Reply::simple(e as i32, &[]) }
+        }
+        #[cfg(target_arch = "aarch64")]
+        (Kobj::Thread, 3605 | 3606) if kdata == me() => { // thread_suspend, thread_resume
+            let name = u32_at(msg, 8);
+            Reply::simple(unlocked(|| if id == 3605 { crate::run::thread::suspend(name) } else { crate::run::thread::resume(name) }) as i32, &[])
+        }
+        (Kobj::Thread, 3605 | 3606) => Reply::simple(0, &[]), // another task's thread goes on
         (Kobj::Thread, 3616 | 3617) => { // thread_policy, thread_policy_set
             #[cfg(target_arch = "aarch64")]
             crate::run::thread::set_policy(id, u32_at(msg, 8), [arg(msg, 0) as i32, arg(msg, 1) as i32, arg(msg, 2) as i32]);

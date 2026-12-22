@@ -33,6 +33,7 @@ enum { kBadArgument = -12780, kNoProperty = -12784, kMinRate = 15, kMaxRate = 30
 #define PROFILE @"/System/Library/PrivateFrameworks/CMCapture.framework/N841/AVCaptureSession.plist"
 
 static os_log_t gLog;
+static void loaded(void);
 #define LOG(...) os_log(gLog, __VA_ARGS__)
 
 typedef void (^FrameHandler)(CVPixelBufferRef, CMTime);
@@ -115,6 +116,23 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a, CFTypeRef* 
   return kNoProperty;
 }
 
+// iOS 18 names one output at a time in these, and in a configuration only the keys that change: the rest
+// stays, null takes away.
+static NSDictionary* merged(NSDictionary* old, NSDictionary* changes) {
+  NSMutableDictionary* all = old ? [[old mutableCopy] autorelease] : [NSMutableDictionary dictionary];
+  for (NSString* name in changes) {
+    id v = changes[name], was = all[name];
+    if (v == (id)kCFNull) {
+      [all removeObjectForKey:name];
+      continue;
+    }
+    if (CFGetTypeID(v) == CFDictionaryGetTypeID())
+      v = merged(was && CFGetTypeID(was) == CFDictionaryGetTypeID() ? was : nil, v);
+    all[name] = v;
+  }
+  return all;
+}
+
 static int stream_set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   struct Stream* s = CMBaseObjectGetDerivedStorage(o);
   if (CFEqual(k, CFSTR("FormatIndex"))) return [(NSNumber*)v intValue] == 0 ? 0 : kNoProperty;
@@ -133,10 +151,12 @@ static int stream_set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   }
   pthread_mutex_lock(&s->lock);
   if (!s->properties) s->properties = [[NSMutableDictionary alloc] init];
-  if (CFEqual(k, CFSTR("VideoOutputsEnabled")) || CFEqual(k, CFSTR("VideoOutputHandlers")) ||
-      CFEqual(k, CFSTR("VideoOutputConfigurations")))
-    s->outputsChanged = true;
   id old = [s->properties[(id)k] retain];
+  if (CFEqual(k, CFSTR("VideoOutputsEnabled")) || CFEqual(k, CFSTR("VideoOutputHandlers")) ||
+      CFEqual(k, CFSTR("VideoOutputConfigurations"))) {
+    s->outputsChanged = true;
+    if (v) v = merged(old, (NSDictionary*)v);
+  }
   if (v)
     s->properties[(id)k] = (id)v;
   else
@@ -210,9 +230,9 @@ static bool good(struct Size s) {
   return s.width >= 2 && s.height >= 2 && !((s.width | s.height) & 1) && (uint64_t)s.width * s.height <= 4096 * 3072;
 }
 
-// CMCapture gives a handler and a pool for every enabled output. Only StillImage takes still frames.
-// Called with the stream's lock held. While starting: nil when an output is not complete yet.
-static NSMutableArray* stream_outputs(NSDictionary* props, bool* hasStill, bool starting) {
+// The enabled outputs that have a handler and a pool; one that gets them later joins then. Only StillImage
+// takes still frames.
+static NSMutableArray* stream_outputs(NSDictionary* props, bool* hasStill) {
   NSDictionary* enabled = props[@"VideoOutputsEnabled"];
   NSMutableArray* outputs = [NSMutableArray array];
   *hasStill = false;
@@ -222,7 +242,7 @@ static NSMutableArray* stream_outputs(NSDictionary* props, bool* hasStill, bool 
     id block = ((NSDictionary*)((NSDictionary*)props[@"VideoOutputHandlers"])[name])[@"PixelBufferHandler"];
     id pool = ((NSDictionary*)((NSDictionary*)props[@"VideoOutputConfigurations"])[name])[@"BufferPool"];
     if (!block || !pool) {
-      if (starting && (preview || still)) return nil;
+      if (preview || still) LOG("%{public}@: %{public}s", name, block ? "no pool yet" : "no handler yet");
       continue;
     }
     *hasStill |= still;
@@ -267,7 +287,7 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
       pthread_mutex_lock(&s->lock);
       if (!outputs || s->outputsChanged) {
         previous = outputs;
-        outputs = [stream_outputs(s->properties, &s->hasStill, false) retain];
+        outputs = [stream_outputs(s->properties, &s->hasStill) retain];
         s->outputsChanged = false;
       }
       pthread_mutex_unlock(&s->lock);
@@ -351,9 +371,8 @@ static int stream_start(CFTypeRef o) {
   bool hasStill = false;
   int fd = -1, control = -1, err = kBadArgument;
   // The open does not wait: androk only connects to the app's socket.
-  if (![stream_outputs(s->properties, &hasStill, true) count])
-    LOG("started without a complete output");
-  else if ((fd = open(s->front ? "/dev/androi-camera-front" : "/dev/androi-camera", O_RDWR | O_CLOEXEC)) < 0)
+  unsigned long outputs = [stream_outputs(s->properties, &hasStill) count];
+  if ((fd = open(s->front ? "/dev/androi-camera-front" : "/dev/androi-camera", O_RDWR | O_CLOEXEC)) < 0)
     LOG("the app's camera does not open: %d", errno);
   else if ((control = dup(fd)) >= 0) {
     struct Pump* p = malloc(sizeof *p);
@@ -378,7 +397,7 @@ static int stream_start(CFTypeRef o) {
     if (control >= 0) close(control);
     if (fd >= 0) close(fd);
   }
-  LOG("%{public}s camera starts: %d", s->front ? "front" : "back", err);
+  LOG("%{public}s camera starts for %lu outputs: %d", s->front ? "front" : "back", outputs, err);
   return err;
 }
 
@@ -426,6 +445,7 @@ static const struct Base device_base = {.version = 1, .storage = sizeof(CFArrayR
 static const struct Table device_table = {NULL, &device_base, &device_methods};
 
 __attribute__((visibility("default"))) int H16ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID, CFTypeRef* out) {
+  loaded();
   // The app rewrites the profile for the phone's lenses (rust/src/camera.rs) and names each stream.
   NSDictionary* profile = [NSDictionary dictionaryWithContentsOfFile:PROFILE];
   NSMutableArray* streams = [NSMutableArray array];
@@ -555,8 +575,10 @@ static void render(id sink, SEL selector, CMSampleBufferRef sample, id input) {
   if (copy) CFRelease(copy);
 }
 
-__attribute__((constructor)) static void loaded(void) {
+static void loaded(void) {
+  if (gLog) return;
   gLog = os_log_create("com.androi.camera", "driver");
+  if (!os_log_type_enabled(gLog, 0)) write(2, "camera: no log\n", 15);
   Method m = class_getInstanceMethod(objc_getClass("BWImageQueueSinkNode"), sel_registerName("renderSampleBuffer:forInput:"));
   if (m) gRender = (void*)method_setImplementation(m, (IMP)render);
   LOG("loaded, viewfinder %{public}s", m ? "hooked" : "not found");

@@ -6,7 +6,7 @@
 //! registers on the guest's stack and answers on the thread's signal stack, as the trap does.
 //! x16 and x17 are the callee's to use in the functions around these sites.
 
-use super::{commpage, sys, vm};
+use super::{commpage, sys};
 
 /// libsystem_kernel of iOS 18.7.2 (22H124): its Mach-O header, its __text, and its system calls.
 const KERNEL: u64 = 0x1_d3a3_5000;
@@ -107,6 +107,7 @@ unsafe extern "C" fn fast_call(r: *mut Regs) { sys::call(&mut *r) }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::vm;
     #[test]
     fn a_site_reaches_androk_and_returns_with_its_registers() {
         // A page at libsystem_kernel's address and one at the thunks', as the cache has them.

@@ -14,7 +14,7 @@ static mut EXE: String = String::new();
 
 pub fn init(fs: Fs, exe: String) { unsafe { FS = Some(fs); EXE = exe; } }
 #[allow(static_mut_refs)]
-fn fs() -> &'static mut Fs { unsafe { FS.as_mut().unwrap() } }
+fn fs() -> &'static Fs { unsafe { FS.as_ref().unwrap() } }
 /// launchd refuses to run unless it is pid 1 (with no parent), so androk gives it that pid.
 #[allow(static_mut_refs)]
 /// csops(pid, ops, addr, size): status of a valid platform binary; identity, team and
@@ -390,6 +390,12 @@ thread_local! {
 }
 
 pub fn call(m: &mut super::fast::Regs) {
+    super::thread::enter_call(m);
+    dispatch(m);
+    super::thread::leave_call(m);
+}
+
+fn dispatch(m: &mut super::fast::Regs) {
     commpage::tick();
     WAIT.with(|c| c.set(None));
     LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
@@ -633,6 +639,7 @@ fn hwcap2(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP2) } & bit 
 /// the list after iDroid's kernel/bsd_sysctl.cpp (GPL-3.0).
 const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("kern.ostype", || st("Darwin")), ("kern.osrelease", || st("24.6.0")), ("kern.osrevision", || i32v(199506)),
+    ("kern.version", || st("Darwin Kernel Version 24.6.0: root:xnu-11417.140.69/RELEASE_ARM64_T8020")),
     ("kern.osversion", || st("22H124")), ("kern.osproductversion", || st("18.7.2")), ("kern.osproductversioncompat", || st("18.7.2")),
     // Without a controller bluetoothd exits at chip boot and launchd restarts it for ever; in a VM it
     // stays up, idle (after iDroid's bsd_sysctl.cpp).
@@ -652,6 +659,8 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("kern.darkboot", || i32v(0)), ("kern.roots_installed", || i32v(0)), ("kern.bootargs", || st("")),
     ("kern.bootobjectspath", || st("")), ("kern.prng.user_reseed_count", || i64v(0)), ("kern.memorystatus_level", || i32v(80)),
     ("kern.waketime", || vec![0; 16]), ("kern.boottime", boottime),
+    ("kern.clockrate", || [100, 10000, 0, 100, 100].into_iter().flat_map(i32::to_le_bytes).collect()), ("kern.memorystatus_vm_pressure_level", || i32v(1)),
+    ("kern.monotonicclock_usecs", || i64v(std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_micros() as i64))),
     ("hw.osenvironment", || st("")), ("hw.target", || st("N841AP")), ("hw.targettype", || st("N841")),
     ("hw.jetsam_properties_product_type", || st("N841")), ("hw.ephemeral_storage", || i32v(0)),
     ("hw.features.allows_security_research", || i32v(0)), ("hw.machine", || st("iPhone11,8")), ("hw.model", || st("N841AP")),
@@ -665,6 +674,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.l1icachesize", || i64v(131072)), ("hw.l1dcachesize", || i64v(131072)), ("hw.l2cachesize", || i64v(8388608)),
     ("hw.tbfrequency", || i64v(24_000_000)), ("hw.nperflevels", || i32v(1)), ("hw.perflevel0.name", || st("Performance")),
     ("hw.perflevel0.physicalcpu", || i32v(ncpu())), ("hw.perflevel0.logicalcpu", || i32v(ncpu())),
+    ("hw.perflevel0.cpusperl2", || i32v(ncpu())), ("hw.perflevel0.l2cachesize", || i32v(8388608)),
     ("hw.perflevel0.physicalcpu_max", || i32v(ncpu())), ("hw.perflevel0.logicalcpu_max", || i32v(ncpu())),
     ("hw.optional.arm64", || i32v(1)), ("hw.optional.neon", || i32v(1)), ("hw.optional.floatingpoint", || i32v(1)),
     ("hw.optional.armv8_crc32", || i32v(hwcap(libc::HWCAP_CRC32))), ("hw.optional.armv8_1_atomics", || i32v(hwcap(libc::HWCAP_ATOMICS))),
@@ -728,6 +738,8 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
         [1, 11] => b"kern.hostid",
         [1, 59] => b"kern.usrstack64",
         [1, 21] => b"kern.boottime",
+        [1, 4] => b"kern.version",
+        [1, 12] => b"kern.clockrate",
         _ => return None,
     };
     sysctl_name(name)
@@ -798,6 +810,17 @@ fn stat_out(r: i32, st: &libc::stat, out: u64) -> R {
     ok(0)
 }
 
+static AIO: std::sync::Mutex<std::collections::BTreeMap<u64, Result<u64, i32>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// One request, by the call that does its work now. struct aiocb: descriptor 0, offset 8, buffer 16, size 24, sigev_notify 40.
+fn aio(cb: u64, call: u64) -> R {
+    let at = |i: u64| u64::from_le_bytes(bytes(cb + i, 8).try_into().unwrap());
+    if at(40) as u32 != 0 { log(&format!("androk: aio notify {} missing", at(40) as u32)); }
+    let r = bsd(call, [at(0) as u32 as u64, at(16), at(24), at(8), 0, 0, 0, 0]);
+    AIO.lock().unwrap().insert(cb, r.map(|r| r.0));
+    ok(0)
+}
+
 fn bsd(n: u64, a: [u64; 8]) -> R {
     let fd = a[0] as i32;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -854,17 +877,15 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         10 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::unlink(p.as_ptr()) } as i64) }
         // unlinkat: AT_REMOVEDIR 0x80, AT_REMOVEDIR_DATALESS 0x100 (what rm uses).
         472 => { let p = at(a[0], a[1], false)?; as_root(&[&p], || unsafe { libc::unlinkat(libc::AT_FDCWD, p.as_ptr(), if a[2] & 0x180 != 0 { libc::AT_REMOVEDIR } else { 0 }) } as i64) }
-        12 => {
+        12 | 348 => { // chdir, __pthread_chdir
             let p = fs().host(cstr(a[0])?, true)?;
             if !p.is_dir() { return Err(ENOENT); }
-            let g = fs().guest(&p);
-            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+            fs().chdir(&p, n == 348);
             ok(0)
         }
-        13 => {
-            let p = std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?;
-            let g = fs().guest(&p);
-            fs().cwd = String::from_utf8_lossy(&g).into_owned();
+        349 if fd == -1 => if crate::path::leave_own_folder() { ok(0) } else { Err(EBADF) },
+        13 | 349 => { // fchdir, __pthread_fchdir
+            fs().chdir(&std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?, n == 349);
             ok(0)
         }
         128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
@@ -1403,8 +1424,6 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         131 => host(unsafe { libc::flock(fd, a[1] as i32) } as i64),
         408 => bsd(95, a),  // fsync_nocancel
         409 => bsd(98, a),  // connect_nocancel
-        348 => bsd(12, a),  // __pthread_chdir: shortcut: the whole process changes directory
-        349 => bsd(13, a),  // __pthread_fchdir
         442 => bsd(6, a),   // guarded_close_np: guards are not kept
         441 => bsd(5, [a[0], a[3], a[4], 0, 0, 0, 0, 0]),       // guarded_open_np(path, guard, guardflags, flags, mode)
         485 => bsd(4, [a[0], a[2], a[3], 0, 0, 0, 0, 0]),       // guarded_write_np
@@ -1503,6 +1522,23 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 _ => ok(0), // DESTROY, NOTIFY, JOIN, SET_NAME, SET_WORKLOAD_ID
             }
         }
+        // Asynchronous file I/O, done at once: AIO keeps each answer until aio_return.
+        313 => aio(a[1], 95),
+        318 => aio(a[0], 153),
+        319 => aio(a[0], 154),
+        320 => { // lio_listio(mode, list, count, sigevent)
+            for &cb in bytes(a[1], a[2] * 8).chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect::<Vec<_>>().iter().filter(|cb| **cb != 0) {
+                match bytes(cb + 72, 4)[0] { 1 => { aio(cb, 153)?; } 2 => { aio(cb, 154)?; } _ => {} } // aio_lio_opcode
+            }
+            ok(0)
+        }
+        314 => AIO.lock().unwrap().remove(&a[0]).ok_or(EINVAL).and_then(|r| ok(r.unwrap_or(u64::MAX))),
+        317 => AIO.lock().unwrap().get(&a[0]).ok_or(EINVAL).and_then(|r| ok(r.err().unwrap_or(0) as u64)),
+        315 | 421 => { // aio_suspend(list, count, timeout)
+            let done = AIO.lock().unwrap();
+            if bytes(a[0], a[1] * 8).chunks_exact(8).any(|b| done.contains_key(&u64::from_le_bytes(b.try_into().unwrap()))) { ok(0) } else { Err(EINVAL) }
+        }
+        316 => ok(1), // aio_cancel: AIO_ALLDONE
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
         _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
             "vfs_purge", "sfi_ctl", "sfi_pidctl", "system_override", "telemetry", "log_data", "debug_syscall_reject",

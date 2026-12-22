@@ -25,11 +25,11 @@ F=/System/Library/Frameworks P=/System/Library/PrivateFrameworks
 lib libSystem /usr/lib/libSystem.B.dylib "___error ___stack_chk_fail ___stack_chk_guard __os_log_impl _close _dup _free
     _malloc _memcpy _memset _open _os_log_create _os_log_type_enabled _pthread_cond_broadcast _pthread_cond_destroy
     _pthread_cond_init _pthread_cond_wait _pthread_create _pthread_detach _pthread_mutex_destroy _pthread_mutex_init
-    _pthread_mutex_lock _pthread_mutex_unlock _pthread_self _read _send _shutdown _bzero dyld_stub_binder"
+    _pthread_mutex_lock _pthread_mutex_unlock _pthread_self _read _send _shutdown _write _bzero dyld_stub_binder"
 lib libobjc /usr/lib/libobjc.A.dylib "_objc_alloc_init _objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_enumerationMutation
     _objc_getClass _objc_msgSend _sel_registerName _class_getInstanceMethod _method_setImplementation _objc_retain
     _objc_release _objc_autorelease"
-lib CoreFoundation $F/CoreFoundation.framework/CoreFoundation "_CFArrayCreateCopy _CFEqual _CFRelease _CFRetain
+lib CoreFoundation $F/CoreFoundation.framework/CoreFoundation "_CFArrayCreateCopy _CFDictionaryGetTypeID _CFEqual _CFGetTypeID _CFRelease _CFRetain _kCFNull
     ___CFConstantStringClassReference _OBJC_CLASS_\$_NSArray _OBJC_CLASS_\$_NSDictionary _OBJC_CLASS_\$_NSMutableArray
     _OBJC_CLASS_\$_NSMutableDictionary"
 lib Foundation $F/Foundation.framework/Foundation "_OBJC_CLASS_\$_NSNumber"

@@ -1,9 +1,10 @@
 //! Guest threads: bsdthread_create and the workqueue, each guest thread on its own host thread.
 //! After iDroid's ikernel threads.cpp (GPL-3.0).
 
-use super::{log, vm};
+use super::{fast, log, vm};
+use crate::shm;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::{Relaxed, SeqCst}};
 
 /// What bsdthread_register handed over: where threads start and where their TSD lives.
 static START: AtomicU64 = AtomicU64::new(0);
@@ -20,6 +21,106 @@ thread_local! {
     static PORT: Cell<u32> = const { Cell::new(crate::ipc::THREAD) };
     /// A workqueue thread's memory base (0 for other threads): it parks there when it returns.
     static BASE: Cell<u64> = const { Cell::new(0) };
+    static STOP: Cell<Option<&'static Stop>> = const { Cell::new(None) };
+}
+
+/// How one thread stops another (thread_suspend), after iDroid's signals.cpp (GPL-3.0). JavaScript's
+/// garbage collector reads the stacks of threads it stopped so, and libpas empties their caches.
+#[derive(Default)]
+struct Stop {
+    tid: AtomicI32,
+    /// thread_suspend calls whose thread_resume is still to come.
+    count: AtomicU32,
+    /// GUEST, CALL or HELD.
+    at: AtomicU32,
+    /// In a call or held: the registers it goes on with. None before a new thread runs.
+    regs: AtomicPtr<fast::Regs>,
+}
+/// It runs guest code.
+const GUEST: u32 = 0;
+/// It is in a call; to stop it, HELD in this place is enough.
+const CALL: u32 = 1;
+/// It stands still, or will at the end of its call.
+const HELD: u32 = 2;
+/// This process's threads by port name.
+static STOPS: std::sync::Mutex<std::collections::BTreeMap<u32, &'static Stop>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A call of the guest begins, with these registers.
+pub fn enter_call(r: &mut fast::Regs) {
+    if let Some(s) = STOP.with(|s| s.get()) { s.regs.store(r, Relaxed); s.at.store(CALL, SeqCst); }
+}
+/// Back to guest code, once no other thread wants this one to stand still.
+pub fn leave_call(r: &mut fast::Regs) {
+    let Some(s) = STOP.with(|s| s.get()) else { return };
+    if s.at.swap(GUEST, SeqCst) == HELD || s.count.load(SeqCst) > 0 { s.hold(r); }
+}
+/// Signal 40, from `Stop::stop`. Between guest code and a call the thread goes on, and is asked again.
+pub extern "C" fn on_stop(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let m = unsafe { &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext };
+    let Some(s) = STOP.with(|s| s.get()) else { return };
+    if vm::inside(m.pc, 4) && s.at.load(SeqCst) == GUEST && s.count.load(SeqCst) > 0 { s.hold(std::ptr::addr_of_mut!(m.regs) as *mut fast::Regs); }
+}
+
+impl Stop {
+    fn hold(&self, r: *mut fast::Regs) {
+        loop {
+            self.regs.store(r, Relaxed);
+            self.at.store(HELD, SeqCst);
+            shm::wake_all(&self.at);
+            loop { match self.count.load(SeqCst) { 0 => break, n => { shm::wait(&self.count, n, None); } } }
+            self.at.store(GUEST, SeqCst);
+            // One that suspended it just now may have taken HELD for an answer.
+            if self.count.load(SeqCst) == 0 { return; }
+        }
+    }
+    /// The thread, another than this, stands still when this returns 0.
+    fn stop(&self) -> u32 {
+        self.count.fetch_add(1, SeqCst);
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs() < 1 {
+            if !matches!(self.at.compare_exchange(CALL, HELD, SeqCst, SeqCst), Err(GUEST)) { return 0; }
+            if unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), self.tid.load(SeqCst), 40) } != 0 { self.go(); return 37; } // KERN_TERMINATED
+            shm::wait(&self.at, GUEST, Some(std::time::Duration::from_millis(2)));
+        }
+        log(&format!("androk: thread {} did not stop in a second", self.tid.load(SeqCst)));
+        self.go();
+        5 // KERN_FAILURE
+    }
+    fn go(&self) -> u32 {
+        match self.count.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+            Ok(1) => { shm::wake_all(&self.count); 0 }
+            Ok(_) => 0,
+            Err(_) => 5, // KERN_FAILURE: not suspended
+        }
+    }
+}
+
+/// thread_suspend and thread_resume on one of this process's threads, without the kernel lock: its call may need that.
+pub fn suspend(name: u32) -> u32 {
+    let Some(s) = STOPS.lock().unwrap().get(&name).copied() else { return 37 };
+    if name == port() { s.count.fetch_add(1, SeqCst); return 0; } // stops as this call ends
+    s.stop()
+}
+pub fn resume(name: u32) -> u32 { STOPS.lock().unwrap().get(&name).map_or(37, |s| s.go()) }
+
+/// thread_get_state(ARM_THREAD_STATE64): x0 to x30, sp, pc, cpsr, and a flag that says the pointers are not signed.
+pub fn state(name: u32) -> Result<[u32; 68], u32> {
+    // Held to the end: a thread that ends takes itself off this list before its stack goes.
+    let l = STOPS.lock().unwrap();
+    let s = l.get(&name).ok_or(37u32)?;
+    let mine = name == port();
+    if !mine { match s.stop() { 0 => {} e => return Err(e) } }
+    let r = unsafe { (s.regs.load(Relaxed) as *const [u32; 68]).as_ref() }.map(|r| { let mut v = *r; v[67] = 1; v });
+    if !mine { s.go(); }
+    r.ok_or(5)
+}
+
+/// The main thread, about to run its first guest code.
+pub fn main_thread() {
+    let s: &'static Stop = Box::leak(Box::default());
+    s.tid.store(unsafe { libc::getpid() }, Relaxed);
+    STOP.with(|c| c.set(Some(s)));
+    STOPS.lock().unwrap().insert(port(), s);
 }
 
 /// Work for a parked workqueue thread: flags, event list, count, stack pointer, and what to set up first.
@@ -140,12 +241,12 @@ fn base_of(program: &str, kind: u32) -> i32 {
 pub fn create(a: [u64; 8]) -> Result<u64, i32> {
     if a[4] & 0x0100_0000 == 0 { return Err(22); } // PTHREAD_START_CUSTOM
     let port = crate::ipc::thread_port();
-    let flags = (a[4] & !0x2000_0000) | 0x1000_0000; // not SUSPENDED; TSD_BASE_SET
+    let flags = a[4] | 0x1000_0000; // TSD_BASE_SET
     let r = Regs { x: [a[3], port as u64, a[0], a[1], a[2], flags], x18: a[3] + TSD_OFFSET.load(Relaxed), sp: a[2], pc: START.load(Relaxed) };
     // PTHREAD_START_SETSCHED with a priority, or PTHREAD_START_QOSCLASS.
     let fixed = (a[4] & 0x0200_0000 != 0).then(|| nice_of_pri((a[4] & 0xffff) as i32));
     let qos = if fixed.is_none() && a[4] & 0x0800_0000 != 0 { qos_of(a[4] & 0xff_ffff) } else { 0 };
-    spawn(r, port, qos, fixed, Box::new(|| {}))?;
+    spawn(r, port, qos, fixed, a[4] & 0x2000_0000 != 0, Box::new(|| {}))?; // PTHREAD_START_SUSPENDED: until its thread_resume
     Ok(a[3])
 }
 
@@ -224,17 +325,21 @@ fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce
     let port = crate::ipc::thread_port();
     let me = pthread_of(base);
     let r = Regs { x: [me, port as u64, base + vm::PAGE, list, flags | TSD_BASE_SET, n], x18: me + TSD_OFFSET.load(Relaxed), sp, pc: WQ_START.load(Relaxed) };
-    spawn(r, port, (flags & 0xff) as u32, None, init)
+    spawn(r, port, (flags & 0xff) as u32, None, false, init)
 }
 
-fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
+fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, held: bool, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
     // The guest's TSD holds its own thread port, as XNU writes it.
     unsafe { *((r.x18 + PORT_OFFSET.load(Relaxed)) as *mut u32) = port };
     let base = r.x[2].wrapping_sub(vm::PAGE);
     let wq = r.pc == WQ_START.load(Relaxed);
     THREADS.lock().unwrap().insert(port, (0, fixed));
+    let s: &'static Stop = Box::leak(Box::new(Stop { count: (held as u32).into(), at: CALL.into(), ..Stop::default() }));
+    STOPS.lock().unwrap().insert(port, s);
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
+        s.tid.store(unsafe { libc::gettid() }, SeqCst);
+        STOP.with(|c| c.set(Some(s)));
         // Linux passes the maker's niceness on.
         NICE.with(|c| c.set(i32::MIN));
         {
@@ -249,11 +354,12 @@ fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, init: Box<dyn FnOnce(
         unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
         super::altstack();
         unsafe { enter(&r) }
-    }).map(|_| ()).map_err(|_| { THREADS.lock().unwrap().remove(&port); 35 }) // EAGAIN
+    }).map(|_| ()).map_err(|_| { THREADS.lock().unwrap().remove(&port); STOPS.lock().unwrap().remove(&port); 35 }) // EAGAIN
 }
 
 /// bsdthread_terminate(stack, size, port, sem) and the end of a workqueue thread.
 pub fn terminate(a: [u64; 8]) -> Result<u64, i32> {
+    STOPS.lock().unwrap().remove(&port());
     // For a worker too this is all of its memory, guard page included (_pthread_wqthread_setup's freeaddr).
     if a[0] != 0 && a[1] != 0 { vm::release(a[0], vm::round(a[1])); }
     exit_thread()
@@ -285,6 +391,7 @@ fn park() -> ! {
 }
 
 fn exit_thread() -> ! {
+    STOPS.lock().unwrap().remove(&port());
     if unsafe { libc::gettid() == libc::getpid() } {
         loop { unsafe { libc::pause() }; } // the main thread: exiting it would leave a zombie
     }
@@ -296,6 +403,10 @@ fn exit_thread() -> ! {
 }
 
 unsafe fn enter(r: &Regs) -> ! {
+    let mut m = fast::Regs { regs: [0; 31], sp: r.sp, pc: r.pc, pstate: 0 };
+    m.regs[..6].copy_from_slice(&r.x);
+    m.regs[18] = r.x18;
+    leave_call(&mut m);
     std::arch::asm!(
         "mov sp, {sp}", "mov x18, {tp}", "mov x29, xzr", "mov x30, xzr",
         "br {pc}",
@@ -307,6 +418,52 @@ unsafe fn enter(r: &Regs) -> ! {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_suspended_thread_stands_still() {
+        use super::{fast, vm, Regs, Stop, STOP, STOPS};
+        // Guest code: add x0, x0, #1; b back.
+        let page = 0x2_7100_0000u64;
+        unsafe {
+            let p = libc::mmap(page as _, vm::PAGE as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | 0x10_0000, -1, 0);
+            assert_eq!(p as u64, page);
+            *(page as *mut [u32; 2]) = [0x9100_0400, 0x17FF_FFFF];
+            assert_eq!(libc::mprotect(p, vm::PAGE as usize, libc::PROT_READ | libc::PROT_EXEC), 0);
+        }
+        super::super::clear_cache(page, 8);
+        super::super::handlers();
+        let tsd = Box::leak(Box::new([0u64; 8])).as_ptr() as u64;
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let x0 = |port| { let v = super::state(port).unwrap(); v[0] as u64 | (v[1] as u64) << 32 };
+        super::spawn(Regs { x18: tsd, sp: page + 0x2000, pc: page, ..Regs::default() }, 0x7701, 0, None, true, Box::new(|| {})).unwrap();
+        while super::state(0x7701).is_err() { pause(); } // it starts
+        pause();
+        assert_eq!(x0(0x7701), 0, "made suspended");
+        assert_eq!((super::resume(0x7701), super::resume(0x7701)), (0, 5));
+        // In a call, as sys::call does it.
+        let s: &'static Stop = Box::leak(Box::default());
+        STOPS.lock().unwrap().insert(0x7702, s);
+        std::thread::spawn(move || {
+            s.tid.store(unsafe { libc::gettid() }, super::SeqCst);
+            STOP.with(|c| c.set(Some(s)));
+            let mut m = fast::Regs { regs: [0; 31], sp: 0, pc: 0, pstate: 0 };
+            loop { m.regs[0] += 1; super::enter_call(&mut m); super::leave_call(&mut m); }
+        });
+        while super::state(0x7702).is_err() { pause(); }
+        for port in [0x7701, 0x7702] {
+            for _ in 0..20 {
+                let a = x0(port);
+                while x0(port) <= a { pause(); } // it goes on between
+                assert_eq!(super::suspend(port), 0);
+                let b = x0(port);
+                pause();
+                assert_eq!(x0(port), b);
+                assert_eq!(super::resume(port), 0);
+            }
+        }
+        let v = super::state(0x7701).unwrap();
+        assert!(v[64] as u64 | (v[65] as u64) << 32 == page || v[64] as u64 | (v[65] as u64) << 32 == page + 4);
+        assert_eq!(super::suspend(0x7703), 37);
+    }
     #[test]
     fn qos_to_nice() {
         // user-interactive, background, none, the event manager

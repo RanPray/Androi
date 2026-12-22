@@ -456,8 +456,12 @@ def main():
             safari(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             lenses.asked(f"b{n}-camera")
-            step(scr, p, f"b{n}-shutter", 207, 760, limit=12)
+            # iOS asks for Location Services the first time: Cancel.
+            step(scr, p, f"b{n}-camera-alert", 274, 507, limit=10)
+            step(scr, p, f"b{n}-shutter", 207, 767, limit=12)
             lenses.asked(f"b{n}-shutter")
+            step(scr, p, f"b{n}-camera-front", 370, 767, limit=12)
+            lenses.asked(f"b{n}-camera-front")
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
             wifi(scr, p, n)
             imported(scr, p, n)

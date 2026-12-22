@@ -82,6 +82,9 @@ typedef const struct __CFArray* CFArrayRef;
 CFTypeRef CFRetain(CFTypeRef);
 void CFRelease(CFTypeRef);
 unsigned char CFEqual(CFTypeRef, CFTypeRef);
+unsigned long CFGetTypeID(CFTypeRef);
+unsigned long CFDictionaryGetTypeID(void);
+extern const CFTypeRef kCFNull;
 CFArrayRef CFArrayCreateCopy(CFAllocatorRef, CFArrayRef);
 
 // ---- CoreMedia ----
@@ -158,6 +161,7 @@ int close(int);
 int dup(int);
 long read(int, void*, size_t);
 long send(int, const void*, size_t, int);
+long write(int, const void*, size_t);
 int shutdown(int, int);
 int* __error(void);
 void* malloc(size_t);

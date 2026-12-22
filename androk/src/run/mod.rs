@@ -28,8 +28,19 @@ pub static mut TRACE: bool = false;
 pub static mut OSLOG: bool = false;
 
 pub fn log(s: &str) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    // A program that loops on a call androk lacks must not fill the disk with one line.
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static TIMES: AtomicU32 = AtomicU32::new(0);
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    let same = LAST.swap(h.finish(), Relaxed) == h.finish();
+    let n = if same { TIMES.fetch_add(1, Relaxed) + 1 } else { TIMES.store(1, Relaxed); 1 };
+    if n > 8 && !n.is_power_of_two() { return; }
     // Every guest process writes to the same log: each line says whose it is.
     let mut line = format!("[{}] {s}", unsafe { libc::getpid() });
+    if n > 8 { line += &format!(" ({n} times)"); }
     line.push('\n');
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }
@@ -189,6 +200,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     let m = &uc.uc_mcontext;
     let addr = unsafe { (*info).si_addr() } as u64;
     if sig == libc::SIGSEGV && vm::write_held(addr) { return; }
+    crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
     for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
     s += &frames(m.regs[29]);
@@ -266,10 +278,10 @@ fn handlers() {
             sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
-        for (sig, f) in [(libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
+        for (sig, f) in [(40, thread::on_stop as *const () as usize), (libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = f;
-            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESTART;
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
     }
@@ -335,7 +347,7 @@ pub fn run(o: Options) -> Result<(), String> {
     }
     // Absolute, so the host paths of open files (fchdir, F_GETPATH) map back under it.
     let root = std::fs::canonicalize(&o.root).map_err(|e| format!("{}: {e}", o.root.display()))?;
-    let fs = Fs { root, cwd: "/".into() };
+    let fs = Fs::new(root);
     let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
     let lse = hw & (1 << 8) != 0; // HWCAP_ATOMICS
     let pac = pac_off();
@@ -393,5 +405,6 @@ pub fn run(o: Options) -> Result<(), String> {
     handlers();
     seccomp()?;
     let _ = std::io::stdout().flush();
+    thread::main_thread();
     unsafe { enter(entry, sp) }
 }
