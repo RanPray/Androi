@@ -381,19 +381,19 @@ def typing(scr, p, n):
     # Past "Speed up your typing" (over the keyboard once), the welcome of Notes and its iCloud alert.
     for name, way in (("search", [(207, 745), (207, 851)]), ("note", [(159, 417), (207, 781), (140, 503), (380, 845)])):
         for i, (x, y) in enumerate(way):
-            step(scr, p, f"b{n}-{name}-{i}", x, y, quiet=6)
-        # The QWERTY keyboard of a screen 414 points wide.
+            step(scr, p, f"b{n}-{name}-{i}", x, y, quiet=6, limit=12)
+        # The QWERTY keyboard of a screen 414 points wide. The cursor blinks: the picture never stands still.
         for key, x, y in (("h", 248, 681), ("i", 310, 625)):
-            step(scr, p, f"b{n}-{name}-{key}", x, y)
+            step(scr, p, f"b{n}-{name}-{key}", x, y, limit=6)
         step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
 def safari(scr, p, n):
     """Searches the web for "hi": a page needs names, addresses and the way out."""
     step(scr, p, f"b{n}-safari", 159, 832, quiet=8)
-    step(scr, p, f"b{n}-safari-bar", 207, 797, quiet=6)
+    step(scr, p, f"b{n}-safari-bar", 207, 797, quiet=6, limit=12)
     for key, x, y in (("h", 248, 681), ("i", 310, 625)):
-        step(scr, p, f"b{n}-safari-{key}", x, y)
+        step(scr, p, f"b{n}-safari-{key}", x, y, limit=6)
     step(scr, p, f"b{n}-safari-go", 365, 790, quiet=15, limit=60)
     step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
 
@@ -406,7 +406,7 @@ def wifi(scr, p, n):
 
 
 def imported(scr, p, n):
-    """Import IPA while iOS runs, then the Home Screen's last page, where the app comes to be."""
+    """Import IPA while iOS runs, then open it from the Home Screen's second page, whose last icon it is."""
     if not os.path.exists("test.ipa"):
         return
     r = subprocess.run(["rust/target/release/androi-ipa", "test.ipa", ROOT], capture_output=True, text=True)
@@ -417,8 +417,9 @@ def imported(scr, p, n):
     answer = open(said).read() if os.path.exists(said) else "no answer"
     say(f"import: {r.stdout.strip()}{r.stderr.strip()}: {answer} after {time.monotonic() - t:.1f} s")
     step(scr, p, f"b{n}-ipa-page", 350, 450, 60, 450, quiet=3, limit=10)
-    step(scr, p, f"b{n}-ipa-page-2", 350, 450, 60, 450, quiet=3, limit=10)
+    step(scr, p, f"b{n}-ipa-open", 348, 417, quiet=4, limit=15)
     step(scr, p, f"b{n}-ipa-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-ipa-back", 60, 450, 350, 450, quiet=3, limit=8)
 
 
 def time_zone(name):
@@ -453,13 +454,13 @@ def main():
             typing(scr, p, n)
             speaker.heard(f"b{n}-typing")
             safari(scr, p, n)
-            wifi(scr, p, n)
-            imported(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             lenses.asked(f"b{n}-camera")
             step(scr, p, f"b{n}-shutter", 207, 760, limit=12)
             lenses.asked(f"b{n}-shutter")
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
+            wifi(scr, p, n)
+            imported(scr, p, n)
             step(scr, p, f"b{n}-music", 345, 831, quiet=5, limit=25)
             step(scr, p, f"b{n}-music-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
