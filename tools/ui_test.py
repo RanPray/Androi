@@ -73,6 +73,14 @@ class Screen:
             except OSError:
                 pass
 
+    def key(self, usage, down):
+        """A button of the phone's side: its usage on the HID consumer page."""
+        if self.sock:
+            try:
+                self.sock.sendall(struct.pack("<4s2I2f", b"IDKY", usage, down, 0, 0))
+            except OSError:
+                pass
+
     def rows(self, every):
         """The picture now, as RGB rows of every so many pixels."""
         with self.lock:
@@ -133,8 +141,8 @@ def boot(n, gpu):
     # What the app tells iOS's daemons with a GPU (rust/src/ios.rs).
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR="", ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=gpu_env if gpu else "", ANDROI_BATTERY="",
-               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences"),
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR="", ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="",
+               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer"),
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "mediaremoted:60"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
@@ -163,13 +171,17 @@ def settle(scr, quiet=3.0, limit=30.0, strip=None):
         time.sleep(0.1)
 
 
-def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0):
-    """A tap, or a swipe to (x1, y1) in `secs`; then the picture's answer to it, until it stood still for `quiet`."""
+def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0, hold=0.0, key=0):
+    """A tap, or a swipe to (x1, y1) in `secs` that rests there for `hold`, or the button `key`; then the picture's
+    answer to it, until it stood still for `quiet`."""
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
         return
     n, t0 = len(scr.changes), time.monotonic()
-    scr.touch(0, x0, y0)
+    if key:
+        scr.key(key, 1)
+    else:
+        scr.touch(0, x0, y0)
     moves = 0 if x1 is None else max(int(secs * 60), 2)
     for i in range(1, moves + 1):
         time.sleep(secs / moves)
@@ -177,7 +189,11 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
     if x1 is None:
         time.sleep(0.08)
         x1, y1 = x0, y0
-    scr.touch(2, x1, y1)
+    time.sleep(hold)
+    if key:
+        scr.key(key, 0)
+    else:
+        scr.touch(2, x1, y1)
     strip = []
     settle(scr, quiet, limit, strip)
     c = scr.changes[n:]
@@ -258,7 +274,7 @@ def told(n):
 
 def wait_ui(scr, p, t0):
     while time.monotonic() - t0 < BOOT_S and p.poll() is None:
-        if scr.lit() > 0.3:
+        if scr.lit() > 0.03:  # the Lock Screen's clock alone is 4 %, the Apple logo 2 %
             say(f"UI after {time.monotonic() - t0:.0f} s")
             return True
         time.sleep(0.5)
@@ -280,6 +296,7 @@ def main():
                 return 1
             settle(scr, 5, 60)
             scr.shot(f"boot{n}")
+            sleeps("unlock", 7)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
             perf = profile("pages", 12)
             step(scr, p, f"b{n}-page-2", 350, 450, 60, 450)
@@ -297,6 +314,9 @@ def main():
                     sleeps("home", 5)
                 step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-control-center", 400, 2, 400, 500)
+            step(scr, p, f"b{n}-control-center-home", 207, 892, 207, 450, 0.2, limit=8)
+            step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
+            step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:
             stop(p)
             if host:
@@ -304,6 +324,7 @@ def main():
                 host.wait()
         told(n)
         report("pages")
+        report_sleeps("unlock")
         report_sleeps("pages")
         report_sleeps("home")
     return 0
