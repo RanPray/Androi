@@ -8,6 +8,8 @@ const DIR_KNOWN: u32 = 0x3f;
 const FILE_KNOWN: u32 = 0x37ff & !0x800;
 const VOL_KNOWN: u32 = 0x80ff_ffff | 0x7000_0000;
 const FSID: i32 = 0x0100_0001;
+/// f_flags: MNT_ROOTFS | MNT_LOCAL. Without MNT_LOCAL iOS refuses to keep caches there (ENODEV).
+pub const MNT: u32 = 0x5000;
 
 /// Fixed sizes by bit (0..31) of the common, volume, directory and file attributes.
 const CMN: [u32; 32] = [8, 4, 8, 4, 4, 8, 8, 8, 4, 16, 16, 16, 16, 16, 32, 4, 4, 4, 4, 4, 4, 4, 8, 16, 16, 8, 8, 8, 16, 4, 4, 20];
@@ -130,7 +132,8 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
                 0x10 => o.u64(avail),
                 0x20 | 0x40 => o.u64(4096),
                 0x80 => o.u32(1 << 20),
-                0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x80000 | 0x200000 | 0x400000 => o.u32(0),
+                0x4000 => o.u32(MNT), // libsystem_kernel makes statfs_ext of these attributes
+                0x100 | 0x200 | 0x400 | 0x800 | 0x80000 | 0x200000 | 0x400000 => o.u32(0),
                 0x1000 => o.reference(b"/\0"),
                 0x2000 => o.reference(b"Data\0"),
                 0x8000 => o.reference(b"/dev/disk0s1\0"),
@@ -234,6 +237,15 @@ mod tests {
         super::setattrlist(&f, al.as_ptr() as u64, buf.as_ptr() as u64, buf.len() as u64, true).unwrap();
         let md = std::fs::metadata(&f).unwrap();
         assert_eq!((md.mtime(), md.mtime_nsec(), md.permissions().mode() & 0o7777), (1_000_000, 5, 0o640));
+    }
+
+    #[test]
+    fn the_volume_is_a_local_one() {
+        // volume INFO | MOUNTFLAGS, what statfs_ext reads f_flags from
+        let al = [5u32, 0, 0x8000_0000 | 0x4000, 0, 0, 0];
+        let mut buf = [0u8; 16];
+        super::getattrlist(&std::env::temp_dir(), b"/tmp", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 16, 0, true).unwrap();
+        assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()) & 0x1001, 0x1000); // MNT_LOCAL, not MNT_RDONLY
     }
 
     #[test]

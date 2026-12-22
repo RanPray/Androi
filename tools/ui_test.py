@@ -125,7 +125,8 @@ def gpu_host(n):
         os.remove(sock)
     f = open(log, "wb")
     icd = glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")
-    p = subprocess.Popen([exe, "-v", sock], env=dict(os.environ, VK_DRIVER_FILES=icd[0] if icd else ""), stdout=f, stderr=f)
+    # A phone's GPU works beside its CPU: here iOS's threads must not take the software GPU's turn.
+    p = subprocess.Popen(["nice", "-n", "-6", exe, "-v", sock], env=dict(os.environ, VK_DRIVER_FILES=icd[0] if icd else ""), stdout=f, stderr=f)
     for _ in range(300):
         if b"listening on " in open(log, "rb").read():
             return p, sock
