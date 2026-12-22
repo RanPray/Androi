@@ -96,6 +96,12 @@ pub fn pick_ipa() { call_s(jni_str!("pickIpa"), ""); }
 pub fn picked_ipa() -> Option<String> { get_s(jni_str!("pickedIpa")) }
 /// The driver imported since the last call: its name, "" when the zip held none.
 pub fn picked_driver() -> Option<String> { get_s(jni_str!("pickedDriver")) }
+/// Whether iOS may use the camera. `ask`: the user is asked when it may not.
+pub fn camera_allowed(ask: bool) -> bool {
+    let yes = get_s(jni_str!("cameraAllowed")).is_some();
+    if !yes && ask { call_s(jni_str!("askCamera"), ""); }
+    yes
+}
 /// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".

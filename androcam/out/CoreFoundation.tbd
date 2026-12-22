@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
+exports:
+  - targets:         [ arm64-ios ]
+    symbols:         [ _CFArrayCreateCopy, _CFEqual, _CFRelease, _CFRetain, ___CFConstantStringClassReference, _OBJC_CLASS_$_NSArray, _OBJC_CLASS_$_NSDictionary, _OBJC_CLASS_$_NSMutableArray, _OBJC_CLASS_$_NSMutableDictionary ]
+...

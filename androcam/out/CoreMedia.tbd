@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '/System/Library/Frameworks/CoreMedia.framework/CoreMedia'
+exports:
+  - targets:         [ arm64-ios ]
+    symbols:         [ _CMBaseObjectGetDerivedStorage, _CMClockGetHostTimeClock, _CMClockGetTime, _CMDerivedObjectCreate, _CMSampleBufferGetImageBuffer, _CMSampleBufferGetPresentationTimeStamp, _CMTimeAdd, _CMTimeGetSeconds, _CMTimeMake, _CMVideoFormatDescriptionCreate ]
+...

@@ -262,6 +262,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
         dict(&[("IOClass", st("AppleSmartBattery")), ("IOUserClientClass", st("AppleSmartBatteryManagerUserClient")), ("BatteryInstalled", V::Bool(false)),
             ("ExternalConnected", V::Bool(false)), ("IsCharging", V::Bool(false)), ("FullyCharged", V::Bool(false)), ("CurrentCapacity", num(0)),
             ("MaxCapacity", num(100)), ("DesignCapacity", num(3279)), ("CycleCount", num(0)), ("Serial", st("ANDROIBATTERY001"))]), Some(pf));
+    // The camera's image processor, the first class CMCapture looks for: it then loads
+    // H16ISP.mediacapture (androcam/) for the lenses.
+    if crate::camera::on() { b.service("AppleH16CamIn", "AppleH16CamIn", &[("FirmwareLoaded", V::Bool(true))], pf); }
     // The Wi-Fi card (wifi.rs). libMobileGestalt waits without end for an IONetworkController when it wants
     // the MAC address, which it reads off a parent of it, and /chosen has none.
     let bus = b.add("wlan", "AppleARMIODevice", &["AppleARMIODevice", "IOService", "IORegistryEntry", "OSObject"], 1,

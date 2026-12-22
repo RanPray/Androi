@@ -17,6 +17,7 @@ import collections
 import glob
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -30,6 +31,7 @@ import zlib
 ANDROK, ROOT, OUT = sys.argv[1:4]
 PANEL = os.path.abspath(os.path.join(OUT, "panel.sock"))
 AUDIO = os.path.abspath(os.path.join(OUT, "audio.sock"))
+CAMERA = os.path.abspath(os.path.join(OUT, "camera.sock"))
 W, H = 414.0, 896.0  # the XR's points: steps give positions in these
 BOOT_S = 240
 
@@ -146,7 +148,7 @@ def boot(n, gpu):
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA=CAMERA, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
@@ -331,6 +333,49 @@ class Speaker:
         self.frames, self.peak, self.volumes = 0, 0, []
 
 
+class Lenses:
+    """The app's end of iOS's cameras (rust/src/camera.rs). Orange (back) or blue (front), a dark band along the
+    sensor's top, and a white bar that runs to the right."""
+
+    def __init__(self):
+        self.seen = []
+        if os.path.exists(CAMERA):
+            os.remove(CAMERA)
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.bind(CAMERA)
+        self.sock.listen()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            c, _ = self.sock.accept()
+            threading.Thread(target=self.lens, args=(c,), daemon=True).start()
+
+    def lens(self, c, w=1920, h=1440, fps=15):
+        front = c.recv(1) == b"\1"
+        me = {"lens": "front" if front else "back", "frames": 0, "stills": 0}
+        self.seen.append(me)
+        colour = bytes((160, 100) if front else (80, 180)) * (w // 2) * (h // 2)
+        bars = (bytes([110]) * (w - 200) + bytes([235]) * 200) * 2
+        try:
+            c.sendall(struct.pack("<4I", w, h, w, h))
+            while True:
+                still = bool(select.select([c], [], [], 1 / fps)[0])
+                if still and not c.recv(16):
+                    break
+                at = w - me["frames"] * 40 % w
+                y = bytes([30]) * (w * h // 8) + bars[at:at + w] * (h - h // 8)
+                c.sendall(bytes([still]) + struct.pack("<q", time.monotonic_ns()) + y + colour)
+                me["frames"] += 1
+                me["stills"] += still
+        except OSError:
+            pass
+        me["closed"] = True
+
+    def asked(self, name):
+        say(f"{name}: lenses {self.seen}")
+
+
 def typing(scr, p, n):
     """Types "hi" where iOS asks for text: the search of the Home Screen, then a new note."""
     # Past "Speed up your typing" (over the keyboard once), the welcome of Notes and its iCloud alert.
@@ -396,7 +441,7 @@ def main():
         host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
         p = boot(n, gpu)
-        speaker = Speaker(p)
+        speaker, lenses = Speaker(p), Lenses()
         try:
             if not wait_ui(scr, p, t0):
                 return 1
@@ -411,6 +456,9 @@ def main():
             wifi(scr, p, n)
             imported(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
+            lenses.asked(f"b{n}-camera")
+            step(scr, p, f"b{n}-shutter", 207, 760, limit=12)
+            lenses.asked(f"b{n}-shutter")
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
             speaker.heard(f"b{n}-volume")

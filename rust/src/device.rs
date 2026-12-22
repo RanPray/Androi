@@ -40,8 +40,6 @@ pub fn read(gpu: &str, vulkan: bool) -> Info {
         .and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()))
         .unwrap_or_default();
     let chip = chip_name(&soc).map(str::to_string).unwrap_or(soc);
-    let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kb: f32 = mem.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let rel = uname_release();
     Info {
         arm64: std::env::consts::ARCH == "aarch64",
@@ -50,7 +48,7 @@ pub fn read(gpu: &str, vulkan: bool) -> Info {
         kernel: parse_kernel(&rel),
         pac_keys: pac_keys_ok(),
         chip,
-        ram_gib: kb / 1048576.0,
+        ram_gib: ram_gib(),
         free_gib: free_gib(&crate::data_dir()),
         gpu: gpu.to_string(),
         vulkan,
@@ -133,6 +131,12 @@ fn prop(name: &str) -> Option<String> {
 }
 #[cfg(not(target_os = "android"))]
 fn prop(_: &str) -> Option<String> { None }
+
+/// The memory Linux has, which is less than what the phone is sold with.
+pub fn ram_gib() -> f32 {
+    let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    mem.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0) / 1048576.0
+}
 
 /// RAM as the phone's marketing size: 3.6 GiB usable on a "4 GB" phone.
 pub fn ram_class(gib: f32) -> u32 {

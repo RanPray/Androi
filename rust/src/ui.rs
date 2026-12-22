@@ -251,7 +251,8 @@ struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Optio
 pub const TOGGLES: [(&str, &str, &str); 4] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
-    ("camera", "iPhone camera", "Off saves memory on 4 GB phones"),
+    // Not "camera": older versions saved that as off while the switch did nothing.
+    ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
 ];
 
@@ -337,7 +338,7 @@ impl Ui {
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, false, false],
+            toggles: [true, true, crate::camera::by_default(), false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,

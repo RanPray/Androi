@@ -5,6 +5,7 @@ pub mod android;
 #[cfg(target_os = "android")]
 pub mod display;
 pub mod atlas;
+pub mod camera;
 pub mod device;
 pub mod firmware;
 pub mod gfx;

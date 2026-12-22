@@ -61,6 +61,15 @@ public class MainActivity extends NativeActivity {
         if (focus && !bars.isEmpty()) getWindow().getDecorView().postDelayed(rehide, 2000);
     }
 
+    /** Not null once iOS may use the camera. */
+    public String cameraAllowed() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ? "" : null;
+    }
+
+    public void askCamera(String unused) {
+        runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.CAMERA }, 9));
+    }
+
     /** Starts the firmware download, or goes on from where Stop left it. */
     public void startDownload(String url) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

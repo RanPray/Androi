@@ -19,6 +19,7 @@ mod iosurface;
 mod panel;
 mod hid;
 mod audio;
+mod camera;
 mod gpu;
 mod display;
 mod names;

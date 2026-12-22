@@ -72,6 +72,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     disable_daemons(root);
     if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
     first_boot_done(root);
+    if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
     reset_timezone(root)
 }
@@ -101,6 +102,8 @@ pub fn boot(androk: PathBuf) {
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
+        let camera = if setting("cameras", crate::camera::by_default()) { crate::data_dir().join("camera.sock") } else { PathBuf::new() };
+        if !camera.as_os_str().is_empty() { crate::camera::serve(&camera); }
         #[cfg(target_os = "android")]
         { std::thread::spawn(phone_link); std::thread::spawn(meter); }
         #[cfg(target_os = "android")]
@@ -129,7 +132,7 @@ pub fn boot(androk: PathBuf) {
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
-                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", if setting("camera") { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -210,6 +213,7 @@ fn first_boot_done(root: &std::path::Path) {
         d.insert("Offline Dictation Status".into(), plist::Value::Dictionary(Default::default()));
         ok &= plist::Value::Dictionary(d).to_file_binary(&siri).is_ok();
     }
+    ok &= crate::camera::first_settings(&prefs);
     if !ok { prep_log("first boot settings: not written"); }
 }
 
@@ -363,8 +367,11 @@ fn writable(p: &std::path::Path) {
     for e in std::fs::read_dir(p).into_iter().flatten().flatten() { writable(&e.path()); }
 }
 
-/// A switch of Settings (ui::TOGGLES) as it is now.
-pub fn setting(name: &str) -> bool { std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l.strip_prefix(name) == Some("=1"))) }
+/// A switch of Settings (ui::TOGGLES) as it is now; `unset` until Settings was ever saved.
+pub fn setting(name: &str, unset: bool) -> bool {
+    let s = std::fs::read_to_string(crate::data_dir().join("settings")).unwrap_or_default();
+    s.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('=')).map_or(unset, |v| v == "1")
+}
 
 /// Android's time zone if this iOS knows it: its clock was the phone's less the offset from UTC.
 fn zone(root: &std::path::Path) -> String {
@@ -582,7 +589,7 @@ fn meter() {
     while busy() {
         let (n, t) = (FRAMES.load(Relaxed), std::time::Instant::now());
         std::thread::sleep(std::time::Duration::from_secs(1));
-        let on = IN_FRONT.load(Relaxed) && setting("fps");
+        let on = IN_FRONT.load(Relaxed) && setting("fps", false);
         if on { crate::android::overlay(&meter_line(FRAMES.load(Relaxed).wrapping_sub(n), t.elapsed().as_millis(), &DRIVER.lock().unwrap())); }
         else if shown { crate::android::overlay(""); }
         shown = on;
