@@ -325,7 +325,7 @@ pub fn run(o: Options) -> Result<(), String> {
     vm::reserve()?;
     commpage::install(lse)?;
     // The shared cache first: it takes fixed addresses, and allocations go above it.
-    let end = cache::map(&fs.root, pac)?;
+    let end = cache::map(&fs.root, pac, o.shm.is_none())?;
     let _ = crate::iokit::DEVICETREE.set(fs.root.join("usr/standalone/androi/DeviceTree.bin"));
     if end != 0 { vm::above(end); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
@@ -353,7 +353,6 @@ pub fn run(o: Options) -> Result<(), String> {
     if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
     unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
-        crate::ipc::ON_QUEUE = kevent::wake;
         crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_FREE = |addr, size| { let _ = vm::release(addr, size); };

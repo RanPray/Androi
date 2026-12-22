@@ -44,8 +44,8 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// thread-pointer reads in executable mappings rewritten. Rebases are not idempotent: a marker
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
-/// Applied at every start (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 3] = [
+/// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
+const CODE: [(u64, u32, u32); 7] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -57,6 +57,13 @@ const CODE: [(u64, u32, u32); 3] = [
     // pacibsp; sub sp, sp, #96 -> mov w0, #1; ret
     (0x1_db7f_7994, 0xd503_237f, 0x5280_0020),
     (0x1_db7f_7998, 0xd101_83ff, 0xd65f_03c0),
+    // SetupAssistant's BYSetupAssistantNeedsToRun: no, and BYSetupAssistantHasCompletedInitialRun:
+    // yes. SpringBoard opened Setup's update pages (Wi-Fi, with no way past it) though
+    // com.apple.purplebuddy says it is done, ForceNoBuddy included.
+    (0x1_a865_4bc8, 0xd503_237f, 0x5280_0000),
+    (0x1_a865_4bcc, 0xd102_03ff, 0xd65f_03c0),
+    (0x1_a865_50d0, 0xd503_237f, 0x5280_0020),
+    (0x1_a865_50d4, 0xd100_c3ff, 0xd65f_03c0),
 ];
 
 fn code_patches(dir: &Path) -> Result<(), String> {
@@ -158,10 +165,10 @@ fn prepare_file(b: &mut [u8], pac: bool) -> Result<(usize, usize), String> {
 }
 
 /// Maps the cache under `root` (if any). Returns the end of the shared region.
-pub fn map(root: &Path, pac: bool) -> Result<u64, String> {
+pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
     if !dir.join(MAIN).is_file() { return Ok(0); }
-    patch(&dir, pac)?;
+    if first { patch(&dir, pac)?; }
     let mut base = 0;
     let mut hdr = Vec::new();
     for (i, p) in files(&dir).into_iter().enumerate() {

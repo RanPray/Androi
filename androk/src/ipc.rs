@@ -19,8 +19,6 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
 pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
-/// Called when a message is queued here, so kevent can deliver it.
-pub static mut ON_QUEUE: fn() = || {};
 pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
 
 /// Fixed names in every task.
@@ -58,7 +56,7 @@ struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
 /// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
 #[repr(C)]
@@ -77,6 +75,15 @@ struct MsgTrace { number: u32, kind: TraceKind }
 #[repr(C)]
 struct MsgS { next: u64, len: u32, sender: i32, trace: MsgTrace } // sender: task index, -1 = the kernel
 const MSG_HEADER: usize = std::mem::size_of::<MsgS>();
+
+/// Each task's event word: a message queued for it, or a change to its knotes, moves it on, and its
+/// kevent waits sleep on it (run/kevent.rs) whichever process queued the message.
+pub fn events() -> &'static AtomicU32 { &k().events[me()] }
+/// Something happened for task `t` (a port's recv_task; negative: no receiver).
+fn raise(t: i32) {
+    if let Some(e) = usize::try_from(t).ok().and_then(|t| k().events.get(t)) { e.fetch_add(1, Release); shm::wake_all(e); }
+}
+pub fn raise_me() { raise(me() as i32) }
 
 fn k() -> &'static mut Kernel { shm::fixed::<Kernel>(0x1000) }
 #[track_caller]
@@ -741,7 +748,7 @@ pub fn set_member(member: u32, set: u32, insert: bool) -> bool {
         q.count += count;
         q.seq.fetch_add(1, Release);
         shm::wake_all(&q.seq);
-        unsafe { ON_QUEUE() };
+        raise(q.recv_task);
     }
     true
 }
@@ -1198,7 +1205,7 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
     trace_message(trace, "queued", id, &msg);
-    unsafe { ON_QUEUE() };
+    raise(k().ports[id as usize].recv_task);
     true
 }
 

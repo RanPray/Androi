@@ -1,11 +1,13 @@
-//! kqueue and kevent: file descriptors, timers, Mach ports and user events. A wait polls (shortcut:
-//! a 5 ms tick for fds and timers; Mach messages and kevent changes wake it at once). Events on the
+//! kqueue and kevent: file descriptors, timers, Mach ports and user events. A wait sleeps on the
+//! task's event word (ipc::events: a message queued by any process, or a kevent change), on its
+//! knotes' descriptors, and until its next timer. Events on the
 //! workqueue's queue (kq -1) go to new kevent threads, as XNU hands them to _pthread_wqthread.
 //! After iDroid's ikernel kevent.cpp (GPL-3.0), much reduced.
 
 use super::{commpage, log, thread};
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::atomic::Ordering::Acquire;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const EV_ADD: u16 = 0x1;
@@ -49,6 +51,8 @@ struct Knote {
     deadline: Option<Instant>,
     period: Option<Duration>,
     exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
+    pidfd: Option<std::os::fd::OwnedFd>, // EVFILT_PROC: readable once the process has exited
+    revents: i16, // what poll last said of its descriptor (refresh)
 }
 
 /// An IPC handoff is a passive knote attached to the port object. It carries no drain event.
@@ -72,11 +76,91 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-static WAKE: Condvar = Condvar::new();
 fn state() -> MutexGuard<'static, Option<State>> { STATE.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// A message was queued, or a knote changed: waiters look again.
-pub fn wake() { WAKE.notify_all(); }
+pub fn wake() { crate::ipc::raise_me() }
+
+/// eventfds of the waits that poll descriptors too: the bridge writes them when the event word moves.
+static BRIDGED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+static SPARE: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+fn bridge() {
+    let w = crate::ipc::events();
+    loop {
+        let seen = w.load(Acquire);
+        for fd in BRIDGED.lock().unwrap().iter() { unsafe { libc::eventfd_write(*fd, 1) }; }
+        crate::shm::wait(w, seen, None);
+    }
+}
+
+/// What a wait may sleep on: its descriptors, and at most how long.
+type Wait = (Vec<libc::pollfd>, Duration);
+/// How long a wait sleeps at most, in case something it looks at changed without a word.
+const LONGEST: Duration = Duration::from_millis(250);
+
+/// `managed`: the event manager's thread is out, so its knotes wait for its return.
+fn wait_on<'a>(lists: impl Iterator<Item = &'a Vec<Knote>>, managed: bool) -> Wait {
+    let now = Instant::now();
+    let (mut fds, mut most) = (Vec::new(), LONGEST);
+    for k in lists.flatten().filter(|k| k.enabled && !k.inflight && !(managed && is_manager(k))) {
+        if let Some(p) = pollfd(k) { fds.push(p); }
+        match k.ev.filter {
+            TIMER => if let Some(d) = k.deadline { most = most.min(d.saturating_duration_since(now)); },
+            // The owner leaves dq_state without telling us.
+            WORKLOOP if k.triggered && k.ev.fflags & REQUEST != 0 => most = most.min(Duration::from_millis(5)),
+            // A changed program, or an exit no pidfd tells.
+            PROC if k.pidfd.is_none() || k.ev.fflags & NOTE_EXEC != 0 => most = most.min(Duration::from_millis(50)),
+            _ => {}
+        }
+    }
+    (fds, most)
+}
+
+/// Sleeps until the event word leaves `seen` (read before the look that found nothing), a
+/// descriptor is ready, or the time is up.
+fn sleep(seen: u32, (mut fds, most): Wait) {
+    let w = crate::ipc::events();
+    if fds.is_empty() { crate::shm::wait(w, seen, Some(most)); return; }
+    static BRIDGE: std::sync::Once = std::sync::Once::new();
+    BRIDGE.call_once(|| { std::thread::spawn(bridge); });
+    let me = SPARE.lock().unwrap().pop().unwrap_or_else(|| unsafe {
+        // Out of the way of the guest's own numbers.
+        let fd = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
+        let up = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 4096);
+        if up >= 0 { libc::close(fd); up } else { fd }
+    });
+    unsafe { libc::eventfd_read(me, &mut 0) };
+    BRIDGED.lock().unwrap().push(me);
+    fds.push(libc::pollfd { fd: me, events: libc::POLLIN, revents: 0 });
+    if w.load(Acquire) == seen {
+        let ts = libc::timespec { tv_sec: most.as_secs() as _, tv_nsec: most.subsec_nanos() as _ };
+        unsafe { libc::ppoll(fds.as_mut_ptr(), fds.len() as _, &ts, std::ptr::null()) };
+    }
+    BRIDGED.lock().unwrap().retain(|f| *f != me);
+    // The guest closed it (closing every descriptor it finds): the next wait makes another.
+    if fds.last().is_some_and(|p| p.revents & libc::POLLNVAL == 0) { SPARE.lock().unwrap().push(me); }
+}
+
+/// The descriptor a knote waits for.
+fn pollfd(k: &Knote) -> Option<libc::pollfd> {
+    use std::os::fd::AsRawFd;
+    let (fd, events) = match k.ev.filter {
+        READ => (k.ev.ident as i32, libc::POLLIN),
+        WRITE => (k.ev.ident as i32, libc::POLLOUT),
+        PROC if k.ev.fflags & NOTE_EXIT != 0 => (k.pidfd.as_ref()?.as_raw_fd(), libc::POLLIN),
+        _ => return None,
+    };
+    (fd >= 0).then_some(libc::pollfd { fd, events, revents: 0 })
+}
+/// Asks once for all of a queue's descriptors.
+fn refresh(list: &mut [Knote]) {
+    let (at, mut fds): (Vec<usize>, Vec<libc::pollfd>) = list.iter().enumerate().filter(|(_, k)| k.enabled && !k.inflight).filter_map(|(i, k)| Some((i, pollfd(k)?))).unzip();
+    if fds.is_empty() { return; }
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
+    for (i, p) in at.into_iter().zip(fds) { list[i].revents = p.revents; }
+}
+/// Whether the process a PROC knote watches has exited (refresh asked its pidfd).
+fn exited(k: &Knote) -> bool { if k.pidfd.is_some() { k.revents & libc::POLLIN != 0 } else { proc_gone(k.ev.ident as i32) } }
 
 thread_local! {
     /// The knotes this kevent thread was started with.
@@ -265,7 +349,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
             list.len() - 1
         }
     };
@@ -301,7 +385,7 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
         (None, true) => {
             if e.filter == USER { e.fflags &= 0x00ff_ffff; }
             s.next += 1;
-            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None });
+            list.push(Knote { ev: e, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -321,7 +405,18 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
         if e.fflags & 0x0100_0000 != 0 { k.triggered = true; } // NOTE_TRIGGER
     }
     if e.filter == TIMER && (e.flags & EV_ADD != 0) { (k.deadline, k.period) = timer(&e); }
-    if e.filter == PROC && (e.flags & EV_ADD != 0) { k.exe = crate::ipc::exe_of(e.ident as i32); }
+    if e.filter == PROC && (e.flags & EV_ADD != 0) {
+        k.exe = crate::ipc::exe_of(e.ident as i32);
+        if k.pidfd.is_none() {
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, e.ident as i32, 0) } as i32;
+            if fd >= 0 {
+                use std::os::fd::FromRawFd;
+                let up = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 4096) };
+                if up >= 0 { unsafe { libc::close(fd) }; }
+                k.pidfd = Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(if up >= 0 { up } else { fd }) });
+            }
+        }
+    }
     if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
@@ -360,12 +455,11 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
     e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT | EV_VANISHED);
     match e.filter {
         READ | WRITE => {
-            let mut p = libc::pollfd { fd: e.ident as i32, events: if e.filter == READ { libc::POLLIN } else { libc::POLLOUT }, revents: 0 };
-            if unsafe { libc::poll(&mut p, 1, 0) } <= 0 { return None; }
+            if k.revents == 0 { return None; }
             let mut n: i32 = 0;
             if e.filter == READ { unsafe { libc::ioctl(e.ident as i32, libc::FIONREAD, &mut n) }; }
             e.data = n.max(1) as i64;
-            if p.revents & libc::POLLHUP != 0 { e.flags |= 0x8000; } // EV_EOF
+            if k.revents & libc::POLLHUP != 0 { e.flags |= 0x8000; } // EV_EOF
         }
         TIMER => { if k.deadline? > now { return None; } e.data = 1; }
         USER => { if !k.triggered { return None; } }
@@ -378,7 +472,7 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
         MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
         PROC => {
             let mut fired = 0;
-            if k.ev.fflags & NOTE_EXIT != 0 && proc_gone(e.ident as i32) { fired |= NOTE_EXIT; e.flags |= EV_EOF | EV_ONESHOT; }
+            if k.ev.fflags & NOTE_EXIT != 0 && exited(k) { fired |= NOTE_EXIT; e.flags |= EV_EOF | EV_ONESHOT; }
             else if k.ev.fflags & NOTE_EXEC != 0 && crate::ipc::exe_of(e.ident as i32) != k.exe { fired |= NOTE_EXEC; }
             if fired == 0 { return None; }
             e.fflags = fired;
@@ -398,7 +492,7 @@ fn proc_gone(pid: i32) -> bool {
 fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool {
     let k = &mut list[i];
     let f = k.ev.flags;
-    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && proc_gone(k.ev.ident as i32)) {
+    if f & EV_ONESHOT != 0 || (k.ev.filter == PROC && exited(k)) {
         // EV_DISPATCH2 (dispatch + udata specific): XNU defers the delete to the owner's EV_DELETE
         // and only disables the knote; libdispatch counts on that delete succeeding.
         if f & 0x180 == 0x180 { k.enabled = false; return false; }
@@ -422,6 +516,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
     let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
     let kq = if kq == MGR { -1 } else { kq };
     let Some(list) = s.kqs.get_mut(&kq) else { return out };
+    refresh(list);
     let mut i = 0;
     while i < list.len() && out.len() < max {
         if lane.is_some_and(|m| is_manager(&list[i]) != m) { i += 1; continue; }
@@ -481,15 +576,17 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
                     // dispatch_sync: wait for the owner's SYNC_WAKE, or for the knote to go.
                     super::sys::WAIT.with(|c| c.set(Some(super::sys::WaitDetails::Workloop { kq, ident })));
                     drop(g);
-                    let mut g2 = state();
+                    let mut g2;
                     loop {
+                        let seen = crate::ipc::events().load(Acquire);
+                        g2 = state();
                         let s2 = g2.as_mut().unwrap();
                         let list = s2.kqs.entry(kq).or_default();
                         match list.iter().position(|k| k.ev.filter == WORKLOOP && k.ev.ident == ident) {
                             None => break,
                             // Woken: the knote stays until its thread deletes it (SYNC_WAKE | EV_DELETE).
                             Some(i) if list[i].triggered => { list[i].triggered = false; break; }
-                            Some(_) => g2 = WAKE.wait(g2).unwrap_or_else(|e| e.into_inner()),
+                            Some(_) => { drop(g2); crate::shm::wait(crate::ipc::events(), seen, Some(LONGEST)); }
                         }
                     }
                     if unsafe { super::TRACE } {
@@ -537,6 +634,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     } else { None };
     let (mut buf, mut left) = if n == 374 && a[5] != 0 && a[6] != 0 { unsafe { (*(a[5] as *const u64), *(a[6] as *const u64)) } } else { (0, 0) };
     loop {
+        let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
         let got = collect(g.as_mut().unwrap(), kq, room as usize, &mut buf, &mut left, false);
         if !got.is_empty() {
@@ -544,8 +642,11 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
             if n == 374 && a[6] != 0 { unsafe { *(a[6] as *mut u64) = left }; }
             return Ok(got.len() as u64);
         }
-        if end.is_some_and(|e| Instant::now() >= e) { return Ok(0); }
-        let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
+        let left = end.map(|e| e.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) { return Ok(0); }
+        let (fds, most) = wait_on(g.as_ref().unwrap().kqs.get(&kq).into_iter(), false);
+        drop(g);
+        sleep(seen, (fds, left.map_or(most, |l| most.min(l))));
     }
 }
 
@@ -553,6 +654,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
 /// kevent threads.
 fn poller() {
     loop {
+        let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
         let s = g.as_mut().unwrap();
         let now = Instant::now();
@@ -562,8 +664,9 @@ fn poller() {
         // Every queue with something ready gets its turn: one whose events vanish before they are
         // collected must not keep the others (the workqueue's among them) waiting.
         let mut started = false;
-        for kq in kqs {
+        for &kq in &kqs {
             let (real, lane) = match kq { MGR => (-1, Some(true)), -1 => (-1, Some(false)), k => (k, None) };
+            if let Some(l) = s.kqs.get_mut(&real) { refresh(l); }
             if !s.kqs.get(&real).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some())) { continue; }
             let Some((stack, list, data)) = thread::kevent_stack() else { break };
             let (mut buf, mut left) = (data, list - 16 - data);
@@ -594,7 +697,9 @@ fn poller() {
             }
         }
         if started { continue; }
-        let _ = WAKE.wait_timeout(g, Duration::from_millis(5));
+        let wait = wait_on(kqs.iter().filter(|k| **k != MGR).filter_map(|k| s.kqs.get(k)), s.serving.contains_key(&MGR));
+        drop(g);
+        sleep(seen, wait);
     }
 }
 
@@ -662,6 +767,32 @@ mod proc_tests {
         c.wait().unwrap();
         assert!(super::proc_gone(pid));
     }
+
+    #[test]
+    fn a_wait_ends_with_its_process_or_a_raise() {
+        use super::*;
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut c = std::process::Command::new("sleep").arg("0.05").spawn().unwrap();
+        let mut s = State::default();
+        assert_eq!(change(&mut s, 9, Ev { ident: c.id() as u64, filter: PROC, flags: EV_ADD, fflags: NOTE_EXIT, ..Ev::default() }), 0);
+        let (mut buf, mut left) = (0, 0);
+        assert!(collect(&mut s, 9, 1, &mut buf, &mut left, false).is_empty());
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            let seen = crate::ipc::events().load(Acquire);
+            if collect(&mut s, 9, 1, &mut buf, &mut left, false).len() == 1 { break; }
+            sleep(seen, wait_on(s.kqs.values(), false));
+        }
+        assert!(t.elapsed() < Duration::from_millis(1000));
+        c.wait().unwrap();
+        // With a descriptor in the wait, the bridge carries the raise.
+        let (seen, t) = (crate::ipc::events().load(Acquire), Instant::now());
+        std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(50)); wake(); });
+        let quiet = unsafe { libc::eventfd(0, 0) };
+        sleep(seen, (vec![libc::pollfd { fd: quiet, events: libc::POLLIN, revents: 0 }], Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 }
 
 #[cfg(test)]
@@ -671,7 +802,7 @@ mod workloop_tests {
     #[test]
     fn close_drops_the_descriptors_knotes_only() {
         let mut s = State::default();
-        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None };
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 };
         s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
         drop_fd(&mut s, 5);
         assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);
