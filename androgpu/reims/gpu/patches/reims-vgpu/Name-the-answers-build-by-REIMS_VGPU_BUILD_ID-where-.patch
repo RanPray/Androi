@@ -9,7 +9,7 @@ Subject: [PATCH] Name the answers' build by REIMS_VGPU_BUILD_ID where the
  1 file changed, 5 insertions(+)
 
 diff --git a/crates/reims-vgpu/src/graphics/answers/unix.rs b/crates/reims-vgpu/src/graphics/answers/unix.rs
-index 9484543..749549e 100644
+index 9484543dd59a281d7564509ea2089ef2c97f210c..749549e4e35c9b7f766e40bb18ddb82b5d9a530e 100644
 --- a/crates/reims-vgpu/src/graphics/answers/unix.rs
 +++ b/crates/reims-vgpu/src/graphics/answers/unix.rs
 @@ -12,6 +12,11 @@ use std::path::Path;
@@ -24,6 +24,3 @@ index 9484543..749549e 100644
      let path = std::fs::canonicalize(path).ok()?;
      let meta = std::fs::metadata(&path).ok()?;
      let mut build = path.as_os_str().as_encoded_bytes().to_vec();
--- 
-2.43.0
-
