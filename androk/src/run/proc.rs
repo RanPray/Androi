@@ -26,13 +26,15 @@ fn strings(mut list: u64) -> Vec<CString> {
 /// descriptor once held the port name 0x1a03 where the persona pointer goes, and reading that as a
 /// pointer crashed the boot (mount-phase-2: signal 11, fault address 0x1a03). So a field is read
 /// only when the field and what it points at lie inside the guest's memory.
-struct Desc { flags: u16, sigmask: u32, file_actions: u64, port_actions: u64, persona: Option<[u32; 4]>, container: Vec<u8> }
+struct Desc { flags: u16, sigmask: u32, kind: u32, file_actions: u64, port_actions: u64, persona: Option<[u32; 4]>, container: Vec<u8> }
 
 fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
-    let mut d = Desc { flags: 0, sigmask: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] };
+    let mut d = Desc { flags: 0, sigmask: 0, kind: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] };
     if at == 0 || !inside(at, 12 * 8) { return d; }
     let desc = unsafe { std::slice::from_raw_parts(at as *const u64, 12) };
     if desc[1] != 0 && inside(desc[1], 16) { unsafe { d.flags = *(desc[1] as *const u16); d.sigmask = *((desc[1] + 8) as *const u32); } }
+    // psa_apptype follows psa_binprefs and psa_pcontrol; POSIX_SPAWN_PROC_TYPE_MASK.
+    if desc[0] >= 40 && inside(desc[1], 40) { d.kind = unsafe { *((desc[1] + 36) as *const u32) } & 0xf00; }
     if inside(desc[3], 8) { d.file_actions = desc[3]; }
     if inside(desc[5], 8) { d.port_actions = desc[5]; }
     // _posix_spawn_mac_policy_extensions: {_, count, {policy name[128], data, length}...}. The Sandbox policy's
@@ -74,7 +76,7 @@ fn container<'a>(d: &'a Desc, env: &'a [CString], path: &[u8]) -> Option<&'a [u8
 /// memory that descriptor was ignored, so mount -P 2 forked apfs_boot_util as a new task instead
 /// of exec'ing it, kept running after execv returned, and exited 66.
 fn exec_desc() -> Desc {
-    Desc { flags: 0x40, sigmask: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] }
+    Desc { flags: 0x40, sigmask: 0, kind: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] }
 }
 
 /// One file action, worked out before the fork (the child only makes system calls).
@@ -147,6 +149,9 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];
     for v in ["--shm".to_string(), crate::shm::fd().to_string(), "--task".into(), task.to_string()] { args.push(CString::new(v).unwrap()); }
+    // A spawn that names no type keeps this process's, as XNU keeps a task's.
+    let kind = if d.kind != 0 { d.kind } else { super::thread::kind() };
+    for v in ["--kind".to_string(), kind.to_string()] { args.push(CString::new(v).unwrap()); }
     if sp.trace { args.push(c"--trace".into()); }
     if let Some(l) = &sp.log { args.push(c"--log".into()); args.push(CString::new(l.as_str()).unwrap()); }
     for e in env { args.push(c"-e".into()); args.push(e); }
@@ -156,7 +161,7 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     let exe = c"/proc/self/exe";
-    log(&format!("androk: posix_spawn {} as task {task}", String::from_utf8_lossy(&path)));
+    log(&format!("androk: posix_spawn {} as task {task}, type {kind:#x}", String::from_utf8_lossy(&path)));
     let child = if setexec { 0 } else { unsafe { libc::fork() } };
     if child < 0 { return Err(35); }
     if child > 0 {
@@ -219,13 +224,14 @@ mod tests {
 
     #[test]
     fn a_filled_descriptor_is_read_back() {
-        let mut attr = [0u32; 4];
+        let mut attr = [0u32; 10];
         attr[0] = 0x1c0; // posix_spawn flags
         attr[2] = 0x1234; // sigmask, 8 bytes in
+        attr[9] = 0x8000_0100; // psa_apptype: an app
         let persona = [501u32, 0, 501, 20];
         let actions = [0u64; 3];
         let mut desc = [0u64; 12];
-        desc[1] = attr.as_ptr() as u64;
+        (desc[0], desc[1]) = (40, attr.as_ptr() as u64);
         desc[3] = actions.as_ptr() as u64;
         desc[10] = 16;
         desc[11] = persona.as_ptr() as u64;
@@ -238,7 +244,7 @@ mod tests {
         mac[144..152].copy_from_slice(&0x450u64.to_le_bytes());
         (desc[6], desc[7]) = (mac.len() as u64, mac.as_ptr() as u64);
         let d = desc_of(desc.as_ptr() as u64, inside);
-        assert_eq!((d.flags, d.sigmask), (0x1c0, 0x1234));
+        assert_eq!((d.flags, d.sigmask, d.kind), (0x1c0, 0x1234, 0x100));
         assert_eq!(d.file_actions, actions.as_ptr() as u64);
         assert_eq!(d.port_actions, 0);
         assert_eq!(d.persona, Some([501, 0, 501, 20]));

@@ -4,7 +4,7 @@
 
 pub mod commpage;
 mod sys;
-mod thread;
+pub mod thread;
 mod kevent;
 mod rwlock;
 mod proc;
@@ -34,7 +34,7 @@ pub fn log(s: &str) {
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }
 
-pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32> }
+pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32>, pub kind: u32 }
 
 struct Loaded { mh: u64, entry: u64, end: u64 }
 
@@ -296,7 +296,7 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
-    thread::nice_reset(o.argv.first().map_or("", |p| p));
+    thread::nice_reset(o.argv.first().map_or("", |p| p), o.kind);
     // Yama lets only a parent take a child's descriptors (pidfd_getfd); launchd gives its children sockets. No effect on Android.
     unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
     // A spawned process's stderr is often /dev/null: a panic is told in the log as well.

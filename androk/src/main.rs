@@ -80,7 +80,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut root = None;
     let (mut trace, mut log, mut env, mut rest) = (false, None, Vec::new(), Vec::new());
-    let (mut shm, mut task): (Option<i32>, Option<i32>) = (None, None);
+    let (mut shm, mut task, mut kind): (Option<i32>, Option<i32>, u32) = (None, None, 0);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -91,6 +91,7 @@ fn main() {
             // A process androk spawned: the shared kernel memory it inherits, and its task there.
             "--shm" => { shm = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
             "--task" => { task = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
+            "--kind" => { kind = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 1; }
             "--selftest" => {
                 let dir = std::env::temp_dir().join(format!("androk-selftest-{}", std::process::id()));
                 let _ = std::fs::create_dir_all(dir.join("bin"));
@@ -117,12 +118,12 @@ fn main() {
         }
         // Ask the GPU host for its device now, outside the kernel lock (IOKit asks under it).
         let _ = gpu::present();
-        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task });
+        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task, kind });
         if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
-        let _ = (root, trace, log, env);
+        let _ = (root, trace, log, env, kind);
         eprintln!("androk runs iOS code natively, so only on arm64");
         std::process::exit(1);
     }

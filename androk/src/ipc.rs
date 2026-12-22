@@ -2008,7 +2008,12 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3420 | 3407 | 3408 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port attributes
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
         (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context
-        (Kobj::Thread, 3605 | 3606 | 3616 | 3617) => Reply::simple(0, &[]), // thread suspend, resume, policy, policy_set
+        (Kobj::Thread, 3605 | 3606) => Reply::simple(0, &[]), // thread suspend, resume
+        (Kobj::Thread, 3616 | 3617) => { // thread_policy, thread_policy_set
+            #[cfg(target_arch = "aarch64")]
+            crate::run::thread::set_policy(id, u32_at(msg, 8), [arg(msg, 0) as i32, arg(msg, 1) as i32, arg(msg, 2) as i32]);
+            Reply::simple(0, &[])
+        }
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),

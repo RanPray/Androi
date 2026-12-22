@@ -706,7 +706,9 @@ fn poller() {
                     unsafe { *((list - 8) as *mut i64) = kq };
                     s.serving.insert(kq, 0);
                 }
-                thread::start_kevent(stack, list, n, flags, Box::new(move || {
+                // The priority libdispatch asked the workloop's thread for.
+                let pp = got.iter().find(|(e, _)| e.filter == WORKLOOP && e.fflags & REQUEST != 0).map_or(0, |(e, _)| e.qos as u32 as u64);
+                thread::start_kevent(stack, list, n, flags, pp, Box::new(move || {
                     if kq != -1 && kq != MGR {
                         if let Some(s) = state().as_mut() { s.serving.insert(kq, thread::port()); }
                     }

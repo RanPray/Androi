@@ -26,6 +26,14 @@ type Slot = std::sync::mpsc::Sender<Job>;
 /// Parked workqueue threads, by memory base, and those handed out but not started yet.
 static IDLE: std::sync::Mutex<Vec<(u64, Slot)>> = std::sync::Mutex::new(Vec::new());
 static TAKEN: std::sync::Mutex<Vec<(u64, Slot)>> = std::sync::Mutex::new(Vec::new());
+/// This process's threads by port name: the Linux thread (0 until it runs) and the niceness of a fixed
+/// priority, which the thread's maker may set before it runs.
+static THREADS: std::sync::Mutex<std::collections::BTreeMap<u32, (i32, Option<i32>)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// POSIX_SPAWN_PROC_TYPE_*: 0x100 and 0x200 an app, 0x500 a daemon that only works in the background.
+static KIND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn kind() -> u32 { KIND.load(Relaxed) }
+/// XNU starts an app's main thread at user-interactive QoS (6), a daemon's at the legacy class (4).
+fn main_qos() -> u32 { if matches!(kind(), 0x100 | 0x200) { 6 } else { 4 } }
 pub fn port() -> u32 { PORT.with(|p| p.get()) }
 
 const TSD_BASE_SET: u64 = 0x0020_0000;
@@ -48,7 +56,7 @@ pub fn register(a: [u64; 8]) -> u64 {
         unsafe {
             TSD_OFFSET.store(*(d.add(24) as *const u32) as u64, Relaxed);
             PORT_OFFSET.store(*(d.add(32) as *const u32) as u64, Relaxed);
-            *(d.add(16) as *mut u64) = 1 << (8 + 4 - 1) | 0xff; // main_qos: legacy default
+            *(d.add(16) as *mut u64) = 1 << (8 + main_qos() - 1) | 0xff; // main_qos
             *(d.add(40) as *mut u64) = 0x1_6f00_0000; // stack_addr_hint
             *(d.add(48) as *mut u32) = 0x100; // mutex policy: ulock-based, first-fit
         }
@@ -60,14 +68,37 @@ pub fn register(a: [u64; 8]) -> u64 {
 
 /// A thread's QoS as Linux niceness, after iDroid's qos_nice.h (GPL-3.0): the screen's threads go
 /// before background work, which else shares the cores evenly with them.
-fn nice(qos: u32) {
+fn nice(qos: u32) { set_nice(nice_of(qos)) }
+fn set_nice(n: i32) {
     // Going back up takes RLIMIT_NICE (Android gives every process 40); without it nothing changes.
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*USABLE.get_or_init(|| unsafe { let mut l: libc::rlimit = std::mem::zeroed(); libc::getrlimit(libc::RLIMIT_NICE, &mut l) == 0 && l.rlim_cur >= 27 }) { return; }
-    let n = nice_of(qos) + NICE_BASE.load(Relaxed);
+    let n = n + NICE_BASE.load(Relaxed);
     if NICE.with(|c| c.replace(n)) != n { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, n) }; }
 }
 fn nice_of(qos: u32) -> i32 { match qos { 1 | 2 => 6, 3 => 2, 5 => -2, 6 => -4, _ => 0 } }
+/// A scheduler priority as niceness. An app's main thread has 47, the compositor's threads 54 and 55.
+fn nice_of_pri(p: i32) -> i32 { match p { ..=4 => 6, 5..=20 => 2, 21..=36 => 0, 37..=46 => -2, 47 => -4, _ => -6 } }
+/// What thread_policy (policy, count, base priority) or thread_policy_set (flavor, count, first word) asks for.
+fn policy(id: u32, a: [i32; 3]) -> Option<i32> {
+    match (id, a[0]) {
+        (3616, _) if a[1] > 0 => Some(nice_of_pri(a[2])),
+        (3617, 1) if a[1] == 0 => Some(0),                       // THREAD_STANDARD_POLICY: real-time no more
+        (3617, 2 | 10) => Some(-6),                              // THREAD_TIME_CONSTRAINT_POLICY
+        (3617, 3) if a[1] > 0 => Some(nice_of_pri(31 + a[2])),   // THREAD_PRECEDENCE_POLICY, from the default 31
+        (3617, 9) if a[1] > 0 => Some(nice_of(a[2] as u32)),     // THREAD_QOS_POLICY
+        _ => None,
+    }
+}
+/// thread_policy(_set) on thread port `name`. Another process's threads stay as they are.
+pub fn set_policy(id: u32, name: u32, a: [i32; 3]) {
+    let Some(n) = policy(id, a) else { return };
+    if name == port() { return set_nice(n); }
+    if let Some(t) = THREADS.lock().unwrap().get_mut(&name) {
+        t.1 = Some(n);
+        if t.0 != 0 { unsafe { libc::setpriority(libc::PRIO_PROCESS, t.0 as libc::id_t, n + NICE_BASE.load(Relaxed)) }; }
+    }
+}
 /// The QoS class (1 to 6) in a pthread priority; 0: none.
 fn qos_of(pp: u64) -> u32 {
     if pp & 0x2200_0000 != 0 { return 0; } // a scheduler priority, or the event manager
@@ -79,13 +110,18 @@ pub fn set_self(pp: u64, flags: u64) {
 }
 pub fn background(on: bool) { nice(if on { 2 } else { 0 }); }
 /// Added to every thread's niceness: an app extension (widgets, the dozens Settings indexes at its
-/// first start) goes after the app on the screen.
+/// first start) and a background daemon go after the app on the screen. A web page is an extension too,
+/// but it is what Safari shows.
 static NICE_BASE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-/// A process starts at the normal niceness, whatever thread spawned it.
-pub fn nice_reset(program: &str) {
-    NICE_BASE.store(if program.contains(".appex/") { 6 } else { 0 }, Relaxed);
+/// A process starts at its type's niceness, whatever thread spawned it.
+pub fn nice_reset(program: &str, kind: u32) {
+    KIND.store(kind, Relaxed);
+    NICE_BASE.store(base_of(program, kind), Relaxed);
     NICE.with(|c| c.set(i32::MIN));
-    nice(0);
+    nice(main_qos());
+}
+fn base_of(program: &str, kind: u32) -> i32 {
+    if kind == 0x500 || program.contains(".appex/") && !program.contains("/com.apple.WebKit.") { 6 } else { 0 }
 }
 
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
@@ -94,8 +130,10 @@ pub fn create(a: [u64; 8]) -> Result<u64, i32> {
     let port = crate::ipc::thread_port();
     let flags = (a[4] & !0x2000_0000) | 0x1000_0000; // not SUSPENDED; TSD_BASE_SET
     let r = Regs { x: [a[3], port as u64, a[0], a[1], a[2], flags], x18: a[3] + TSD_OFFSET.load(Relaxed), sp: a[2], pc: START.load(Relaxed) };
-    let qos = if a[4] & 0x0800_0000 != 0 { qos_of(a[4] & 0xff_ffff) } else { 0 }; // PTHREAD_START_QOSCLASS
-    spawn(r, port, Box::new(move || nice(qos)))?;
+    // PTHREAD_START_SETSCHED with a priority, or PTHREAD_START_QOSCLASS.
+    let fixed = (a[4] & 0x0200_0000 != 0).then(|| nice_of_pri((a[4] & 0xffff) as i32));
+    let qos = if fixed.is_none() && a[4] & 0x0800_0000 != 0 { qos_of(a[4] & 0xff_ffff) } else { 0 };
+    spawn(r, port, qos, fixed, Box::new(|| {}))?;
     Ok(a[3])
 }
 
@@ -155,12 +193,13 @@ pub fn free_stack(base: u64) {
     match t { Some(t) => IDLE.lock().unwrap().push(t), None => { vm::release(base, stack_size()); } }
 }
 
-/// Starts a kevent thread with n events at list; its stack begins below the message area.
-pub fn start_kevent(base: u64, list: u64, n: u64, kind: u64, init: Box<dyn FnOnce() + Send>) {
-    // Default QoS (4), NEWSPI | PRIO_QOS, KEVENT and maybe WORKLOOP; the stack starts below the message area.
+/// Starts a kevent thread with n events at list; its stack begins below the message area. `pp`: the
+/// priority its workloop asked for, 0 for none.
+pub fn start_kevent(base: u64, list: u64, n: u64, kind: u64, pp: u64, init: Box<dyn FnOnce() + Send>) {
+    // NEWSPI | PRIO_QOS, KEVENT and maybe WORKLOOP; the stack starts below the message area.
     let sp = (list - (32 << 10)) & !15;
     // The event manager carries no QoS.
-    let qos = if kind & 0x0010_0000 != 0 { 0 } else { 0x0000_4000 | 4 };
+    let qos = if kind & 0x0010_0000 != 0 { 0 } else { 0x0000_4000 | match qos_of(pp) { 0 => 4, q => q as u64 } };
     if start(base, 0x0004_0000 | qos | kind, list, n, sp, init).is_err() { log("androk: kevent thread failed"); }
 }
 
@@ -173,26 +212,32 @@ fn start(base: u64, flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce
     let port = crate::ipc::thread_port();
     let me = pthread_of(base);
     let r = Regs { x: [me, port as u64, base + vm::PAGE, list, flags | TSD_BASE_SET, n], x18: me + TSD_OFFSET.load(Relaxed), sp, pc: WQ_START.load(Relaxed) };
-    spawn(r, port, init)
+    spawn(r, port, (flags & 0xff) as u32, None, init)
 }
 
-fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
+fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> {
     // The guest's TSD holds its own thread port, as XNU writes it.
     unsafe { *((r.x18 + PORT_OFFSET.load(Relaxed)) as *mut u32) = port };
     let base = r.x[2].wrapping_sub(vm::PAGE);
     let wq = r.pc == WQ_START.load(Relaxed);
+    THREADS.lock().unwrap().insert(port, (0, fixed));
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
         // Linux passes the maker's niceness on.
         NICE.with(|c| c.set(i32::MIN));
-        nice(if wq { (r.x[4] & 0xff) as u32 } else { 0 });
+        {
+            let mut t = THREADS.lock().unwrap();
+            let t = t.entry(port).or_default();
+            t.0 = unsafe { libc::gettid() };
+            set_nice(t.1.unwrap_or(nice_of(qos)));
+        }
         if wq { BASE.with(|b| b.set(base)); }
         init();
         // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
         unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
         super::altstack();
         unsafe { enter(&r) }
-    }).map(|_| ()).map_err(|_| 35) // EAGAIN
+    }).map(|_| ()).map_err(|_| { THREADS.lock().unwrap().remove(&port); 35 }) // EAGAIN
 }
 
 /// bsdthread_terminate(stack, size, port, sem) and the end of a workqueue thread.
@@ -227,6 +272,7 @@ fn exit_thread() -> ! {
     if unsafe { libc::gettid() == libc::getpid() } {
         loop { unsafe { libc::pause() }; } // the main thread: exiting it would leave a zombie
     }
+    THREADS.lock().unwrap().remove(&port());
     super::kevent::thread_exited(port());
     // shortcut: the guest stack stays (libpthread keeps the pthread_t on it in its thread list) and so
     // do the host thread's stack and thread-locals; park workers when churn costs too much.
@@ -250,5 +296,19 @@ mod tests {
     fn qos_to_nice() {
         // user-interactive, background, none, the event manager
         for (pp, n) in [(0x2000, -4), (0x200, 6), (0, 0), (0x0200_2000, 0)] { assert_eq!(super::nice_of(super::qos_of(pp)), n, "{pp:#x}"); }
+    }
+    #[test]
+    fn policies_to_nice() {
+        // pthread_setschedparam(SCHED_FIFO, 55) as QuartzCore's render server does, real-time, back to normal, importance 16, unknown
+        for (id, a, n) in [(3616, [4, 1, 55], Some(-6)), (3616, [1, 1, 31], Some(0)), (3617, [2, 4, 1], Some(-6)), (3617, [1, 0, 0], Some(0)), (3617, [3, 1, 16], Some(-4)), (3617, [7, 1, 1], None)] {
+            assert_eq!(super::policy(id, a), n, "{id} {a:?}");
+        }
+    }
+    #[test]
+    fn who_goes_last() {
+        for (p, kind, n) in [("/usr/libexec/lsd", 0x600, 0), ("/usr/libexec/x", 0x500, 6), ("/A.app/PlugIns/B.appex/B", 0x100, 6),
+            ("/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent", 0x100, 0)] {
+            assert_eq!(super::base_of(p, kind), n, "{p}");
+        }
     }
 }

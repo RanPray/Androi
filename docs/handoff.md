@@ -1229,3 +1229,40 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
   and `pending` took the kernel lock: launchd alone has about a thousand. All tasks queued on
   that one lock. `pending` now reads the queue head without the lock (a hint; the receive
   checks again under it).
+
+## Dec 22: from "boots but lags and freezes" to smooth in CI
+
+The phone (Poco F7) reached the Home Screen, but it lagged, froze and closed apps. Since then CI boots
+iOS to the Home Screen on the GPU path and touches it, so most causes were found without the phone.
+
+**The UI test** (`tools/ui_test.py`, jobs `ui` at 60 Hz and `ui-120`, artifacts `ui-test`, `ui-test-120`).
+It plays the app's part: GPU host on lavapipe (`tools/gpu-linux`), panel socket for touches (`IDTC`) and
+buttons (`IDKY`). Each step keeps a picture, a strip of the first frames and, in `steps.txt`, how long the
+first picture took and the longest gap. The jobs may fail without failing the run: read `steps.txt`. Its GPU is
+software: one frame of a big blur takes 1 to 2 s there, so gaps of about a second while an app opens are its limit.
+`sched-*.txt.gz` holds every sleep and wake-up of a window (unlock, pages, home) with stacks;
+`ANDROK_DUMP_FOR=name:secs` prints a process's threads, `ANDROK_OSLOG_FOR=a,b` its os_log lines.
+
+**What it was**, in the order found:
+
+| Seen | Cause | Commit |
+|---|---|---|
+| Every frame late | iOS surfaces copied by the CPU; SwapEnd waited for the GPU; no glass times | 826dc13, 8e42696 |
+| Screen stands still while touches come in | a port could be in one port set only, so a run loop with a second mode was never woken again; each message also woke the event poller | f1b6f94, a1d0134, 06ccbfd |
+| Compositor restarts | big layer commits aborted backboardd; memory entries never gave pages back | e8d19fe |
+| Apps do not open | 256 processes were not enough for iOS's widgets; idle extensions never ended | 78eb0ea |
+| Widgets and other extensions abort | `sandbox_container_path_for_pid` failed for them | 78eb0ea, e3db70f |
+| Web pages die (signal 4) | `MAP_JIT` memory was private to the mapping, WebKit maps it twice | e3db70f |
+| Animations start 0.5 s late | QuartzCore's fences end with MACH_NOTIFY_NO_SENDERS, which was never sent | 0596105 |
+| CPU busy when idle | 200 quiet processes each looked at everything they wait for four times a second; the commpage's quiescent counter stood still, so every `dispatch_once` stayed slow; no CPU features told | 4318b37 |
+| Control Center and volume freeze | libMobileGestalt waited for ever for a network card with `local-mac-address`; mediaremoted never checked in | 060db13 |
+| cfprefsd 10 s late, each time | fseventsd without `/dev/fsevents` sleeps and never says it is ready | 8ec1966 |
+| Widgets stay grey | our own fallback failed nine of SpringBoard's requests to chronod | a401ea1 |
+| No time in the status bar | SpringBoard hides it until lockdownState is "activated" | 06c414e |
+
+**Refresh rate**: Settings, Display (file `data/refresh`, 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
+iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for twice that rate, at most 120.
+
+**App side of a frame** (`rust/src/display.rs`): the GPU host hands over an AHardwareBuffer, the app puts it on a
+SurfaceControl layer, SurfaceFlinger's present fence gives the glass time, which goes back to iOS as the swap's
+time. CI cannot run this part; only the phone does.
