@@ -1,21 +1,37 @@
 #!/bin/sh
-# Builds AndroiAudio.driver for iOS (arm64e) on a Mac with Xcode: out/AndroiAudio.driver,
-# which goes into the root's /Library/Audio/Plug-Ins/HAL. After iDroid's scripts/build-audio.sh.
+# Builds out/AndroiAudio.driver for iOS (arm64e) with clang and lld; no Mac and no Xcode. It goes
+# into the root's /Library/Audio/Plug-Ins/HAL.
 set -eu
 cd "$(dirname "$0")"
-SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 B=out/AndroiAudio.driver
 rm -rf out && mkdir -p "$B"
-# The iOS SDK lacks AudioServerPlugIn.h and the macOS headers it includes: take every CoreAudio
-# header the iOS SDK does not have from the macOS SDK.
-MAC=$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers
-IOS=$SDK/System/Library/Frameworks/CoreAudio.framework/Headers
-mkdir -p out/inc/CoreAudio
-for h in "$MAC"/*.h; do [ -e "$IOS/$(basename "$h")" ] || cp "$h" out/inc/CoreAudio/; done
-ls out/inc/CoreAudio
-xcrun clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min=${IOS_MIN:-16.0} -Iout/inc -O1 -Wall -Wno-unused-parameter \
-    -bundle -framework CoreFoundation -framework CoreAudio -lobjc AndroiAudio.c -o "$B/AndroiAudio"
-# dyld loads nothing unsigned; an ad hoc signature does.
-codesign -f -s - "$B/AndroiAudio"
+clang -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -nostdlibinc -O2 -Wall -Werror \
+    -Wno-unused-parameter -Wno-multichar -Wno-four-char-constants -c AndroiAudio.c -o out/driver.o
+
+# What the libraries export, as far as the driver uses it.
+lib() {
+    cat > "out/$1.tbd" <<TBD
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '$2'
+exports:
+  - targets:         [ arm64-ios ]
+    symbols:         [ $(echo "$3" | tr -s ' \n' ',,' | sed 's/^,//;s/,$//;s/,/, /g') ]
+...
+TBD
+}
+lib libSystem /usr/lib/libSystem.B.dylib "___error ___stack_chk_fail ___stack_chk_guard __os_log_impl
+    _close _dlopen _mach_absolute_time _mach_timebase_info _memcpy _memset _nanosleep _open _os_log_create
+    _os_log_type_enabled _poll _pthread_create _pthread_detach _pthread_mutex_lock _pthread_mutex_unlock
+    _pthread_once _read _setsockopt _signal _strncmp _sysctlbyname _write dyld_stub_binder"
+lib libobjc /usr/lib/libobjc.A.dylib "_objc_getClass _objc_msgSend _sel_registerName"
+lib CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFoundation "_CFDictionaryGetTypeID
+    _CFDictionaryGetValue _CFEqual _CFGetTypeID _CFNumberGetTypeID _CFNumberGetValue _CFPreferencesCopyAppValue
+    _CFRelease _CFUUIDCreateFromUUIDBytes _CFUUIDGetConstantUUIDWithBytes ___CFConstantStringClassReference"
+
+LD=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
+"$LD" -arch arm64 -platform_version ios 18.0 18.0 -bundle -fixup_chains -adhoc_codesign \
+    out/driver.o out/CoreFoundation.tbd out/libobjc.tbd out/libSystem.tbd -o "$B/AndroiAudio"
+python3 arm64e.py "$B/AndroiAudio"
 cp Info.plist "$B/"
-ls -la "$B"

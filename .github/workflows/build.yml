@@ -211,25 +211,6 @@ jobs:
           # iDroid's bundle: a failure leaves it out, not the drivers above.
           (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
-  # The sound driver needs Apple's SDK. Nothing waits for this job: its result is committed by hand to
-  # rust/ios-drivers/Library/Audio/Plug-Ins/HAL, as the Metal bundle is.
-  audio-driver:
-    if: ${{ github.ref == 'refs/heads/androk-dev' && !inputs.only }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - id: cache
-        uses: actions/cache@v4
-        with:
-          path: androaudio/out/AndroiAudio.driver
-          key: audio-driver-${{ hashFiles('androaudio/*') }}
-      - if: steps.cache.outputs.cache-hit != 'true'
-        run: IOS_MIN=18.0 androaudio/build.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: audio-driver
-          path: androaudio/out/AndroiAudio.driver
-
   # iOS without a phone: boots to the Home Screen with the app's GPU host on lavapipe, touches it
   # over the panel socket, keeps screenshots and delays (tools/ui_test.py, artifact ui-test).
   # Nothing waits for it.

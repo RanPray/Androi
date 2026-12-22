@@ -145,7 +145,7 @@ def boot(n, gpu):
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
-               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Camera.app:10")
+               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
@@ -293,7 +293,8 @@ def wait_ui(scr, p, t0):
 
 def typing(scr, p, n):
     """Types "hi" where iOS asks for text: the search of the Home Screen, then a new note."""
-    for name, way in (("search", [(207, 745)]), ("note", [(159, 417), (207, 781), (380, 845)])):
+    # Past "Speed up your typing" (over the keyboard once), the welcome of Notes and its iCloud alert.
+    for name, way in (("search", [(207, 745), (207, 851)]), ("note", [(159, 417), (207, 781), (140, 503), (380, 845)])):
         for i, (x, y) in enumerate(way):
             step(scr, p, f"b{n}-{name}-{i}", x, y, quiet=6)
         # The QWERTY keyboard of a screen 414 points wide.

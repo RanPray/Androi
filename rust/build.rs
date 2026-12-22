@@ -1,6 +1,6 @@
-//! The iOS drivers that go into the root at each boot (AndroiGPU.bundle, AndroiAudio.driver),
-//! built on macOS in CI and put in `ios-drivers/` (a copy of the root's layout) before the app
-//! is built. Without them the app is built without, and iOS has no GPU driver or speaker.
+//! The iOS drivers that go into the root at each boot: `ios-drivers/`, a copy of the root's layout,
+//! with the Metal bundle (built on macOS) and AndroiAudio.driver (androaudio/build.sh, any Linux).
+//! Without them the app is built without, and iOS has no GPU driver or speaker.
 use std::path::Path;
 
 fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
