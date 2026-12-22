@@ -80,6 +80,7 @@ pub fn boot(androk: PathBuf) {
         let root = dir().join("root");
         install_drivers(&root);
         disable_daemons(&root);
+        if let Err(e) = prune_launchd(&root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
         first_boot_done(&root);
         stage_system_apps(&root);
         // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
@@ -241,6 +242,60 @@ fn disable_daemons(root: &std::path::Path) {
     let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join("disabled.plist"), format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>{labels}</dict></plist>\n")).is_ok();
     if !ok { prep_log("disabled daemons: not written"); }
+}
+
+fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
+    list.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).collect()
+}
+
+/// Rewrites launchd's job cache so that a boot starts the core daemons only: the disabled jobs go,
+/// and the rest lose what starts them early (about 300 of 628 jobs), keeping their Mach services,
+/// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
+/// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
+fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
+    const PRUNED: &str = "1";
+    let dir = root.join("System/Library/xpc");
+    let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
+    if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
+    let e = |e: std::io::Error| e.to_string();
+    if !orig.exists() {
+        let tmp = dir.join("launchd.plist.tmp");
+        std::fs::copy(&cache, &tmp).map_err(e)?;
+        std::fs::rename(&tmp, &orig).map_err(e)?;
+    }
+    let mut doc = plist::Value::from_file(&orig).map_err(|e| e.to_string())?;
+    let jobs = doc.as_dictionary_mut().and_then(|d| d.get_mut("LaunchDaemons")?.as_dictionary_mut()).ok_or("no LaunchDaemons")?;
+    let all = jobs.len();
+    let on_demand = prune_jobs(jobs);
+    let left = jobs.len();
+    let tmp = dir.join("launchd.plist.tmp");
+    doc.to_file_binary(&tmp).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &cache).map_err(e)?;
+    std::fs::write(&stamp, PRUNED).map_err(e)?;
+    prep_log(&format!("launchd jobs: {left} of {all} kept, {on_demand} now start on demand"));
+    Ok(())
+}
+
+/// How many jobs start on demand now and did not before.
+fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
+    let (off, kept) = (labels(include_str!("disabled-daemons.txt")), labels(include_str!("kept-daemons.txt")));
+    let label = |j: &plist::Value| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()).unwrap_or("").to_owned();
+    jobs.retain(|_, j| { let l = label(j); kept.contains(&*l) || !off.contains(&*l) });
+    let mut n = 0;
+    for (_, j) in jobs.iter_mut() {
+        let l = label(j);
+        let Some(j) = j.as_dictionary_mut().filter(|_| !kept.contains(&*l)) else { continue };
+        let mut early = false;
+        for key in ["RunAtLoad", "KeepAlive", "LaunchEvents"] {
+            // Alerts set before a restart come from these two's own stores; weatherd wakes by its events.
+            let stays = matches!((&*l, key), ("com.apple.remindd" | "com.apple.mobiletimerd", "RunAtLoad") | ("com.apple.weatherd", "LaunchEvents"));
+            early |= !stays && j.remove(key).is_some();
+        }
+        // Gated on a separate APFS data volume, which Androi's root has not; iPhone Storage needs it.
+        if l == "com.apple.spaceattributiond" { j.remove("_LimitLoadToDeviceTree"); }
+        n += early as usize;
+    }
+    n
 }
 
 /// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices at each boot.
@@ -446,6 +501,25 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pruned_jobs_start_on_demand() {
+        let dir = std::env::temp_dir().join(format!("androi-prune-{}", std::process::id()));
+        let xpc = dir.join("System/Library/xpc");
+        std::fs::create_dir_all(&xpc).unwrap();
+        let job = |l: &str| format!("<key>/{l}.plist</key><dict><key>Label</key><string>{l}</string><key>RunAtLoad</key><true/><key>MachServices</key><dict><key>{l}</key><true/></dict></dict>");
+        std::fs::write(xpc.join("launchd.plist"), format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>LaunchDaemons</key><dict>{}{}{}</dict></dict></plist>",
+            job("com.apple.SpringBoard"), job("com.apple.watchdogd"), job("com.apple.siriinferenced"))).unwrap();
+        for _ in 0..2 {
+            super::prune_launchd(&dir).unwrap();
+            let v = plist::Value::from_file(xpc.join("launchd.plist")).unwrap();
+            let jobs = v.as_dictionary().unwrap()["LaunchDaemons"].as_dictionary().unwrap();
+            let runs = |l: &str| jobs.get(&format!("/{l}.plist")).map(|j| j.as_dictionary().unwrap().contains_key("RunAtLoad"));
+            assert_eq!((runs("com.apple.SpringBoard"), runs("com.apple.watchdogd"), runs("com.apple.siriinferenced")), (Some(true), None, Some(false)));
+            assert!(jobs["/com.apple.siriinferenced.plist"].as_dictionary().unwrap().contains_key("MachServices"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn timezone_utc_link_is_reset_each_boot() {
         let root = std::env::temp_dir().join(format!("androi-tz-{}", std::process::id()));

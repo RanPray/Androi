@@ -1,0 +1,45 @@
+# launchd labels that keep their firmware start conditions (RunAtLoad, KeepAlive, LaunchEvents).
+# Every other daemon starts when a client asks for its Mach service.
+# From iDroid's tools/fwprep/launchd.go (launchdCoreKeepLabels, launchdEagerLabels, GPL-3.0-or-later).
+com.apple.SpringBoard
+com.apple.backboardd
+com.apple.runningboardd
+com.apple.logd
+com.apple.UserEventAgent-System
+com.apple.containermanagerd
+com.apple.configd
+com.apple.distnoted.xpc.daemon
+com.apple.fseventsd
+com.apple.mobile.keybagd
+com.apple.mobile.usermanagerd
+com.apple.MobileFileIntegrity
+com.apple.powerd
+com.apple.powerexceptionsd
+com.apple.timed
+com.apple.syslogd
+com.apple.securityd
+com.apple.tccd
+com.apple.trustd
+com.apple.notifyd
+com.apple.cfprefsd.xpc.daemon.system
+com.apple.lsd
+com.apple.mDNSResponder.reloaded
+com.apple.audiomxd
+com.apple.iconservices.iconservicesagent
+com.apple.pluginkit.pkd
+com.apple.fonts.fontservicesd
+com.apple.filesystems.apfs_iosd
+com.apple.ClarityBoard
+com.apple.checkerboard
+com.apple.devicerecoveryassistant
+com.apple.dhcp6d
+com.apple.sntpd
+com.apple.bluetoothd
+com.apple.wifid
+com.apple.WirelessRadioManager
+com.apple.PerfPowerServices
+com.apple.seld
+com.apple.aonsensed
+com.apple.chronod
+# Its program is Androi's lsrebuild (ios.rs, LSREBUILD).
+com.apple.peakpowermanagerd

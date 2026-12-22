@@ -377,7 +377,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         26 => new_port(), // mach_reply_port
         50 => u64::from(crate::ipc::new_special_reply_port()), // thread_get_special_reply_port
         100 => iokit_trap(a),
-        27 => super::thread::port() as u64,
+        27 => { let p = super::thread::port(); ipc::add_send_refs(p, 1); p as u64 } // a ref each time: callers deallocate it
         28 => ipc::TASK as u64,
         29 => ipc::HOST as u64,
         // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
@@ -394,7 +394,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         11 => { if a[3] != 0 { unsafe { *(a[3] as *mut i32) = 0 } }; OK }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
-        16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; OK } // port allocate, construct(context)
+        // construct's options: {flags, limits}; MPO_INSERT_SEND_RIGHT (0x10) adds a send right.
+        16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; if n == 24 && a[1] != 0 && unsafe { *(a[1] as *const u32) } & 0x10 != 0 { ipc::add_send_refs(p as u32, 1); } OK } // port allocate, construct(context)
         19 => { // mod_refs(task, name, right, delta): drop or add send rights, destroy receive right
             let delta = a[3] as i32;
             match (a[2], delta) {
@@ -402,6 +403,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
                 (0, d) if d > 0 => ipc::add_send_refs(a[1] as u32, d as u32),
                 (1, d) if d < 0 => ipc::destroy_receive(a[1] as u32),
                 (2, -1) => ipc::drop_send_once(a[1] as u32),
+                (3, d) if d < 0 => ipc::destroy_set(a[1] as u32),
+                (4, d) if d < 0 => { for _ in 0..(-(d as i64)).min(0x10000) { ipc::release_send(a[1] as u32); } } // dead name
                 _ => {}
             }
             OK
@@ -416,7 +419,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             ipc::release_send(a[1] as u32);
             OK
         }
-        21 => OK, // insert_right
+        21 => { if a[1] == a[2] && matches!(a[3], 19 | 20) { ipc::add_send_refs(a[1] as u32, 1); } OK } // insert_right(task, name, right, disposition): copy, make send
         // Mach semaphores: signal, signal_all, signal_thread, wait, wait_signal, timedwait, timedwait_signal.
         33 | 35 => ipc::sem_signal(a[0] as u32, false),
         34 => ipc::sem_signal(a[0] as u32, true),
@@ -439,7 +442,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         // mk_timer: a port that gets a message at the armed time. Each arm or cancel bumps the
         // timer's generation; a sleeping arm whose generation is gone does nothing.
         91 => new_port(),
-        92 | 94 => { timer_gen(a[0] as u32); OK }
+        92 | 94 => { timer_gen(a[0] as u32); if n == 92 { ipc::destroy_receive(a[0] as u32); } OK } // destroy, cancel
         93 | 95 => { // mk_timer_arm(name, deadline), mk_timer_arm_leeway(name, flags, deadline, leeway): leeway ignored
             let (name, deadline) = (a[0] as u32, if n == 95 { a[2] } else { a[1] });
             let g = timer_gen(name);

@@ -346,6 +346,20 @@ jobs:
           if [ -d iosroot ]; then
             mkdir -p iosroot/private/var/db/com.apple.xpc.launchd
             { echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'; grep -v '^#' rust/src/disabled-daemons.txt | grep . | sed 's|.*|<key>&</key><true/>|'; echo '</dict></plist>'; } > iosroot/private/var/db/com.apple.xpc.launchd/disabled.plist
+            # And the jobs it leaves to start on demand (ios.rs, prune_launchd).
+            python3 - <<'PY'
+          import plistlib
+          p = 'iosroot/System/Library/xpc/launchd.plist'
+          names = lambda f: {l.strip() for l in open(f) if l.strip() and l[0] != '#'}
+          off, kept = names('rust/src/disabled-daemons.txt'), names('rust/src/kept-daemons.txt')
+          d = plistlib.load(open(p, 'rb'))
+          jobs = {k: j for k, j in d['LaunchDaemons'].items() if j.get('Label') in kept or j.get('Label') not in off}
+          for j in jobs.values():
+              if j.get('Label') not in kept:
+                  for k in ('RunAtLoad', 'KeepAlive', 'LaunchEvents'): j.pop(k, None)
+          d['LaunchDaemons'] = jobs
+          plistlib.dump(d, open(p, 'wb'), fmt=plistlib.FMT_BINARY)
+          PY
           fi
           # Stage 3: launchd (pid 1 of the ramdisk) and a daemon, with a trace tail each.
           for cmd in "/sbin/launchd" "/usr/sbin/syslogd"; do
