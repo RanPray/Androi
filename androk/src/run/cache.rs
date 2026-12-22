@@ -66,10 +66,11 @@ const CODE: [(u64, u32, u32); 16] = [
     (0x1_a865_50d4, 0xd100_c3ff, 0xd65f_03c0),
     // SpringBoard's own choice of setup mode has two more reasons (a device to activate, one to
     // migrate): its cbz over the "no reason" exit becomes a branch to that exit. And
-    // SBLockdownManager's "to activate" (state != activated, cset w0, ne) is no: there is no
-    // activation for an emulated device, whose fuses already say so (iokit.rs, chosen).
+    // SBLockdownManager's lockdownState (ldr w0, [x0, #8]) is 2, activated: there is no
+    // activation for an emulated device, whose fuses already say so (iokit.rs, chosen). With any
+    // other state SpringBoard also hides the status bar's time.
     (0x1_d896_a43c, 0x3400_00e0, 0x1400_0004),
-    (0x1_d881_4ba8, 0x1a9f_07e0, 0x5280_0000),
+    (0x1_d881_4bc8, 0xb940_0800, 0x5280_0040),
     // libsystem_kernel's mach_absolute_time: the commpage says "no user clock" (a phone's counter
     // is not 24 MHz), so each call would trap. It reads the counter and scales it as
     // commpage::absolute_time does (x3 is the commpage's 0x088; the factors are at SCALE):
