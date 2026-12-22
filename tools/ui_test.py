@@ -142,7 +142,7 @@ def boot(n, gpu):
     # What the app tells iOS's daemons with a GPU (rust/src/ios.rs).
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", "PosterBoard.app"), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="",
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer"),
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "PosterBoard.app:20"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")

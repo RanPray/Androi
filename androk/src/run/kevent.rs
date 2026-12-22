@@ -434,12 +434,21 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
     0
 }
 
+/// The events a thread had out may fire again.
+fn back(s: &mut State, mine: Vec<(i64, u64)>) {
+    for (kq, id) in mine {
+        if let Some(k) = s.kqs.get_mut(&home(kq)).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
+    }
+}
+
 /// Whether the knote has something, and its event (data filled in).
 /// The event manager lane of the workqueue (after iDroid's kevent.cpp): XNU hands knotes whose
 /// qos has _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG to a thread with WQ_FLAG_THREAD_EVENT_MANAGER, and
 /// only that thread programs libdispatch's timers.
 const MGR: i64 = -2;
 fn is_manager(k: &Knote) -> bool { k.ev.qos & 0x0200_0000 != 0 }
+/// The queue whose list holds a lane's knotes.
+fn home(kq: i64) -> i64 { if kq == MGR { -1 } else { kq } }
 
 /// Ports already reported as holding a message their MACHPORT knote could not take.
 static BLOCKED: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
@@ -524,7 +533,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
     let mut out = Vec::new();
     // MGR: the workqueue's event manager knotes (qos with the manager flag), for the manager thread only.
     let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
-    let kq = if kq == MGR { -1 } else { kq };
+    let kq = home(kq);
     let Some(list) = s.kqs.get_mut(&kq) else { return out };
     refresh(list);
     let mut i = 0;
@@ -768,7 +777,7 @@ pub fn returned(changes: u64, n: u64) {
     let s = g.get_or_insert_with(State::default);
     let kq = LOOP.with(|l| l.replace(0));
     let serving = kq;
-    let kq = match kq { 0 | MGR => -1, kq => kq };
+    let kq = if kq == 0 { -1 } else { home(kq) };
     let mut changed = false;
     for i in 0..n.min(64) {
         let mut e = read(374, changes + i * 72);
@@ -785,10 +794,7 @@ pub fn returned(changes: u64, n: u64) {
         }
     }
     s.serving.remove(&serving);
-    let mine = MINE.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    for (kq, id) in mine {
-        if let Some(k) = s.kqs.get_mut(&kq).and_then(|l| l.iter_mut().find(|k| k.id == id)) { k.inflight = false; }
-    }
+    back(s, MINE.with(|m| std::mem::take(&mut *m.borrow_mut())));
     // The poller left this queue out while the thread had it.
     let now = Instant::now();
     let look = changed || s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| calls(k, now)));
@@ -849,6 +855,20 @@ mod workloop_tests {
         let got = collect(&mut s, 9, 1, &mut buf, &mut left, false);
         assert_eq!(got.iter().map(|(e, _)| (e.ident, e.filter, e.fflags)).collect::<Vec<_>>(), [(1, USER, 0)]);
         assert!(collect(&mut s, 9, 1, &mut buf, &mut left, false).is_empty());
+    }
+
+    #[test]
+    fn the_manager_comes_each_time_it_is_poked() {
+        // libdispatch pokes it for every timer of a global queue; it came once, and dispatch_after never ran again.
+        let mut s = State::default();
+        change(&mut s, -1, Ev { ident: 1, filter: USER, flags: EV_ADD | EV_CLEAR, qos: 0x0200_0000, ..Ev::default() });
+        for _ in 0..3 {
+            change(&mut s, -1, Ev { ident: 1, filter: USER, fflags: 0x0100_0000, ..Ev::default() });
+            assert!(collect(&mut s, -1, 16, &mut 0, &mut 0, true).is_empty()); // no other thread may take it
+            let got = collect(&mut s, MGR, 16, &mut 0, &mut 0, true);
+            assert_eq!(got.len(), 1);
+            back(&mut s, got.iter().map(|(_, id)| (MGR, *id)).collect());
+        }
     }
 
     #[test]
