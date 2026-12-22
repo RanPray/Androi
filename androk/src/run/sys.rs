@@ -1019,12 +1019,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
-        5 | 398 if cstr(a[0])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
+        5 | 398 if matches!(cstr(a[0])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[0])? == crate::audio::VOLUME)? as i64),
         // The file system's event log. Without it fseventsd sleeps for good, and every process that asks
         // it to watch a folder (cfprefsd, configd, UserEventAgent) waits 10 s, one after the other.
         5 | 398 if cstr(a[0])? == b"/dev/fsevents" => host(unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) } as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
-        463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
+        463 | 464 if matches!(cstr(a[1])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[1])? == crate::audio::VOLUME)? as i64),
         // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
         522 => Err(ENOTSUP), // necp_session_open: no network policy sessions, as without the entitlement
         218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }

@@ -199,6 +199,16 @@ public class MainActivity extends NativeActivity {
                 android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.FLAG_SHOW_UI));
     }
 
+    /** "step max" of the phone's media volume, which iOS's volume follows and sets. */
+    public String mediaVolume() {
+        android.media.AudioManager a = getSystemService(android.media.AudioManager.class);
+        return a.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) + " " + a.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+    }
+
+    public void setMediaVolume(String step) {
+        getSystemService(android.media.AudioManager.class).setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Integer.parseInt(step), 0);
+    }
+
     /** "percent status plugged present temperature voltage mA mAh cycles" for iOS's battery, or null. After iDroid's BatteryLink. */
     public String battery() {
         Intent i = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));

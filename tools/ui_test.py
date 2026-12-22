@@ -12,6 +12,7 @@ each other, not with a phone. PERF=<perf> also tells which code ran while the pa
 (perf-pages.txt), and records who slept, where, and who woke them (sched-*.txt.gz). The end of
 steps.txt has the frame rates and crashes from androk's log.
 """
+import array
 import collections
 import glob
 import os
@@ -27,6 +28,7 @@ import zlib
 
 ANDROK, ROOT, OUT = sys.argv[1:4]
 PANEL = os.path.abspath(os.path.join(OUT, "panel.sock"))
+AUDIO = os.path.abspath(os.path.join(OUT, "audio.sock"))
 W, H = 414.0, 896.0  # the XR's points: steps give positions in these
 BOOT_S = 240
 
@@ -143,7 +145,7 @@ def boot(n, gpu):
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
@@ -291,6 +293,43 @@ def wait_ui(scr, p, t0):
     return False
 
 
+class Speaker:
+    """The app's end of iOS's sound (rust/src/sound.rs): how much came, how loud, and iOS's volumes."""
+
+    def __init__(self, p):
+        self.p, self.sock, self.frames, self.peak, self.volumes = p, None, 0, 0, []
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while self.p.poll() is None:
+            try:
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.connect(AUDIO)
+                f = self.sock.makefile("rb")
+                while len(n := f.read(4)) == 4:
+                    b = f.read(struct.unpack("<I", n)[0])
+                    if len(b) == 8 and b[:4] == b"IDVL":
+                        self.volumes.append(round(struct.unpack("<f", b[4:])[0], 3))
+                    elif b[:4] != b"IDAU":
+                        x = array.array("h", b[:len(b) // 2 * 2])
+                        self.frames += len(x) // 2
+                        self.peak = max(self.peak, max(x), -min(x))
+            except OSError:
+                pass
+            time.sleep(0.5)
+
+    def volume(self, v):
+        """The phone's media volume."""
+        try:
+            self.sock.sendall(b"IDVL" + struct.pack("<f", v))
+        except OSError as e:
+            say(f"volume {v}: not sent ({e})")
+
+    def heard(self, name):
+        say(f"{name}: {self.frames / 48000:.1f} s of sound, peak {self.peak} of 32767, volumes from iOS {self.volumes}")
+        self.frames, self.peak, self.volumes = 0, 0, []
+
+
 def typing(scr, p, n):
     """Types "hi" where iOS asks for text: the search of the Home Screen, then a new note."""
     # Past "Speed up your typing" (over the keyboard once), the welcome of Notes and its iCloud alert.
@@ -313,6 +352,7 @@ def main():
         host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
         p = boot(n, gpu)
+        speaker = Speaker(p)
         try:
             if not wait_ui(scr, p, t0):
                 return 1
@@ -320,10 +360,18 @@ def main():
             scr.shot(f"boot{n}")
             sleeps("unlock", 7)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
+            speaker.heard(f"b{n}-unlock")
             typing(scr, p, n)
+            speaker.heard(f"b{n}-typing")
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
+            speaker.heard(f"b{n}-volume")
+            # The phone's volume goes to iOS: a quarter, then a press makes it 0.313.
+            speaker.volume(0.25)
+            time.sleep(3)
+            step(scr, p, f"b{n}-volume-2", 0, 0, key=0xE9, limit=8)
+            speaker.heard(f"b{n}-volume-2")
             if os.environ.get("ONLY"):
                 continue
             perf = profile("pages", 12)

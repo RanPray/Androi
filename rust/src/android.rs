@@ -95,6 +95,13 @@ pub fn pick_driver(dir: &str) { call_s(jni_str!("pickDriver"), dir); }
 pub fn picked_driver() -> Option<String> { get_s(jni_str!("pickedDriver")) }
 /// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
+/// The phone's media volume: its step and the highest one.
+pub fn media_volume() -> Option<(i32, i32)> {
+    let s = get_s(jni_str!("mediaVolume"))?;
+    let (step, max) = s.split_once(' ')?;
+    Some((step.parse().ok()?, max.parse().ok()?))
+}
+pub fn set_media_volume(step: i32) { call_s(jni_str!("setMediaVolume"), &step.to_string()); }
 /// The phone's own volume, while iOS is not on screen.
 pub fn volume(up: bool) { call_s(jni_str!("volume"), if up { "up" } else { "down" }); }
 pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }
