@@ -1204,7 +1204,15 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(0)
         }
         460 => ok(0), // coalition_ledger
-        105 => ok(0), // setsockopt: shortcut: options are not passed to the host socket yet
+        // setsockopt: SO_REUSEADDR and IPV6_V6ONLY reach the host socket. launchd binds lockdownd's IPv6 port and
+        // then the same IPv4 one: without V6ONLY the second bind failed, Linux calls a socket that never
+        // listened ready for ever, and lockdownd tried to accept thousands of times a second.
+        // shortcut: the other options are accepted and not passed on
+        105 => {
+            let (level, name) = match (a[1], a[2]) { (0xffff, 4) => (libc::SOL_SOCKET, libc::SO_REUSEADDR), (41, 27) => (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY), _ => return ok(0) };
+            if a[4] < 4 { return Err(EINVAL); }
+            host(unsafe { libc::setsockopt(fd, level, name, a[3] as _, 4) } as i64)
+        }
         // Extended attributes; options bit 1 is XATTR_NOFOLLOW.
         234 => getxattr(&fs().host(cstr(a[0])?, a[5] & 1 == 0)?, a[1], a[2], a[3], a[4]),
         235 => getxattr(&fd_path(fd)?, a[1], a[2], a[3], a[4]),
