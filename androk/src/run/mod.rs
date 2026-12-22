@@ -2,7 +2,7 @@
 //! the seccomp filter and the SIGSYS handler, and jump in. Every `svc #0x80` the guest makes then
 //! comes back as SIGSYS and is answered by `sys`. The design follows iDroid's ikernel (GPL-3.0).
 
-mod commpage;
+pub mod commpage;
 mod sys;
 mod thread;
 mod kevent;

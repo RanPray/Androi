@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 7] = [
+const CODE: [(u64, u32, u32); 16] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -64,6 +64,24 @@ const CODE: [(u64, u32, u32); 7] = [
     (0x1_a865_4bcc, 0xd102_03ff, 0xd65f_03c0),
     (0x1_a865_50d0, 0xd503_237f, 0x5280_0020),
     (0x1_a865_50d4, 0xd100_c3ff, 0xd65f_03c0),
+    // SpringBoard's own choice of setup mode has two more reasons (a device to activate, one to
+    // migrate): its cbz over the "no reason" exit becomes a branch to that exit. And
+    // SBLockdownManager's "to activate" (state != activated, cset w0, ne) is no: there is no
+    // activation for an emulated device, whose fuses already say so (iokit.rs, chosen).
+    (0x1_d896_a43c, 0x3400_00e0, 0x1400_0004),
+    (0x1_d881_4ba8, 0x1a9f_07e0, 0x5280_0000),
+    // libsystem_kernel's mach_absolute_time: the commpage says "no user clock" (a phone's counter
+    // is not 24 MHz), so each call would trap. It reads the counter and scales it as
+    // commpage::absolute_time does (x3 is the commpage's 0x088; the factors are at SCALE):
+    // isb; mrs x0, cntvct_el0; add x3, x3, #0xef8; ldp x1, x2, [x3]; umulh x2, x0, x2;
+    // madd x0, x0, x1, x2; ret
+    (0x1_d3a3_5e5c, 0x3940_2062, 0xd503_3fdf),
+    (0x1_d3a3_5e60, 0xf100_005f, 0xd53b_e040),
+    (0x1_d3a3_5e64, 0x5400_0360, 0x913b_e063),
+    (0x1_d3a3_5e68, 0xf100_085f, 0xa940_0861),
+    (0x1_d3a3_5e6c, 0x5400_0160, 0x9bc2_7c02),
+    (0x1_d3a3_5e70, 0xf100_0c5f, 0x9b01_0800),
+    (0x1_d3a3_5e74, 0x5400_0200, 0xd65f_03c0),
 ];
 
 fn code_patches(dir: &Path) -> Result<(), String> {

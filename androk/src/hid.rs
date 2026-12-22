@@ -63,6 +63,11 @@ fn enqueue(s: &Svc, data: &[u8]) {
     if tail == q[1].load(Acquire) { crate::ipc::kernel_notify(s.port); }
 }
 
+#[cfg(target_arch = "aarch64")]
+use crate::run::commpage::absolute_time as now;
+#[cfg(not(target_arch = "aarch64"))]
+fn now() -> u64 { 0 } // no guest runs here
+
 /// A touch from the app: finger 0..4, phase 0 down, 1 move, 2 up, 3 cancel; x, y 0..1.
 pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     if finger >= 5 || phase > 3 { return; }
@@ -76,10 +81,8 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     // kIOHIDDigitizerEvent*: range, touch, position, cancel.
     let change = if phase == 1 { 4 } else { 1 | 2 } | if phase == 3 { 1 << 7 } else { 0 };
     const OPT_RANGE: u32 = 1 << 16; const OPT_TOUCH: u32 = 1 << 17; const OPT_DISPLAY: u32 = 1 << 19; const ABSOLUTE: u32 = 1;
-    // mach_absolute_time (24 MHz, as commpage.rs); a queue's times never go back.
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    s.time = (t.tv_sec as u64 * 24_000_000 + t.tv_nsec as u64 * 3 / 125).max(s.time);
+    // mach_absolute_time; a queue's times never go back.
+    s.time = now().max(s.time);
     let sender = crate::iokit::reg()[s.node].id;
     // An IOHIDSystemQueueElement header (u64 timestamp, u64 sender, u32 options, u32 attribute
     // length, u32 event count), then the IOHIDDigitizerEventData (104 bytes each). iOS 18 reads

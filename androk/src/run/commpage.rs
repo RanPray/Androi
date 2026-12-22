@@ -7,9 +7,50 @@ use super::vm;
 pub const FREQ: u64 = 24_000_000;
 
 pub fn absolute_time() -> u64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    (t.tv_sec as u64) * FREQ + (t.tv_nsec as u64) * 3 / 125
+    let (int, frac) = scale(rate());
+    ticks(counter(), int, frac)
+}
+
+/// Where the commpage keeps scale()'s factors for the patched mach_absolute_time (cache.rs): a
+/// place XNU leaves empty.
+const SCALE: usize = 0xF80;
+const RATE: &str = "ANDROK_CNTFRQ";
+
+fn counter() -> u64 {
+    let v: u64;
+    unsafe { std::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+/// Ticks of FREQ per counter tick: the whole part, and the rest in 2^-64ths.
+fn scale(hz: u64) -> (u64, u64) { (FREQ / hz, (((FREQ % hz) as u128) << 64).div_euclid(hz as u128) as u64) }
+fn ticks(count: u64, int: u64, frac: u64) -> u64 { count.wrapping_mul(int).wrapping_add(((count as u128 * frac as u128) >> 64) as u64) }
+
+/// The counter's rate. The boot's first process measures it and hands it on: some phones' CNTFRQ_EL0
+/// is wrong (Exynos 2100, after iDroid's counter.cpp), and every process must scale alike.
+fn rate() -> u64 {
+    static HZ: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        if let Some(hz) = std::env::var(RATE).ok().and_then(|v| v.parse().ok()).filter(|&h| h != 0) { return hz; }
+        let said: u64;
+        unsafe { std::arch::asm!("mrs {}, cntfrq_el0", out(reg) said, options(nomem, nostack)) };
+        let sample = || {
+            // The counter between two clock reads, close together: a preemption is tried again.
+            loop {
+                let t = std::time::Instant::now();
+                let c = counter();
+                if t.elapsed().as_micros() < 50 { return (t, c); }
+            }
+        };
+        let (t0, c0) = sample();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (t1, c1) = sample();
+        let hz = ((c1 - c0) as f64 / (t1 - t0).as_secs_f64()) as u64;
+        let hz = if hz.abs_diff(said) <= hz / 200 { said } else { ((hz + 50_000) / 100_000 * 100_000).max(100_000) };
+        std::env::set_var(RATE, hz.to_string());
+        crate::ipc::log(&format!("androk: counter at {hz} Hz (CNTFRQ {said})"));
+        hz
+    })
 }
 
 fn capabilities(ncpu: u64, lse: bool) -> u64 {
@@ -39,7 +80,11 @@ pub fn install(lse: bool) -> Result<(), String> {
         put(0x034, &[ncpu as u8, ncpu as u8, ncpu as u8, 14]); // physical, logical, active CPUs, kernel page shift
         put(0x038, &mem.to_le_bytes());
         put(0x080, &0x07d34b9fu32.to_le_bytes()); // CPUFAMILY_ARM_VORTEX_TEMPEST (A12)
-        // No user-space timebase (0x090 = USER_TIMEBASE_NONE): mach_absolute_time traps, androk answers.
+        // No user-space timebase (0x090 = USER_TIMEBASE_NONE): dyld's own mach_absolute_time and
+        // mach_continuous_time trap, androk answers. libsystem_kernel's scales by itself (cache.rs).
+        let (int, frac) = scale(rate());
+        put(SCALE, &int.to_le_bytes());
+        put(SCALE + 8, &frac.to_le_bytes());
         let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
         let wall_us = now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000;
@@ -47,4 +92,25 @@ pub fn install(lse: bool) -> Result<(), String> {
         unsafe { libc::mprotect(a as _, vm::PAGE as usize, libc::PROT_READ) };
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_counter_second_is_a_second_of_ticks() {
+        for hz in [19_200_000, 24_000_000, 26_000_000, 13_000_000, 62_500_000, 1_000_000_000] {
+            let (int, frac) = scale(hz);
+            // Ten days up: within a tick a day.
+            assert!(ticks(hz * 864_000, int, frac).abs_diff(FREQ * 864_000) <= 10, "{hz}");
+        }
+    }
+    #[test]
+    fn absolute_time_runs_at_24_mhz() {
+        rate(); // measured outside the timed part
+        let (t, a) = (std::time::Instant::now(), absolute_time());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (b, d) = (absolute_time(), t.elapsed().as_secs_f64());
+        assert!(((b - a) as f64 / FREQ as f64 - d).abs() < 0.02, "{} in {d} s", b - a);
+    }
 }

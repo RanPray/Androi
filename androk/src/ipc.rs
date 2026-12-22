@@ -1556,7 +1556,9 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             Reply::simple(0, &[])
         }
         (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // inherit, behavior_set (and another task's deallocate)
-        (Kobj::Task, 4815 | 4816) => Reply::simple(1, &[]), // mach_vm_region(_recurse): KERN_INVALID_ADDRESS, no regions told
+        (Kobj::Task, 4815) => Reply::simple(1, &[]), // mach_vm_region_recurse: KERN_INVALID_ADDRESS, no regions told
+        (Kobj::Task, 4816) if kdata == me() => vm_region(msg),
+        (Kobj::Task, 4816) => Reply::simple(1, &[]),
         (Kobj::Task, 3229) => { // mach_port_set_context(name, context)
             let id = id_of(kdata, arg(msg, 0));
             if id != 0 { k().ports[id as usize].ctx = msg.get(36..44).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())); }
@@ -1779,19 +1781,41 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
 }
 
 /// The protection of the host mapping holding addr, from /proc/self/maps (0 when unmapped).
-fn prot_at(addr: u64) -> i32 {
+fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0, |r| r.2) }
+
+/// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
+/// PROT_NONE is a reservation, not a mapping.
+fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
-    for l in maps.lines() {
+    maps.lines().find_map(|l| {
         let mut f = l.split_whitespace();
-        let (Some(r), Some(perm)) = (f.next(), f.next()) else { continue };
-        let Some((lo, hi)) = r.split_once('-') else { continue };
-        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { continue };
-        if (lo..hi).contains(&addr) {
-            let b = perm.as_bytes();
-            return (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
-        }
-    }
-    0
+        let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
+        let (lo, hi) = (u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?);
+        let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
+        (hi > addr && prot != 0).then_some((lo, hi, prot))
+    })
+}
+
+/// mach_vm_region(address, flavor, count) -> object name (null), address, size, info: the Metal
+/// driver asks it before it takes memory in place (newBufferWithBytesNoCopy), and gives no buffer
+/// when told nothing. After iDroid's mig.cpp.
+fn vm_region(msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    let (want, flavor, cap) = (get64(d, 0), get32(d, 8), get32(d, 12));
+    // VM_REGION_BASIC_INFO_64: an offset of 64 bits; VM_REGION_BASIC_INFO: of 32.
+    let words = match flavor { 9 => 9, 10 => 8, _ => 0 };
+    if words == 0 || cap < words { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
+    const GUEST_END: u64 = 0x10_0000_0000; // vm::HI: above it is androk's own memory
+    let Some((lo, hi, prot)) = region_at(want).filter(|r| r.0 < GUEST_END) else { return Reply::simple(1, &[]) }; // KERN_INVALID_ADDRESS
+    let mut r = Reply::ports(&[0], PORT_SEND);
+    r.body.extend([0, 0, 0, 0, 1, 0, 0, 0]); // NDR
+    r.body.extend(lo.to_le_bytes());
+    r.body.extend((hi - lo).to_le_bytes());
+    // protection, max_protection, inheritance (copy), shared, reserved, offset, behavior, wired
+    let mut info = vec![words, prot as u32, 7, 1];
+    info.resize(words as usize + 1, 0);
+    r.body.extend(u32s(&info));
+    r
 }
 
 /// mach_vm_remap(target; address, size, mask, flags, [src task], src_address, copy, inheritance)
@@ -2193,6 +2217,26 @@ pub(crate) mod tests {
         let p = out.as_mut_ptr() as u64;
         assert_eq!(mach_msg([p, 3, 44, 128, reply as u64, 0, 0, 0]), 0);
         out[7]
+    }
+
+    #[test]
+    fn vm_region_tells_a_mapping_and_what_follows_a_gap() {
+        // Low addresses, as the guest's: three pages with a hole in the middle.
+        let at = 0x7_0000_0000u64;
+        let p = unsafe { libc::mmap(at as _, 0xC000, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+        assert_eq!(p as u64, at);
+        unsafe { libc::mprotect((at + 0x4000) as _, 0x4000, libc::PROT_NONE); libc::mprotect((at + 0x8000) as _, 0x4000, libc::PROT_READ) };
+        let ask = |a: u64| {
+            let mut m = vec![0u8; 32];
+            m.extend(a.to_le_bytes());
+            m.extend(u32s(&[9, 9]));
+            let b = vm_region(&m).body; // descriptors, NDR, address, size, count, info
+            assert_eq!((get32(&b, 0), get32(&b, 4), get32(&b, 40), b.len()), (1, 0, 9, 44 + 36));
+            (get64(&b, 24), get64(&b, 32), get32(&b, 44))
+        };
+        assert_eq!(ask(at + 0x100), (at, 0x4000, 3));
+        assert_eq!(ask(at + 0x4000), (at + 0x8000, 0x4000, 1));
+        unsafe { libc::munmap(at as _, 0xC000) };
     }
 
     #[test]
