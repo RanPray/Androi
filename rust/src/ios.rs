@@ -200,6 +200,15 @@ fn first_boot_done(root: &std::path::Path) {
             <key>DMUserDataDisposition</key><dict><key>EraseIsRapidReturnToService</key><false/><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key>{b}</dict>\
             <key>LastSystemVersion</key>{b}"))).is_ok();
     }
+    // Siri's daemons fill this key in once they know the offline dictation languages. While it is
+    // missing, the keyboard's microphone button hears "changed" for each time it asks, asks again,
+    // and the app's main thread never gets to a key press.
+    let siri = prefs.join("com.apple.assistant.support.plist");
+    let mut d = plist::Value::from_file(&siri).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+    if !d.contains_key("Offline Dictation Status") {
+        d.insert("Offline Dictation Status".into(), plist::Value::Dictionary(Default::default()));
+        ok &= plist::Value::Dictionary(d).to_file_binary(&siri).is_ok();
+    }
     if !ok { prep_log("first boot settings: not written"); }
 }
 
@@ -580,6 +589,24 @@ mod tests {
             super::reset_timezone(&root).unwrap();
             assert_eq!(std::fs::read_link(tz.join("localtime")).unwrap(), std::path::Path::new("/usr/share/zoneinfo/UTC"));
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn dictation_status_is_filled_in_once() {
+        let root = std::env::temp_dir().join(format!("androi-siri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        super::first_boot_done(&root);
+        let p = root.join("private/var/mobile/Library/Preferences/com.apple.assistant.support.plist");
+        let read = || plist::Value::from_file(&p).unwrap().into_dictionary().unwrap();
+        assert!(read()["Offline Dictation Status"].as_dictionary().unwrap().is_empty());
+        // What iOS wrote since stays, with the rest of the file.
+        let mut d = read();
+        d["Offline Dictation Status"].as_dictionary_mut().unwrap().insert("en-US".into(), true.into());
+        d.insert("Dictation Enabled".into(), true.into());
+        plist::Value::Dictionary(d.clone()).to_file_binary(&p).unwrap();
+        super::first_boot_done(&root);
+        assert_eq!(read(), d);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
