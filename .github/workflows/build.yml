@@ -319,9 +319,9 @@ jobs:
           # Writing the core of a crashed process took the machine for seconds.
           sudo sysctl -q -w kernel.core_pattern=core
           # Past the cap the kernel kills androk, not the runner.
-          timeout 1200 sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          timeout 2100 sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ matrix.hz == 60 && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
           sudo dmesg | grep -i 'oom\|killed process' | tail -5
-          ls -la ui; tail -c 30000000 ui/boot1.log > ui/t && mv ui/t ui/boot1.log
+          ls -la ui; for l in ui/boot?.log; do tail -c 30000000 $l > ui/t && mv ui/t $l; done
 
       - uses: actions/upload-artifact@v4
         if: always()

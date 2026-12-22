@@ -143,7 +143,7 @@ def boot(n, gpu):
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR="", ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer"),
-               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "mediaremoted:60"))
+               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "PosterBoard.app:20,chronod:60"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
@@ -288,6 +288,8 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     for n in range(1, int(os.environ.get("BOOTS", "1")) + 1):
         say(f"== boot {n}")
+        if n > 1:  # as the app does before every boot
+            subprocess.run(["rust/target/release/androi-ci", "ready", ROOT])
         host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
         p = boot(n, gpu)
