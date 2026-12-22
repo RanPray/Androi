@@ -93,6 +93,10 @@ pub fn open_settings() -> bool { get_s(jni_str!("openSettings")).is_some() }
 pub fn pick_driver(dir: &str) { call_s(jni_str!("pickDriver"), dir); }
 /// The driver imported since the last call: its name, "" when the zip held none.
 pub fn picked_driver() -> Option<String> { get_s(jni_str!("pickedDriver")) }
+/// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
+pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
+/// The phone's own volume, while iOS is not on screen.
+pub fn volume(up: bool) { call_s(jni_str!("volume"), if up { "up" } else { "down" }); }
 pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }
 /// A small HTTPS GET through Java (Rust has no HTTP client here): the firmware's key.
 pub fn fetch(url: &str) -> std::io::Result<Vec<u8>> {

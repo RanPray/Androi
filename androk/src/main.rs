@@ -5,6 +5,7 @@
 //!   androk --root DIR [--trace] [--log FILE] [-e KEY=VALUE]... /guest/path [args...]
 //!   androk --selftest      a tiny built-in Mach-O prints a line through `svc #0x80`
 
+mod battery;
 mod darwin;
 mod macho;
 mod ipc;

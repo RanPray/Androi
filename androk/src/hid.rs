@@ -127,3 +127,17 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     for (_, e) in fingers { out.extend(e); }
     enqueue(s, &out);
 }
+
+/// A key of the consumer page from the app (0xE9 volume up, 0xEA volume down) on the buttons' service.
+pub fn button(usage: u32, down: bool) {
+    let mut v = SVC.lock().unwrap();
+    let Some(s) = v.iter_mut().find(|s| crate::iokit::reg()[s.node].name == "buttons") else { return };
+    s.time = now().max(s.time);
+    const ABSOLUTE: u32 = 1;
+    let mut out = Vec::with_capacity(60);
+    out.extend(s.time.to_le_bytes()); out.extend(crate::iokit::reg()[s.node].id.to_le_bytes());
+    for x in [ABSOLUTE, 0, 1] { out.extend(x.to_le_bytes()); } // options, attribute length, event count
+    // IOHIDKeyboardEventData: size, type 3, options, depth; page and usage (u16), down, flags, press count.
+    for x in [32, 3, ABSOLUTE, 0, 0x0C | usage << 16, down as u32, 0, 1] { out.extend(x.to_le_bytes()); }
+    enqueue(s, &out);
+}

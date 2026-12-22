@@ -367,9 +367,38 @@ pub fn call(m: &mut super::fast::Regs) {
     }
 }
 
-static TIMERS: std::sync::Mutex<std::collections::BTreeMap<u32, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// The timer's next generation (arming or cancelling ends the one before).
-fn timer_gen(name: u32) -> u64 { let mut t = TIMERS.lock().unwrap(); let g = t.entry(name).or_insert(0); *g += 1; *g }
+/// The armed mk_timers, port name to deadline, and the process whose thread waits for them (a
+/// forked child has no such thread and no timers yet).
+static TIMERS: std::sync::Mutex<(i32, std::collections::BTreeMap<u32, u64>)> = std::sync::Mutex::new((0, std::collections::BTreeMap::new()));
+static TIMER_SET: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Arms a timer, again when it was. One thread serves them all: run loops arm on every pass.
+fn timer_arm(name: u32, deadline: u64) {
+    let mut t = TIMERS.lock().unwrap();
+    let pid = unsafe { libc::getpid() };
+    if t.0 != pid { *t = (pid, Default::default()); std::thread::spawn(timer_thread); }
+    let sooner = t.1.values().all(|&d| deadline < d);
+    t.1.insert(name, deadline);
+    if sooner { TIMER_SET.notify_one(); }
+}
+fn timer_cancel(name: u32) { TIMERS.lock().unwrap().1.remove(&name); }
+
+fn timer_thread() {
+    let mut t = TIMERS.lock().unwrap();
+    loop {
+        let now = super::commpage::absolute_time();
+        let Some((name, at)) = t.1.iter().min_by_key(|(_, &d)| d).map(|(&n, &d)| (n, d)) else { t = TIMER_SET.wait(t).unwrap(); continue };
+        if at > now {
+            let ns = ((at - now) as u128 * 125 / 3).min(3_600_000_000_000) as u64; // an hour at most, then again
+            t = TIMER_SET.wait_timeout(t, std::time::Duration::from_nanos(ns)).unwrap().0;
+            continue;
+        }
+        t.1.remove(&name);
+        drop(t);
+        ipc::timer_fire(name);
+        t = TIMERS.lock().unwrap();
+    }
+}
 
 /// iokit_user_client_trap(connection, index, p1..p6): only IOSurfaceRoot has traps here.
 fn iokit_trap(a: [u64; 8]) -> u64 {
@@ -447,18 +476,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             unsafe { *(a[2] as *mut u32) = name };
             if name != 0 { OK } else { 5 } // KERN_FAILURE
         }
-        // mk_timer: a port that gets a message at the armed time. Each arm or cancel bumps the
-        // timer's generation; a sleeping arm whose generation is gone does nothing.
+        // mk_timer: a port that gets a message at the armed time.
         91 => new_port(),
-        92 | 94 => { timer_gen(a[0] as u32); if n == 92 { ipc::destroy_receive(a[0] as u32); } OK } // destroy, cancel
+        92 | 94 => { timer_cancel(a[0] as u32); if n == 92 { ipc::destroy_receive(a[0] as u32); } OK } // destroy, cancel
         93 | 95 => { // mk_timer_arm(name, deadline), mk_timer_arm_leeway(name, flags, deadline, leeway): leeway ignored
-            let (name, deadline) = (a[0] as u32, if n == 95 { a[2] } else { a[1] });
-            let g = timer_gen(name);
-            std::thread::spawn(move || {
-                let now = super::commpage::absolute_time();
-                if deadline > now { std::thread::sleep(std::time::Duration::from_nanos((deadline - now) * 125 / 3)); }
-                if TIMERS.lock().unwrap().get(&name) == Some(&g) { ipc::timer_fire(name); }
-            });
+            timer_arm(a[0] as u32, if n == 95 { a[2] } else { a[1] });
             OK
         }
         22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member

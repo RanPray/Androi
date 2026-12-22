@@ -218,6 +218,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 use winit::keyboard::{Key, NamedKey};
+                #[cfg(target_os = "android")]
+                if let Key::Named(k @ (NamedKey::AudioVolumeUp | NamedKey::AudioVolumeDown)) = event.logical_key {
+                    let (up, down) = (k == NamedKey::AudioVolumeUp, event.state == ElementState::Pressed);
+                    // iOS repeats a held key itself.
+                    let ios_on = self.ui.screen == ui::Screen::Boot && crate::ios::running();
+                    if !(ios_on && (event.repeat || crate::ios::volume_key(up, down))) && down { android::volume(up); }
+                    return;
+                }
                 let back = matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack | NamedKey::Escape));
                 if back && event.state == ElementState::Pressed && !event.repeat {
                     if !self.ui.back() {
@@ -272,7 +280,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     log::info!("Android SDK {}", android::sdk());
     // The activity came back in a process that already ran one (closed from Recents while a download
     // went on): winit allows one event loop per process, so start a fresh process.
-    let event_loop = match EventLoop::builder().with_android_app(app.clone()).build() {
+    let event_loop = match EventLoop::builder().with_android_app(app.clone()).handle_volume_keys().build() {
         Ok(e) => e,
         Err(e) => { log::warn!("event loop: {e:?}, restarting"); android::restart(); return; }
     };

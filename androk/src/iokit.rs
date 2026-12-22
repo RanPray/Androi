@@ -12,7 +12,7 @@ pub enum V { Dict(Vec<(String, V)>), Arr(Vec<V>), Set(Vec<V>), Num(u64, u32), St
 
 impl V {
     pub fn get(&self, k: &str) -> Option<&V> { if let V::Dict(d) = self { d.iter().find(|(n, _)| n == k).map(|(_, v)| v) } else { None } }
-    fn set(&mut self, k: &str, v: V) {
+    pub fn set(&mut self, k: &str, v: V) {
         if let V::Dict(d) = self {
             match d.iter_mut().find(|(n, _)| n == k) { Some(e) => e.1 = v, None => d.push((k.into(), v)) }
         }
@@ -244,6 +244,21 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
                 ("PrimaryUsagePage", num(page)), ("PrimaryUsage", num(usage)), ("DisplayIntegrated", V::Bool(page == 0x0D)),
                 ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(page)), ("DeviceUsage", num(usage))])])), ("ReportInterval", num(8333))]), Some(pf));
     }
+    // The battery: battery.rs puts the phone's reading over these.
+    b.add("AppleSmartBattery", "AppleSmartBattery", &["AppleSmartBattery", "IOPMPowerSource", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("AppleSmartBattery")), ("IOUserClientClass", st("AppleSmartBatteryManagerUserClient")), ("BatteryInstalled", V::Bool(false)),
+            ("ExternalConnected", V::Bool(false)), ("IsCharging", V::Bool(false)), ("FullyCharged", V::Bool(false)), ("CurrentCapacity", num(0)),
+            ("MaxCapacity", num(100)), ("DesignCapacity", num(3279)), ("CycleCount", num(0)), ("Serial", st("ANDROIBATTERY001"))]), Some(pf));
+    // The network card. libMobileGestalt waits without end for an IONetworkController when it wants the
+    // MAC address (mediaremoted then never answered SpringBoard, and no app opened). An ethernet one,
+    // as iDroid gives a phone without its Wi-Fi: a "wlan" node would start wifid.
+    let mac = [0x02, 0x41, 0x4e, 0x44, 0x52, 0x4f];
+    let bus = b.add("androi-net", "IOService", &BASE, 1, dict(&[("name", st("ethernet"))]), Some(pf));
+    let ctl = b.add("IOEthernetController", "IOEthernetController", &["IOEthernetController", "IONetworkController", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("IOEthernetController")), ("IOProviderClass", st("IOService")), ("IOMACAddress", data(&mac)), ("IOBuiltin", V::Bool(true))]), Some(bus));
+    b.add("en0", "IOEthernetInterface", &["IOEthernetInterface", "IONetworkInterface", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("IOEthernetInterface")), ("IOProviderClass", st("IOEthernetController")), ("BSD Name", st("en0")), ("IOInterfaceNamePrefix", st("en")),
+            ("IOInterfaceUnit", num(0)), ("IOInterfaceType", num(6)), ("IOBuiltin", V::Bool(true)), ("IOPrimaryInterface", V::Bool(true)), ("IOMACAddress", data(&mac))]), Some(ctl));
     if !dt.is_empty() {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
@@ -468,6 +483,15 @@ fn matching(raw: &[u8]) -> Option<V> {
 
 fn describe(m: &V) -> String { let mut s = String::new(); xml(&mut s, m); s.chars().take(240).collect() }
 
+/// A node's properties as they are now: the battery's take the phone's last reading.
+fn props(n: usize) -> std::borrow::Cow<'static, V> {
+    use std::borrow::Cow;
+    if reg()[n].cls == "AppleSmartBattery" {
+        if let Some(r) = crate::ipc::battery() { let mut p = reg()[n].props.clone(); crate::battery::overlay(&mut p, &r); return Cow::Owned(p); }
+    }
+    Cow::Borrowed(&reg()[n].props)
+}
+
 /// A request on the IOKit main port (kind 0), an entry (1), an iterator (2) or a user client (3).
 /// `items`/`pos` belong to the iterator. `log` takes the notes.
 pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usize>, usize), id: u32, d: &[u8], log: &dyn Fn(&str)) -> Out {
@@ -541,7 +565,8 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         2812 => need(&|n| {
             let mut rd = Rd { d, p: 0 };
             let (nm, cap) = (rd.cstr(), rd.u32());
-            let Some(v) = reg()[n].props.get(&nm) else { return Out::err(NO_RESOURCES) };
+            let p = props(n);
+            let Some(v) = p.get(&nm) else { return Out::err(NO_RESOURCES) };
             let b = match v { V::Data(d) => d.clone(), V::Str(s) => { let mut b = s.as_bytes().to_vec(); b.push(0); b } V::Num(x, bits) => x.to_le_bytes()[..if *bits <= 32 { 4 } else { 8 }].to_vec(),
                 V::Bool(t) => if *t { b"Yes\0".to_vec() } else { b"No\0".to_vec() }, _ => return Out::err(BAD_ARGUMENT) };
             if b.len() > cap as usize { return Out::err(IPC_ERROR); }
@@ -550,7 +575,8 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         2805 | 2879 | 2889 | 2855 => need(&|n| {
             let mut rd = Rd { d, p: 0 };
             let (nm, opts) = if id == 2805 { (rd.cstr(), 0) } else { let _plane = rd.cstr(); let nm = rd.cstr(); (nm, rd.u32()) };
-            let mut v = reg()[n].props.get(&nm);
+            let p = props(n);
+            let mut v = p.get(&nm);
             if v.is_none() && opts & 2 != 0 { let mut c = reg()[n].parent; while let (None, Some(x)) = (v, c) { v = reg()[x].props.get(&nm); c = reg()[x].parent; } }
             let Some(v) = v else { return Out::err(NOT_FOUND) };
             let bytes = if id == 2805 || id == 2855 { let mut s = String::new(); xml(&mut s, v); let mut b = s.into_bytes(); b.push(0); b } else { serialize(v) };
@@ -558,7 +584,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         }),
         2811 | 2878 | 2888 => need(&|n| {
             let mut rd = Rd { d, p: 0 };
-            let all = &reg()[n].props;
+            let all = &*props(n);
             let bytes = if id == 2811 { let mut s = String::new(); xml(&mut s, all); let mut b = s.into_bytes(); b.push(0); b } else { serialize(all) };
             prop_reply(id == 2888, bytes, &mut rd)
         }),
@@ -747,6 +773,10 @@ mod tests {
         assert_eq!(path_of(found[0], "IOService"), "IOService:/N841AP/AppleKeyStore");
         let bsd = match_all(&dict(&[("IOProviderClass", st("IOMedia")), ("BSD Name", st("disk0s1s2"))]));
         assert_eq!(bsd.len(), 1);
+        for (class, name) in [("IONetworkController", "IOEthernetController"), ("IOPMPowerSource", "AppleSmartBattery")] {
+            let found = match_all(&dict(&[("IOProviderClass", st(class))]));
+            assert_eq!(found.iter().map(|&i| reg()[i].name.as_str()).collect::<Vec<_>>(), [name]);
+        }
     }
 
     #[test]

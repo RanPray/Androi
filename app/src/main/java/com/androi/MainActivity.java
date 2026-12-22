@@ -192,6 +192,30 @@ public class MainActivity extends NativeActivity {
         return p;
     }
 
+    /** The phone's volume keys outside iOS: winit takes them all, so the app turns the volume itself. */
+    public void volume(String way) {
+        runOnUiThread(() -> getSystemService(android.media.AudioManager.class).adjustSuggestedStreamVolume(
+                way.equals("up") ? android.media.AudioManager.ADJUST_RAISE : android.media.AudioManager.ADJUST_LOWER,
+                android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.FLAG_SHOW_UI));
+    }
+
+    /** "percent status plugged present temperature voltage mA mAh cycles" for iOS's battery, or null. After iDroid's BatteryLink. */
+    public String battery() {
+        Intent i = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (i == null) return null;
+        int level = i.getIntExtra("level", -1), scale = i.getIntExtra("scale", 100);
+        if (level < 0 || scale <= 0) return null;
+        android.os.BatteryManager bm = getSystemService(android.os.BatteryManager.class);
+        int status = i.getIntExtra("status", 1), ua = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+        int uah = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+        // Phones disagree on the current's sign: into the battery only while it charges.
+        int ma = ua == Integer.MIN_VALUE ? 0 : Math.abs(ua) / 1000;
+        if (status != android.os.BatteryManager.BATTERY_STATUS_CHARGING) ma = -ma;
+        return level * 100 / scale + " " + status + " " + i.getIntExtra("plugged", 0) + " " + (i.getBooleanExtra("present", true) ? 1 : 0)
+                + " " + i.getIntExtra("temperature", 0) + " " + i.getIntExtra("voltage", 0) + " " + ma + " " + (uah > 0 ? uah / 1000 : -1)
+                + " " + (Build.VERSION.SDK_INT >= 34 ? i.getIntExtra("android.os.extra.CYCLE_COUNT", -1) : -1);
+    }
+
     /** Shares text (logs, ADB commands) through the Android share sheet. */
     public void shareText(String text) {
         runOnUiThread(() -> {

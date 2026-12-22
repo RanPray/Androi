@@ -96,6 +96,12 @@ pub fn boot(androk: PathBuf) {
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
+        #[cfg(target_os = "android")]
+        std::thread::spawn(battery_link);
+        #[cfg(target_os = "android")]
+        let battery = crate::android::battery().unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        let battery = "";
         // Without iDroid's Metal driver in the root, the GPU host has no one to serve.
         let cpu = cpu_chosen();
         let gpu = if cpu { line("renderer: CPU, chosen in Settings"); None }
@@ -116,7 +122,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard,backboardd,/lsd,installd,mobileactivationd,online-auth-agent,misagent").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard,backboardd,/lsd,installd,mobileactivationd,online-auth-agent,misagent").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_CAMERA", if std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l == "camera=1")) { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -255,7 +261,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
 /// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    const PRUNED: &str = "1";
+    const PRUNED: &str = "2";
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
@@ -478,6 +484,38 @@ pub fn touch(finger: u64, phase: u8, x: f32, y: f32) -> bool {
     for v in [u32::from_le_bytes(*b"IDTC"), (finger % 5) as u32, phase as u32, x.to_bits(), y.to_bits()] { b.extend(v.to_le_bytes()); }
     if c.write_all(&b).is_err() { *g = None; }
     true
+}
+
+/// Sends words on the panel socket; false while backboardd is not there.
+fn send_panel(words: &[u32]) -> bool {
+    use std::io::Write;
+    let mut g = TOUCH.lock().unwrap();
+    let Some(c) = g.as_mut() else { return false };
+    let b: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+    if c.write_all(&b).is_err() { *g = None; return false; }
+    true
+}
+
+/// A volume key for iOS: consumer usage 0xE9 up, 0xEA down.
+pub fn volume_key(up: bool, down: bool) -> bool {
+    send_panel(&[u32::from_le_bytes(*b"IDKY"), if up { 0xE9 } else { 0xEA }, down as u32, 0, 0])
+}
+
+/// The phone's battery to iOS while it runs: when the percent, the charger or the socket changed,
+/// and every minute for the rest.
+#[cfg(target_os = "android")]
+fn battery_link() {
+    let (mut last, mut left) = (String::new(), 0);
+    while busy() {
+        if !TOUCH.lock().unwrap().is_some() { last.clear(); }
+        else if let Some(s) = crate::android::battery() {
+            let key = s.split(' ').take(4).collect::<Vec<_>>().join(" ");
+            let v: Vec<u32> = s.split(' ').filter_map(|n| n.parse::<i32>().ok()).map(|n| n as u32).collect();
+            if v.len() == 9 && (key != last || left == 0) && send_panel(&[&[u32::from_le_bytes(*b"IDBT")], &v[..]].concat()) { last = key; left = 30; }
+        }
+        left = i32::max(left - 1, 0);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
 }
 
 /// Takes the newest frame, if one came since the last call.

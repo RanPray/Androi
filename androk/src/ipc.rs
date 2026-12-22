@@ -56,7 +56,15 @@ struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, recv
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
+/// The last battery reading (none while `readings` is 0) and who is told of a new one.
+#[repr(C)]
+struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryClient; 64] }
+/// `wake`: the notification port; `notifier`: the iterator port the client holds while interested,
+/// with its data (0: a free slot); `task`, `pid`: whose they are.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BatteryClient { wake: u32, notifier: u32, data: u64, task: u32, pid: i32, refs: [u64; 8] }
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
 /// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
 #[repr(C)]
@@ -663,6 +671,52 @@ pub fn kernel_notify(id: u32) {
     if id == 0 || id as usize >= MAXP { return; }
     let _g = lock();
     enqueue_from(id, bytemuck(&[17u32 << 8, 24, 0, id, 0, 0]).to_vec(), -1);
+}
+
+/// The phone's battery now, with the lock held: the app's last reading, or the one it started with.
+pub fn battery() -> Option<crate::battery::Report> {
+    let b = &k().battery;
+    if b.readings != 0 { return Some(b.last); }
+    std::env::var("ANDROI_BATTERY").ok().and_then(|s| crate::battery::parse(&s))
+}
+
+/// A new reading: kept, and told to every client still there, as XNU's
+/// IOServiceMessageUserNotification does (id 53: the service, an OSNotificationHeader64, the message).
+pub fn battery_report(r: crate::battery::Report) {
+    let _g = lock();
+    k().battery.last = r;
+    k().battery.readings = k().battery.readings.wrapping_add(1).max(1);
+    let Some(node) = crate::iokit::reg().iter().position(|n| n.cls == "AppleSmartBattery") else { return };
+    let service = id_of(me(), kernel_port_with(Kobj::IoEntry, node as u64));
+    for i in 0..k().battery.clients.len() {
+        let c = k().battery.clients[i];
+        if c.notifier == 0 { continue; }
+        let (n, w, t) = (&k().ports[c.notifier as usize], &k().ports[c.wake as usize], &k().tasks[c.task as usize]);
+        let there = t.used != 0 && t.pid == c.pid && w.used != 0 && w.recv_task == c.task as i32 && n.used != 0 && n.kobj == Kobj::IoIterator && n.kdata == c.data;
+        if !there { k().battery.clients[i].notifier = 0; continue; }
+        const STATUS_HAS_CHANGED: u32 = 0xe002_4100; // kIOPMMessageBatteryStatusHasChanged
+        let mut msg = bytemuck(&[COMPLEX | PORT_SEND << 8, 124, 0, c.wake, 0, 53]).to_vec();
+        msg.extend(u32s(&[1, service, 0, PORT_SEND << 16, 12, 160])); // 160: kIOServiceMessageNotificationType
+        for v in c.refs { msg.extend(v.to_le_bytes()); }
+        msg.extend(u32s(&[STATUS_HAS_CHANGED, 0, 0]));
+        enqueue_from(c.wake, msg, -1);
+    }
+}
+
+/// io_service_add_interest_notification(_64) on the battery: `data` is type, count, references.
+fn battery_interest(wake: u32, notifier: u32, wide: bool, data: &[u8]) {
+    let len = get32(data, 4) as usize;
+    if wake == 0 || notifier == 0 || len > 128 || !data.get(8..).is_some_and(|d| d.starts_with(b"IOGeneralInterest\0")) { return; }
+    let at = 8 + ((len + 3) & !3);
+    let mut refs = [0u64; 8];
+    for (i, r) in refs.iter_mut().enumerate().take(get32(data, at) as usize) {
+        *r = if wide { get64(data, at + 4 + i * 8) } else { get32(data, at + 4 + i * 4) as u64 };
+    }
+    let (task, pid) = (me() as u32, k().tasks[me()].pid);
+    let c = BatteryClient { wake, notifier, data: k().ports[notifier as usize].kdata, task, pid, refs };
+    let b = &mut k().battery;
+    // A slot of a client that ended frees at the next reading.
+    match b.clients.iter_mut().find(|c| c.notifier == 0) { Some(s) => *s = c, None => log("androk: too many battery clients") }
 }
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
@@ -1651,6 +1705,7 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         iokit::serve(k, node, ctype, &mut none, id, data_of(msg), &|s| log(s))
     };
     if out.ret != 0 { return Reply::simple(out.ret, &[]); }
+    let interest = matches!(id, 2850 | 2869) && node.is_some_and(|n| iokit::reg()[n].cls == "AppleSmartBattery");
     let mut iters = iokit::ITERS.lock().unwrap();
     if out.ports.is_empty() && out.ool.is_none() { return Reply::simple(0, &out.data); }
     let mut body = ((out.ports.len() + out.ool.is_some() as usize) as u32).to_le_bytes().to_vec();
@@ -1661,6 +1716,7 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
             Obj::Iter(v) => { iters.push((v, 0)); kernel_port_with(Kobj::IoIterator, iters.len() as u64 - 1) }
             Obj::Connect(n, t) => kernel_port_with(Kobj::IoConnect, n as u64 | (t as u64) << 32),
         };
+        if interest { battery_interest(id_of(me(), first_port(msg)), id_of(me(), name), id == 2869, data_of(msg)); }
         body.extend(u32s(&[name, 0, PORT_SEND << 16]));
     }
     if let Some(b) = out.ool {
@@ -1846,6 +1902,27 @@ pub(crate) mod tests {
 
     /// The IPC tables are one process-wide kernel; the tests share them, so they run one at a time.
     pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_battery_reading_reaches_its_client() {
+        init(None);
+        let wake = new_port();
+        let _g = lock();
+        let notifier = kernel_port_with(Kobj::IoIterator, 77);
+        let mut d = u32s(&[0, 18]);
+        d.extend(b"IOGeneralInterest\0\0\0");
+        d.extend(u32s(&[1, 0x1234, 1]));
+        let (w, n) = (id_of(me(), wake), id_of(me(), notifier));
+        battery_interest(w, n, true, &d);
+        drop(_g);
+        battery_report([85, 3, 0, 1, 300, 4100, -400, 4000, -1]);
+        let _g = lock();
+        assert_eq!(battery().map(|r| r[0]), Some(85));
+        assert_eq!(k().ports[w as usize].count, 1);
+        let m = k().ports[w as usize].head as *const u8;
+        let msg = unsafe { std::slice::from_raw_parts(m.add(MSG_HEADER), 124) };
+        assert_eq!((u32_at(msg, 4), u32_at(msg, 20), u32_at(msg, 44), get64(msg, 48), u32_at(msg, 112)), (124, 53, 160, 0x1_0000_1234, 0xe002_4100));
+    }
 
     #[test]
     fn host_info_round_trip() {

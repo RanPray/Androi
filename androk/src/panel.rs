@@ -88,14 +88,26 @@ mod tests {
     }
 }
 
-/// Touches from the viewer: u32 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y (0..1).
+/// Input from the viewer, 5 words each: 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y
+/// (0..1); 'IDKY', consumer usage, down, 0, 0; or 'IDBT' and the 9 words of a battery reading.
 fn touches(mut c: UnixStream) {
     use std::io::Read;
     let mut b = [0u8; 20];
     let mut first = true;
     while c.read_exact(&mut b).is_ok() {
         let v = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-        if v(0) != u32::from_le_bytes(*b"IDTC") { return; }
+        match &b[..4] {
+            b"IDTC" => {}
+            b"IDKY" => { crate::hid::button(v(1) & 0xffff, v(2) != 0); continue; }
+            b"IDBT" => {
+                let mut rest = [0u8; 20];
+                if c.read_exact(&mut rest).is_err() { return; }
+                let all = [&b[4..], &rest[..]].concat();
+                crate::ipc::battery_report(std::array::from_fn(|i| i32::from_le_bytes(all[i * 4..i * 4 + 4].try_into().unwrap())));
+                continue;
+            }
+            _ => return,
+        }
         if std::mem::take(&mut first) { crate::ipc::log("androk: first touch from the app"); }
         crate::hid::touch(v(1), v(2), f32::from_bits(v(3)), f32::from_bits(v(4)));
     }
