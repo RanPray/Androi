@@ -717,12 +717,17 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             frame_stats();
             static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
         // SwapEnd: the presentation time asked for at 0, the swap id at 0x98, then each of 4 layers' surface id.
-        // shortcut: the bottom layer only; blend the others when iOS uses them
+        // shortcut: one layer is shown. QuartzCore gives no picture a layer of its own (run/cache.rs); blend them if anything does
         ("IOMobileFramebufferShim", 5 | 6) => {
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
             crate::panel::SWAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::panel::serve(); // touches come over it, also when no frame does
-            if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
+            let mut layers = (1..=4).map(|l| w(0x98 + 4 * l)).filter(|&id| id != 0);
+            if let Some(id) = layers.next() {
+                if layers.next().is_some() {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| log("androk: a swap of several layers: only the first is shown"));
+                }
                 crate::ipc::unlocked(|| crate::display::swap_end(w(0x98), id, w(0) as u64 | (w(4) as u64) << 32));
             }
         }

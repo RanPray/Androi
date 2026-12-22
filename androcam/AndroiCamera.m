@@ -578,8 +578,8 @@ static void render(id sink, SEL selector, CMSampleBufferRef sample, id input) {
 static void loaded(void) {
   if (gLog) return;
   gLog = os_log_create("com.androi.camera", "driver");
-  if (!os_log_type_enabled(gLog, 0)) write(2, "camera: no log\n", 15);
-  Method m = class_getInstanceMethod(objc_getClass("BWImageQueueSinkNode"), sel_registerName("renderSampleBuffer:forInput:"));
+  // For a test of the GPU's own YCbCr textures: the viewfinder gets the lens's NV12 as it is.
+  Method m = access("/private/var/db/androi-camera-nv12", 0) == 0 ? NULL : class_getInstanceMethod(objc_getClass("BWImageQueueSinkNode"), sel_registerName("renderSampleBuffer:forInput:"));
   if (m) gRender = (void*)method_setImplementation(m, (IMP)render);
   LOG("loaded, viewfinder %{public}s", m ? "hooked" : "not found");
 }

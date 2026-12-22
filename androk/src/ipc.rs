@@ -572,11 +572,20 @@ fn to_end(mut idle: Vec<(i32, u64, String)>, now: u64, kept: usize) -> Vec<(i32,
     idle
 }
 
-/// Whether Android is short of memory: under 12 % of it available (iDroid's threshold).
-fn memory_low() -> bool {
+/// MemTotal and MemAvailable, in KiB.
+fn meminfo() -> Option<(u64, u64)> {
     let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
-    matches!((kb("MemTotal:"), kb("MemAvailable:")), (Some(total), Some(free)) if free * 100 < total * 12)
+    kb("MemTotal:").zip(kb("MemAvailable:"))
+}
+/// Whether Android is short of memory: under 12 % of it available (iDroid's threshold).
+fn memory_low() -> bool { meminfo().is_some_and(|(total, free)| free * 100 < total * 12) }
+/// What this process may still take, as iOS tells an app: up to half of the phone's memory, if Android has it.
+pub fn available_memory() -> u64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    let mut pages = statm.split(' ').skip(1).map(|n| n.parse::<u64>().unwrap_or(0));
+    let mine = pages.next().unwrap_or(0).saturating_sub(pages.next().unwrap_or(0)) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    meminfo().map_or(0, |(total, free)| (total * 512).saturating_sub(mine).min(free * 1024))
 }
 
 /// Every live task: host pid, user, group, guest executable path.
@@ -2081,6 +2090,13 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             body.extend(u32s(&[1 << 24 | 1 << 8, size as u32, 0, 1, size as u32])); // OOL virtual copy, NDR, dataCnt
             Reply { body, complex: true } }
         }
+        (Kobj::Task, 4808) => { // mach_vm_read_overwrite(address, size, data), into the caller's memory
+            let d = data_of(msg);
+            let (at, size, to) = (get64(d, 0), get64(d, 8), get64(d, 16));
+            let pid = k().tasks[kdata].pid;
+            let (l, r) = (libc::iovec { iov_base: to as _, iov_len: size as _ }, libc::iovec { iov_base: at as _, iov_len: size as _ });
+            if unlocked(|| unsafe { libc::process_vm_readv(pid, &l, 1, &r, 1, 0) }) as u64 == size { Reply::simple(0, bytemuck(&[size])) } else { Reply::simple(1, &[]) } // KERN_INVALID_ADDRESS
+        }
         (Kobj::Task, 4807) => { // mach_vm_copy(src, size, dst): this task's own memory only (after iDroid)
             let d = data_of(msg);
             let (src, size, dst) = (get64(d, 0), get64(d, 8), get64(d, 16));
@@ -2093,7 +2109,12 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         // kext_request: no kexts to load or list, as for a caller without the entitlement.
         (Kobj::Host | Kobj::HostPriv, 425) => Reply::simple(46, &[]), // KERN_NOT_SUPPORTED
-        (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // thread_info
+        #[cfg(target_arch = "aarch64")]
+        (Kobj::Thread, 3612) if kdata == me() => { // thread_info
+            let (name, flavor) = (u32_at(msg, 8), arg(msg, 0));
+            match unlocked(|| crate::run::thread::info(name, flavor)) { Ok(v) => Reply::simple(0, &counted(v, arg(msg, 1))), Err(e) => Reply::simple(e as i32, &[]) }
+        }
+        (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // another task's thread
         _ => {
             log(&format!("androk: MIG {id} ({}) on {kind:?} port missing", crate::names::mig(id)));
             Reply::simple(if id < 100 { KERN_INVALID_ARGUMENT } else { MIG_BAD_ID }, &[])

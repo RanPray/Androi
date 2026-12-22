@@ -69,15 +69,19 @@ pub fn release(a: u64, len: u64) -> i32 {
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };
     if r == libc::MAP_FAILED { return super::host_err(); }
     if len >= PAGE && a >= LO && a <= COMMPAGE_RO {
-        let mut free = FREE.lock().unwrap();
-        let at = free.partition_point(|&(b, _)| b < a);
-        free.insert(at, (a, len));
-        // Merge with the neighbours it touches.
-        let i = at;
-        while i + 1 < free.len() && free[i].0 + free[i].1 == free[i + 1].0 { free[i].1 += free[i + 1].1; free.remove(i + 1); }
-        if i > 0 && free[i - 1].0 + free[i - 1].1 == free[i].0 { free[i - 1].1 += free[i].1; free.remove(i); }
+        put(&mut FREE.lock().unwrap(), a, len);
     }
     0
+}
+
+/// Puts a range among the free ones, as one with all it touches or overlaps: munmap may name memory
+/// that is partly free already, and what is there twice would be handed out twice.
+fn put(free: &mut Vec<(u64, u64)>, a: u64, len: u64) {
+    let i = free.partition_point(|&(b, l)| b + l < a);
+    let n = free[i..].iter().take_while(|&&(b, _)| b <= a + len).count();
+    let (mut from, mut to) = (a, a + len);
+    if n != 0 { from = from.min(free[i].0); to = to.max(free[i + n - 1].0 + free[i + n - 1].1); }
+    free.splice(i..i + n, [(from, to - from)]);
 }
 
 /// The range `share` holds read-only, and until when (monotonic ns; MAX while held) a write fault
@@ -158,6 +162,15 @@ fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn free_ranges_are_there_once() {
+        let mut f = vec![];
+        for (a, len) in [(100, 10), (200, 10), (50, 10), (110, 5), (95, 10), (40, 5), (205, 20)] { super::put(&mut f, a, len); }
+        assert_eq!(f, [(40, 5), (50, 10), (95, 20), (200, 25)]);
+        super::put(&mut f, 45, 160);
+        assert_eq!(f, [(40, 185)]);
+    }
+
     #[test]
     fn a_shared_remap_reads_writes_of_either_address() {
         const N: usize = 0x8000;

@@ -183,6 +183,31 @@ def same(a, b):
     return len(a) == len(b) and sum(abs(x - y) for x, y in zip(a, b)) < 2 * len(a)
 
 
+class Crashes:
+    """The programs that crashed since the last look at androk's log."""
+
+    def __init__(self, path):
+        self.path, self.at, self.names = path, 0, {}
+
+    def new(self):
+        with open(self.path, "rb") as f:
+            f.seek(self.at)
+            b = f.read()
+        b = b[:b.rfind(b"\n") + 1]
+        self.at += len(b)
+        out = []
+        for line in b.decode(errors="replace").splitlines():
+            pid = re.match(r"\[(\d+)\] ", line)
+            if pid and (start := re.search(r"androk 1\.0\.0: (.*?) \(LSE", line)):
+                self.names[pid[1]] = os.path.basename(start[1])
+            elif pid and "guest crashed" in line:
+                out.append(self.names.get(pid[1], pid[1]))
+        return out
+
+
+CRASHES = None
+
+
 def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0, hold=0.0, key=0):
     """A tap, or a swipe to (x1, y1) in `secs` that rests there for `hold`, or the button `key`; then the picture's
     answer to it, until it stood still for `quiet`."""
@@ -217,6 +242,8 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
             f"longest gap {max(gaps, default=0) * 1000:.0f} ms, last after {c[-1] - t0:.1f} s" + (", ENDS AS IT BEGAN" if same(was, b"".join(scr.rows(6))) else ""))
     else:
         say(f"{name}: NO new picture")
+    for program in CRASHES.new() if CRASHES else []:
+        say(f"{name}: CRASHED: {program}")
     scr.shot(name)
     png(name + "-strip", [b"".join(r) for r in zip(*strip)])
 
@@ -398,11 +425,73 @@ def safari(scr, p, n):
     step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
-def wifi(scr, p, n):
-    """Settings must name the network, and its Wi-Fi page show it joined."""
+def settings(scr, p, n):
+    """Settings must name the network and show it joined on its Wi-Fi page, offer new wallpapers and open its sign-in."""
     step(scr, p, f"b{n}-set", 351, 627, quiet=6)
     step(scr, p, f"b{n}-wifi", 207, 380, quiet=6)
-    step(scr, p, f"b{n}-wifi-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-wifi-back", 30, 72, limit=8)
+    step(scr, p, f"b{n}-set-scroll", 207, 700, 207, 200, limit=8)
+    step(scr, p, f"b{n}-wallpaper", 207, 160, quiet=5)
+    # "Add New Wallpaper" is under the pictures of the present one: the lowest place that answers.
+    for y in range(680, 440, -40):
+        was, changes = b"".join(scr.rows(6)), len(scr.changes)
+        step(scr, p, f"b{n}-wallpaper-add", 207, y, quiet=8 if y < 680 else 3, limit=40)
+        if len(scr.changes) > changes and not same(was, b"".join(scr.rows(6))):
+            break
+    step(scr, p, f"b{n}-wallpaper-home", 207, 892, 207, 450, 0.2, limit=8)
+    # Settings opens where it was: back, to the list's top, "Apple Account".
+    step(scr, p, f"b{n}-set-2", 351, 627, quiet=4)
+    step(scr, p, f"b{n}-set-back", 30, 72, limit=8)
+    step(scr, p, f"b{n}-set-top", 207, 12, limit=8)
+    step(scr, p, f"b{n}-account", 207, 236, quiet=8, limit=40)
+    step(scr, p, f"b{n}-account-home", 207, 892, 207, 450, 0.2, limit=8)
+
+
+# Every app where a new iPhone XR has it: the first page, the second one, the dock.
+COLUMNS = (64, 159, 252, 351)
+PAGES = [["facetime calendar photos camera", "mail notes reminders clock", "news tv podcasts appstore", "maps health wallet settings"],
+         ["weather stocks findmy home", "books itunes fitness contacts", "files translate - freeform", "journal tips - -"]]
+DOCK = "phone safari messages music"
+
+
+def every_app(scr, p, n):
+    """Opens each app once: none may crash."""
+    for page, rows in enumerate(PAGES):
+        if page:
+            step(scr, p, f"b{n}-to-page-2", 350, 450, 60, 450, limit=8)
+        spots = [(app, x, (102 if page else 312) + 105 * r) for r, row in enumerate(rows) for app, x in zip(row.split(), COLUMNS)]
+        if not page:
+            spots += [(app, x, 831) for app, x in zip(DOCK.split(), COLUMNS)]
+        for app, x, y in spots:
+            if app != "-":
+                step(scr, p, f"b{n}-app-{app}", x, y, quiet=2.5, limit=12)
+                step(scr, p, f"b{n}-app-{app}-home", 207, 892, 207, 450, 0.2, quiet=1.5, limit=6)
+
+
+def camera(scr, p, n, lenses):
+    step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
+    lenses.asked(f"b{n}-camera")
+    # iOS asks for Location Services the first time: Cancel.
+    step(scr, p, f"b{n}-camera-alert", 274, 507, limit=10)
+    step(scr, p, f"b{n}-shutter", 207, 767, limit=12)
+    lenses.asked(f"b{n}-shutter")
+    step(scr, p, f"b{n}-camera-front", 370, 767, limit=12)
+    lenses.asked(f"b{n}-camera-front")
+    step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
+    # The picture it took.
+    step(scr, p, f"b{n}-photos", 252, 312, quiet=6)
+    step(scr, p, f"b{n}-photos-home", 207, 892, 207, 450, 0.2, limit=8)
+    say(f"DCIM: {[(os.path.basename(f), os.path.getsize(f)) for f in glob.glob(f'{ROOT}/private/var/mobile/Media/DCIM/*/*')]}")
+
+
+def stores(scr, p, n):
+    """App Store, then Files on the second page."""
+    step(scr, p, f"b{n}-appstore", 351, 522, quiet=10, limit=60)
+    step(scr, p, f"b{n}-appstore-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-files-page", 350, 450, 60, 450, limit=8)
+    step(scr, p, f"b{n}-files", 64, 312, quiet=6)
+    step(scr, p, f"b{n}-files-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-files-back", 60, 450, 350, 450, limit=8)
 
 
 def imported(scr, p, n):
@@ -416,7 +505,8 @@ def imported(scr, p, n):
         time.sleep(0.2)
     answer = open(said).read() if os.path.exists(said) else "no answer"
     say(f"import: {r.stdout.strip()}{r.stderr.strip()}: {answer} after {time.monotonic() - t:.1f} s")
-    step(scr, p, f"b{n}-ipa-page", 350, 450, 60, 450, quiet=3, limit=10)
+    # iOS turns to the page of a new app by itself.
+    settle(scr, 3, 10)
     step(scr, p, f"b{n}-ipa-open", 348, 417, quiet=4, limit=15)
     step(scr, p, f"b{n}-ipa-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-ipa-back", 60, 450, 350, 450, quiet=3, limit=8)
@@ -441,7 +531,12 @@ def main():
         time_zone("Asia/Jakarta")
         host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
+        # The GPU's own YCbCr textures (AndroiCamera.m) are tried in one of the two jobs.
+        if os.environ.get("ANDROI_HZ") == "120":
+            open(f"{ROOT}/private/var/db/androi-camera-nv12", "w").close()
         p = boot(n, gpu)
+        global CRASHES
+        CRASHES = Crashes(os.path.join(OUT, f"boot{n}.log"))
         speaker, lenses = Speaker(p), Lenses()
         try:
             if not wait_ui(scr, p, t0):
@@ -451,19 +546,18 @@ def main():
             sleeps("unlock", 7)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
             speaker.heard(f"b{n}-unlock")
-            typing(scr, p, n)
-            speaker.heard(f"b{n}-typing")
+            only = os.environ.get("ONLY")
+            if only and os.environ.get("ANDROI_HZ") == "120":
+                camera(scr, p, n, lenses)
+                every_app(scr, p, n)
+                continue
+            if not only:
+                typing(scr, p, n)
+                speaker.heard(f"b{n}-typing")
             safari(scr, p, n)
-            step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
-            lenses.asked(f"b{n}-camera")
-            # iOS asks for Location Services the first time: Cancel.
-            step(scr, p, f"b{n}-camera-alert", 274, 507, limit=10)
-            step(scr, p, f"b{n}-shutter", 207, 767, limit=12)
-            lenses.asked(f"b{n}-shutter")
-            step(scr, p, f"b{n}-camera-front", 370, 767, limit=12)
-            lenses.asked(f"b{n}-camera-front")
-            step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
-            wifi(scr, p, n)
+            camera(scr, p, n, lenses)
+            stores(scr, p, n)
+            settings(scr, p, n)
             imported(scr, p, n)
             step(scr, p, f"b{n}-music", 345, 831, quiet=5, limit=25)
             step(scr, p, f"b{n}-music-home", 207, 892, 207, 450, 0.2, limit=8)
@@ -474,7 +568,7 @@ def main():
             time.sleep(3)
             step(scr, p, f"b{n}-volume-2", 0, 0, key=0xE9, limit=8)
             speaker.heard(f"b{n}-volume-2")
-            if os.environ.get("ONLY"):
+            if only:
                 continue
             perf = profile("pages", 12)
             step(scr, p, f"b{n}-page-2", 350, 450, 60, 450)

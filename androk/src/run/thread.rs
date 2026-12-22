@@ -115,6 +115,34 @@ pub fn state(name: u32) -> Result<[u32; 68], u32> {
     r.ok_or(5)
 }
 
+/// thread_info: a flavor's words, after iDroid's thread_info_port. iOS's software H.264 decoder gives up on
+/// a thread whose basic info names no policy, and frees what the thread works with.
+pub fn info(name: u32, flavor: u32) -> Result<Vec<u32>, u32> {
+    const TIMESHARE: u32 = 1;
+    let (tid, count, at) = STOPS.lock().unwrap().get(&name).map(|s| (s.tid.load(SeqCst), s.count.load(SeqCst), s.at.load(SeqCst))).ok_or(37u32)?;
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime((!tid << 3) | 6, &mut t) }; // the CPU time of a thread (CPUCLOCK_PERTHREAD | CPUCLOCK_SCHED)
+    let (sec, ns) = (t.tv_sec as u64, t.tv_nsec as u64);
+    let state = if count > 0 { 2 } else if at == CALL && name != port() { 3 } else { 1 }; // stopped, waiting, running
+    let wide = |v: &[u64]| v.iter().flat_map(|v| [*v as u32, (*v >> 32) as u32]).collect::<Vec<_>>();
+    Ok(match flavor {
+        3 => vec![sec as u32, (ns / 1000) as u32, 0, 0, 0, TIMESHARE, state, 0, count, 0], // THREAD_BASIC_INFO
+        4 => { // THREAD_IDENTIFIER_INFO: its id, its TSD, where that names its dispatch queue (__PTK_LIBDISPATCH_KEY0, 20)
+            let tsd = self::state(name).map_or(0, |r| r[36] as u64 | (r[37] as u64) << 32);
+            wide(&[tid as u64, tsd, if tsd == 0 { 0 } else { tsd + 160 }])
+        }
+        5 => { // THREAD_EXTENDED_INFO, without a name
+            let mut v = wide(&[sec * 1_000_000_000 + ns, 0]);
+            v.extend([0, TIMESHARE, state, 0, 0, 31, 31, 63]);
+            v.resize(28, 0);
+            v
+        }
+        10 => vec![63, 31, 31, 0, u32::MAX], // THREAD_SCHED_TIMESHARE_INFO
+        11 | 12 => return Err(28), // the other policies' infos: KERN_INVALID_POLICY
+        _ => return Err(4),
+    })
+}
+
 /// The main thread, about to run its first guest code.
 pub fn main_thread() {
     let s: &'static Stop = Box::leak(Box::default());
@@ -463,6 +491,11 @@ mod tests {
         let v = super::state(0x7701).unwrap();
         assert!(v[64] as u64 | (v[65] as u64) << 32 == page || v[64] as u64 | (v[65] as u64) << 32 == page + 4);
         assert_eq!(super::suspend(0x7703), 37);
+        let i = super::info(0x7701, 3).unwrap(); // it ran, by the policy iOS knows, and is not suspended
+        assert!(i[0] as u64 * 1_000_000 + i[1] as u64 > 0 && (i[5], i[8]) == (1, 0), "{i:?}");
+        let i = super::info(0x7702, 4).unwrap();
+        assert_eq!(i[0], s.tid.load(super::SeqCst) as u32);
+        assert_eq!((super::info(0x7703, 3), super::info(0x7701, 12)), (Err(37), Err(28)));
     }
     #[test]
     fn qos_to_nice() {

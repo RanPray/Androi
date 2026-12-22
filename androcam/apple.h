@@ -162,6 +162,7 @@ int dup(int);
 long read(int, void*, size_t);
 long send(int, const void*, size_t, int);
 long write(int, const void*, size_t);
+int access(const char*, int);
 int shutdown(int, int);
 int* __error(void);
 void* malloc(size_t);

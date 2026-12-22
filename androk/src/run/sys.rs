@@ -1539,6 +1539,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if bytes(a[0], a[1] * 8).chunks_exact(8).any(|b| done.contains_key(&u64::from_le_bytes(b.try_into().unwrap()))) { ok(0) } else { Err(EINVAL) }
         }
         316 => ok(1), // aio_cancel: AIO_ALLDONE
+        534 => ok(ipc::available_memory()), // memorystatus_available_memory
         // Policy and accounting calls that change nothing here: iDroid answers them with 0 too.
         _ if ["memorystatus_control", "proc_rlimit_control", "process_policy", "proc_uuid_policy", "usrctl", "ledger",
             "vfs_purge", "sfi_ctl", "sfi_pidctl", "system_override", "telemetry", "log_data", "debug_syscall_reject",

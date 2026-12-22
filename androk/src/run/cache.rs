@@ -45,12 +45,16 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 16] = [
+const CODE: [(u64, u32, u32); 17] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
     // After iDroid's cache.go, which returns from CAMetalContextCreate at once (iOS 27).
     (0x1_8489_b0f8, 0x1a9f_97e8, 0x5280_0028),
+    // QuartzCore, AppleDisplay::detachable_layer_impl: every picture (a camera's, a video's) is drawn
+    // into the compositor's own frame with the rest; none gets a layer of the display controller, which
+    // only shows one (iokit.rs, SwapEnd). Its test for "this display detaches nothing" (tbz) is gone.
+    (0x1_8489_0da0, 0x3600_0060, 0xd503_201f),
     // DataMigration's _DMPerformMigration: SpringBoard asks the user session's datamigrator and
     // waits for an answer that never comes (the system one says "Migration not necessary" to
     // everyone else). This build is migrated (ios.rs first_boot_done): it returns YES at once.
