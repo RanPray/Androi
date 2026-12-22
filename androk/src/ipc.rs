@@ -591,7 +591,7 @@ pub fn destroy_receive(name: u32) {
     let id = id_of(me(), name);
     if id == 0 { return; }
     let p = &k().ports[id as usize];
-    if p.kobj != Kobj::None || p.recv_task != me() as i32 || p.links != 0 && off("destroy") { return; }
+    if p.kobj != Kobj::None || p.recv_task != me() as i32 { return; }
     destroy_receive_id(id);
     drop_ref(name); // the send rights left, if any, are a dead name
 }
@@ -614,12 +614,6 @@ fn destroy_set_id(id: u32) {
 }
 
 fn link(at: u64) -> Option<&'static mut LinkS> { (at != 0).then(|| unsafe { &mut *(at as *mut LinkS) }) }
-
-/// Diagnosis only: ANDROK_OFF=a,b leaves out parts of the port set change.
-fn off(what: &str) -> bool {
-    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OFF.get_or_init(|| std::env::var("ANDROK_OFF").unwrap_or_default()).split(',').any(|x| x == what)
-}
 
 /// Takes a link out of its set's list.
 fn unlist(l: &LinkS) {
@@ -805,7 +799,7 @@ pub fn kernel_notify(id: u32) {
     let _g = lock();
     let p = &k().ports[id as usize];
     // XNU sends these without waiting: a queue that is full (5 messages, or the owner's limit) has it told already.
-    if !off("limit") && (p.recv_task == DEAD || p.count >= if p.limit != 0 { p.limit } else { 5 }) { return; }
+    if p.recv_task == DEAD || p.count >= if p.limit != 0 { p.limit } else { 5 } { return; }
     enqueue_from(id, bytemuck(&[17u32 << 8, 24, 0, id, 0, 0]).to_vec(), -1);
 }
 
@@ -857,7 +851,8 @@ fn battery_interest(wake: u32, notifier: u32, wide: bool, data: &[u8]) {
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
 pub fn new_port() -> u32 { let _g = lock(); recv_port() }
-pub fn new_set() -> u32 { let _g = lock(); name_in(me(), new_id(Kobj::Set, 0, me() as i32)) }
+pub fn new_set() -> u32 { let _g = lock(); recv_set() }
+fn recv_set() -> u32 { name_in(me(), new_id(Kobj::Set, 0, me() as i32)) }
 
 /// MACH_PORT_LIMITS_INFO: how many messages the owner lets wait on the port.
 pub fn set_limit(name: u32, limit: u32) { let _g = lock(); set_limit_locked(name, limit); }
@@ -951,8 +946,8 @@ pub fn set_member(member: u32, set: u32, insert: bool, only: bool) -> u64 {
     if only && set == 0 { return 0; }
     let Some(s) = is(set, Kobj::Set) else { return 15 };
     match insert {
-        true => if join_set(m, s) || off("codes") { 0 } else { ALREADY_IN_SET },
-        false => if leave_set(m, s) || off("codes") { 0 } else { NOT_IN_SET },
+        true => if join_set(m, s) { 0 } else { ALREADY_IN_SET },
+        false => if leave_set(m, s) { 0 } else { NOT_IN_SET },
     }
 }
 
@@ -965,7 +960,7 @@ pub fn port_type(name: u32) -> Option<u32> {
     let p = &k().ports[id as usize];
     let once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
     Some(if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
-        else if p.kobj == Kobj::Set { if off("codes") { 0x3_0000 } else { 0x8_0000 } }
+        else if p.kobj == Kobj::Set { 0x8_0000 }
         else if once { 0x4_0000 }
         else if p.kobj == Kobj::None && p.recv_task == me() as i32 { 0x3_0000 } else { 0x1_0000 })
 }
@@ -987,8 +982,7 @@ fn note_error(m: &Msg, r: u64) -> u64 {
 }
 
 /// mach_msg2_trap: the header in registers, the rest in the buffer (iDroid mach.cpp, mach_msg2).
-pub fn mach_msg2(mut a: [u64; 8]) -> u64 {
-    if off("timeout") { a[7] = 0; }
+pub fn mach_msg2(a: [u64; 8]) -> u64 {
     let options = a[1];
     if options & (1 << 32) != 0 {
         // MACH64_MSG_VECTOR: a[0] points at {data, rcv_addr, send_size | rcv_size << 32}.
@@ -1099,10 +1093,11 @@ fn send(m: &Msg) -> u64 {
     }
     let p = &k().ports[dest as usize];
     if p.kobj == Kobj::Set || p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
-    // A queue as full as its owner lets it be refuses a sender that will not wait. The ports that wake
-    // a run loop hold one message, so many CFRunLoopWakeUp calls make one pass of the loop.
-    // shortcut: no other sender waits for room; one that asks to be told of it (MACH_SEND_NOTIFY) is never refused.
-    if !off("limit") && p.limit != 0 && p.count >= p.limit && m.options & (MACH_SEND_TIMEOUT | MACH_SEND_NOTIFY) == MACH_SEND_TIMEOUT && m.timeout_ms == 0 && !matches!(bits & 0x1f, 18 | 21) {
+    // A port that wakes a run loop holds one message (its limit), and a sender that will not wait is
+    // refused another: many CFRunLoopWakeUp calls make one pass of the loop.
+    // shortcut: every other queue takes all it gets. A refused XPC client waits for a send-possible
+    // notification, which androk does not send: with other limits kept, most daemons hung at boot.
+    if p.limit == 1 && p.count >= 1 && p.recv_task == me() as i32 && m.options & (MACH_SEND_TIMEOUT | MACH_SEND_NOTIFY) == MACH_SEND_TIMEOUT && m.timeout_ms == 0 && !matches!(bits & 0x1f, 18 | 21) {
         return SEND_TIMED_OUT;
     }
     if p.kobj != Kobj::None {
@@ -1679,7 +1674,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             Reply::simple(0, &u32s(&[d.as_secs() as u32, d.subsec_nanos()]))
         }
-        (Kobj::Task, 3204) => Reply::simple(0, &recv_port().to_le_bytes()), // mach_port_allocate
+        (Kobj::Task, 3204) => Reply::simple(0, &(if arg(msg, 0) == 3 { recv_set() } else { recv_port() }).to_le_bytes()), // mach_port_allocate(right)
         (Kobj::Task, 3206) => {
             if kdata == me() { drop_send_once_locked(arg(msg, 0)); }
             Reply::simple(0, &[])
@@ -2373,6 +2368,10 @@ pub(crate) mod tests {
         assert_eq!([recv(other), recv(other), recv(other)], [11, 13, 0]);
         assert_eq!(send(other, 14, 0x10), 0);
         assert_eq!(recv(other), 14);
+        // Any other limit refuses no one.
+        set_limit(other, 2);
+        assert_eq!([send(other, 15, 0x10), send(other, 16, 0x10), send(other, 17, 0x10)], [0, 0, 0]);
+        assert_eq!([recv(other), recv(other), recv(other)], [15, 16, 17]);
         // mach_msg2's timeout is its last argument.
         let (mut m, from) = ([0u32; 32], std::time::Instant::now());
         assert_eq!(mach_msg2([m.as_mut_ptr() as u64, 0x102, 0, 0, 0, (b as u64) << 32, 128, 30]), RCV_TIMED_OUT);

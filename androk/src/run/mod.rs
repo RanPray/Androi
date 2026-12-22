@@ -311,7 +311,7 @@ pub fn run(o: Options) -> Result<(), String> {
             std::thread::spawn(move || loop {
                 // Again every `secs`: a later dump shows whether the process moved on.
                 std::thread::sleep(std::time::Duration::from_secs(secs));
-                log("androk: thread dump");
+                log(&format!("androk: thread dump at {:.2} s", crate::ipc::monotonic().as_secs_f64()));
                 kevent::dump_ownership();
                 dump_threads(libc::getpid());
             });
@@ -337,7 +337,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
     let lse = hw & (1 << 8) != 0; // HWCAP_ATOMICS
     let pac = pac_off();
-    log(&format!("androk {}: {} (LSE {lse}, PAC {pac})", env!("CARGO_PKG_VERSION"), o.argv.join(" ")));
+    log(&format!("androk {}: {} (LSE {lse}, PAC {pac}) at {:.2} s", env!("CARGO_PKG_VERSION"), o.argv.join(" "), crate::ipc::monotonic().as_secs_f64()));
     vm::reserve()?;
     commpage::install(lse)?;
     // The shared cache first: it takes fixed addresses, and allocations go above it.
