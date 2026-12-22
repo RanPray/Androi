@@ -144,8 +144,8 @@ def boot(n, gpu):
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
-               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd"),
-               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "PosterBoard.app:20"))
+               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
+               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Camera.app:10")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
@@ -291,6 +291,17 @@ def wait_ui(scr, p, t0):
     return False
 
 
+def typing(scr, p, n):
+    """Types "hi" where iOS asks for text: the search of the Home Screen, then a new note."""
+    for name, way in (("search", [(207, 745)]), ("note", [(159, 417), (207, 781), (380, 845)])):
+        for i, (x, y) in enumerate(way):
+            step(scr, p, f"b{n}-{name}-{i}", x, y, quiet=6)
+        # The QWERTY keyboard of a screen 414 points wide.
+        for key, x, y in (("h", 248, 681), ("i", 310, 625)):
+            step(scr, p, f"b{n}-{name}-{key}", x, y)
+        step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, limit=8)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -308,6 +319,12 @@ def main():
             scr.shot(f"boot{n}")
             sleeps("unlock", 7)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
+            typing(scr, p, n)
+            step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
+            step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
+            step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
+            if os.environ.get("ONLY"):
+                continue
             perf = profile("pages", 12)
             step(scr, p, f"b{n}-page-2", 350, 450, 60, 450)
             step(scr, p, f"b{n}-page-1", 60, 450, 350, 450)
@@ -325,7 +342,6 @@ def main():
                 step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-control-center", 400, 2, 400, 500)
             step(scr, p, f"b{n}-control-center-home", 207, 892, 207, 450, 0.2, limit=8)
-            step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
             step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:
             stop(p)

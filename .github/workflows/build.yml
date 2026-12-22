@@ -5,9 +5,16 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    # For the ui jobs alone: only the first steps, and whose log lines, calls and stacks to keep.
+    inputs:
+      only: {type: string, default: ''}
+      oslog: {type: string, default: ''}
+      trace: {type: string, default: ''}
+      dump: {type: string, default: ''}
 
 jobs:
   cargo-checks:
+    if: ${{ !inputs.only }}
     uses: ./.github/workflows/cargo-checks.yml
 
   build:
@@ -207,7 +214,7 @@ jobs:
   # The sound driver needs Apple's SDK. Nothing waits for this job: its result is committed by hand to
   # rust/ios-drivers/Library/Audio/Plug-Ins/HAL, as the Metal bundle is.
   audio-driver:
-    if: github.ref == 'refs/heads/androk-dev'
+    if: ${{ github.ref == 'refs/heads/androk-dev' && !inputs.only }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -238,6 +245,10 @@ jobs:
     name: ui${{ matrix.hz == 120 && '-120' || '' }}
     env:
       ANDROI_HZ: ${{ matrix.hz }}
+      ONLY: ${{ inputs.only }}
+      ANDROK_OSLOG_FOR: ${{ inputs.oslog }}
+      ANDROK_TRACE_FOR: ${{ inputs.trace }}
+      ANDROK_DUMP_FOR: ${{ inputs.dump }}
     steps:
       - uses: actions/checkout@v4
 
@@ -320,7 +331,7 @@ jobs:
           sudo sysctl -q -w kernel.core_pattern=core
           # Past the cap the kernel kills androk, not the runner.
           # As on Android, a thread may raise its niceness again.
-          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ matrix.hz == 60 && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ matrix.hz == 60 && !inputs.only && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
           sudo dmesg | grep -i 'oom\|killed process' | tail -5
           ls -la ui; for l in ui/boot?.log; do tail -c 90000000 $l > ui/t && mv ui/t $l; done
 
@@ -336,6 +347,7 @@ jobs:
             ui/*.out
 
   androk:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
