@@ -99,7 +99,7 @@ pub fn install(lse: bool) -> Result<(), String> {
     let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) }.max(1) as u64;
     let mem = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 };
     let page = vm::PAGE as usize;
-    let fd = unsafe { libc::memfd_create(c"androk-commpage".as_ptr(), libc::MFD_CLOEXEC) };
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"androk-commpage".as_ptr(), 1) } as i32;
     let map = |at: u64, prot: i32, fixed: i32| {
         let r = unsafe { libc::mmap(at as _, page, prot, libc::MAP_SHARED | fixed, fd, 0) };
         if r == libc::MAP_FAILED { Err(format!("commpage: {}", std::io::Error::last_os_error())) } else { Ok(r as u64) }

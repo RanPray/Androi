@@ -458,7 +458,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         26 => new_port(), // mach_reply_port
         50 => u64::from(crate::ipc::new_special_reply_port()), // thread_get_special_reply_port
         100 => iokit_trap(a),
-        27 => { let p = super::thread::port(); ipc::add_send_refs(p, 1); p as u64 } // a ref each time: callers deallocate it
+        27 => { let p = super::thread::port(); ipc::add_send_refs(p, 1, false); p as u64 } // a ref each time: callers deallocate it
         28 => ipc::TASK as u64,
         29 => ipc::HOST as u64,
         // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
@@ -480,7 +480,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p };
             if n == 24 && a[1] != 0 {
                 let [flags, limit] = unsafe { *(a[1] as *const [u32; 2]) };
-                if flags & 0x10 != 0 { ipc::add_send_refs(p, 1); } // MPO_INSERT_SEND_RIGHT
+                if flags & 0x10 != 0 { ipc::add_send_refs(p, 1, true); } // MPO_INSERT_SEND_RIGHT
                 if flags & 2 != 0 { ipc::set_limit(p, limit); } // MPO_QLIMIT
             }
             OK
@@ -489,7 +489,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             let delta = a[3] as i32;
             match (a[2], delta) {
                 (0, d) if d < 0 => { for _ in 0..(-(d as i64)).min(0x10000) { ipc::release_send(a[1] as u32); } }
-                (0, d) if d > 0 => ipc::add_send_refs(a[1] as u32, d as u32),
+                (0, d) if d > 0 => ipc::add_send_refs(a[1] as u32, d as u32, false),
                 (1, d) if d < 0 => ipc::destroy_receive(a[1] as u32),
                 (2, -1) => ipc::drop_send_once(a[1] as u32),
                 (3, d) if d < 0 => ipc::destroy_set(a[1] as u32),
@@ -498,7 +498,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             }
             OK
         }
-        25 => { ipc::destroy_receive(a[1] as u32); OK } // mach_port_destruct(task, name, srdelta, guard)
+        25 => { // mach_port_destruct(task, name, srdelta, guard): the receive right and -srdelta send rights
+            for _ in 0..(-(a[2] as i32 as i64)).clamp(0, 0x10000) { ipc::release_send(a[1] as u32); }
+            ipc::destroy_receive(a[1] as u32);
+            OK
+        }
         41 => { ipc::set_ctx(a[1] as u32, a[2]); OK } // mach_port_guard(task, name, guard, strict)
         42 => { ipc::set_ctx(a[1] as u32, 0); OK }    // mach_port_unguard
         18 => { // deallocate a send right, send-once or iterator
@@ -507,7 +511,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             ipc::release_send(a[1] as u32);
             OK
         }
-        21 => { if a[1] == a[2] && matches!(a[3], 19 | 20) { ipc::add_send_refs(a[1] as u32, 1); } OK } // insert_right(task, name, right, disposition): copy, make send
+        21 => { if a[1] == a[2] && matches!(a[3], 19 | 20) { ipc::add_send_refs(a[1] as u32, 1, a[3] == 20); } OK } // insert_right(task, name, right, disposition): copy, make send
         // Mach semaphores: signal, signal_all, signal_thread, wait, wait_signal, timedwait, timedwait_signal.
         33 | 35 => ipc::sem_signal(a[0] as u32, false),
         34 => ipc::sem_signal(a[0] as u32, true),
@@ -547,18 +551,14 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
         88 => 46, // exclaves_ctl: KERN_NOT_SUPPORTED, as on a device without exclaves (the XR's A12)
-        40 => { // mach_port_get_attributes(task, name, flavor, info, *count): zeroes, as the MIG 3217 answer
-            let cap = unsafe { *(a[4] as *const u32) }.min(32);
-            unsafe { std::ptr::write_bytes(a[3] as *mut u32, 0, cap as usize) };
+        40 => { // mach_port_get_attributes(task, name, flavor, info, *count)
+            let v = ipc::attributes(a[1] as u32, a[2] as u32, unsafe { *(a[4] as *const u32) }.min(32));
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), a[3] as *mut u32, v.len()); *(a[4] as *mut u32) = v.len() as u32 };
             OK
         }
-        // shortcut: no notification is ever sent (same as the MIG 3213 stub); deliver dead-name and no-senders when a daemon needs them.
         77 => { // mach_port_request_notification(task, name, id, sync, notify, poly, *previous)
-            let id = a[2] as u32;
-            if id == 69 { ipc::notify_destroyed(a[1] as u32, a[4] as u32) }
-            else if id != 0 && unsafe { super::TRACE } { log(&format!("androk: request_notification name {:#x} id {} notify {:#x} (not delivered)", a[1], id, a[4])); }
             if a[6] != 0 { unsafe { *(a[6] as *mut u32) = 0 } };
-            OK
+            ipc::request_notification(a[1] as u32, a[2] as u32, a[3] as u32, a[4] as u32, a[5] as u32)
         }
         43 => { // mach_generate_activity_id(task, count, *id)
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);

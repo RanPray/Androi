@@ -2,8 +2,8 @@
 //! queues and the kernel's MIG answers for the task, host and thread ports. Lives in the shared
 //! kernel memory (shm.rs). Follows iDroid's kernel (ipc.cpp, mig.cpp, mach.cpp; GPL-3.0): a message
 //! is kept with port ids in place of names, and the receiver gets names of its own for them.
-//! shortcut: rights are not counted and ports never die; no port sets. Add both when daemons need
-//! dead-name notifications.
+//! Send rights are counted for MACH_NOTIFY_NO_SENDERS (no_senders); a port's slot is freed by a sweep
+//! that looks for it everywhere (sweep_ports), not by the count.
 
 use crate::shm;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::*};
@@ -51,8 +51,15 @@ const MAXP: usize = 1 << 17;
 pub const MAXT: usize = 512;
 const MAXN: usize = 8192;
 
+/// `refs`: the references to it: its send rights (a task's user references, those in messages and those
+/// the kernel keeps), and one for the name of its receive right; `mscount`: how many send rights were
+/// made. `ns`: the port to tell once no send right is left (MACH_NOTIFY_NO_SENDERS); `dn`: who is told
+/// of its death (DeadS).
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watched: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32, sync_dest: u32, carrier: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watched: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32, sync_dest: u32, carrier: u32, refs: u32, mscount: u32, ns: u32, dn: u64 }
+/// Somebody asked to be told, at port `tell`, when the port that task `task` calls `name` dies.
+#[repr(C)]
+struct DeadS { next: u64, task: u32, name: u32, tell: u32 }
 /// A port's place in a port set (Kobj::Set). As in XNU a port may be in many sets at once (CFRunLoop
 /// has one for each mode) and its messages stay on the port. `next`: the port's next link. A set's
 /// list (`before`, `after`; `head` its first) begins with the links whose ports hold messages, the
@@ -60,10 +67,11 @@ struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watc
 #[repr(C)]
 struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 /// `container`: the data container the sandbox knows it by (NUL-terminated, empty without one);
+/// `once`: the names that are send-once rights, a bit each (mach_port_type tells them apart);
 /// `band`: the jetsam priority runningboardd gave it (memorystatus_control), 0 for idle; `suspended`: since
 /// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run).
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
@@ -129,7 +137,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.watched = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.sync_dest = 0; p.carrier = 0; p.idle = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.watched = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.sync_dest = 0; p.carrier = 0; p.idle = 0; p.refs = 0; p.mscount = 0; p.ns = 0; p.dn = 0;
             return k.next_port;
         }
     }
@@ -142,7 +150,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
 /// filled the table (launchd then got port 0 and crashed). A port goes at the second sweep in a row
 /// that finds it so, and not within 2 s of the first: a right may be between two holders outside
 /// the lock. The lock is held.
-fn sweep_ports() {
+fn sweep_ports() -> u32 {
     let k = k();
     // Processes that ended unseen by reaped (not this kernel's children).
     let gone: Vec<usize> = (0..MAXT).filter(|&t| {
@@ -151,31 +159,35 @@ fn sweep_ports() {
     }).collect();
     for t in gone { task_gone(t); }
     let mut held = vec![false; MAXP];
-    let mut hold = |id: u32| if (id as usize) < MAXP { held[id as usize] = true; };
-    k.host_special.iter().for_each(|&id| hold(id));
+    let mut refs = vec![0u32; MAXP];
+    let mut hold = |id: u32, n: u32| if (id as usize) < MAXP { held[id as usize] = true; refs[id as usize] += n; };
+    k.host_special.iter().for_each(|&id| hold(id, 1));
     for t in k.tasks.iter().filter(|t| t.used != 0) {
-        t.names.iter().chain(&t.special).chain(&t.registered).for_each(|&id| hold(id));
+        for (i, &id) in t.names.iter().enumerate() { hold(id, if t.once[i / 64] >> (i % 64) & 1 != 0 { 0 } else { t.urefs[i] as u32 }); }
+        t.special.iter().chain(&t.registered).for_each(|&id| hold(id, 1));
     }
     for p in k.ports.iter().filter(|p| p.used != 0) {
-        for id in [p.pd, p.boot_sync_dest, p.sync_dest] { hold(id); }
+        for id in [p.pd, p.boot_sync_dest, p.sync_dest, p.ns] { hold(id, 0); }
+        let mut at = p.dn;
+        while at != 0 { let d = unsafe { &*(at as *const DeadS) }; hold(d.tell, 0); at = d.next; }
         let mut at = if p.kobj == Kobj::Set { 0 } else { p.head };
         while at != 0 {
             let m = unsafe { &*(at as *const MsgS) };
             let msg = unsafe { std::slice::from_raw_parts_mut((at as *mut u8).add(MSG_HEADER), m.len as usize) };
-            hold(u32_at(msg, 8));
-            hold(u32_at(msg, 12));
-            if u32_at(msg, 0) & COMPLEX != 0 {
-                descriptors(msg, |kind, d| match kind {
-                    0 => hold(u32_at(d, 0)),
-                    2 => {
-                        let addr = u64::from_le_bytes(d[0..8].try_into().unwrap());
-                        if addr != 0 { for i in 0..u32_at(d, 12) as usize { hold(unsafe { *(addr as *const u32).add(i) }); } }
-                    }
-                    _ => {}
-                });
-            }
+            hold(u32_at(msg, 12), 0);
+            for (id, kind) in rights(msg) { hold(id, (kind as u32 == PORT_SEND) as u32); }
             at = m.next;
         }
+    }
+    // The count goes by what is there: a right counted twice would keep NO_SENDERS from ever coming.
+    let mut wrong = 0;
+    for id in 1..MAXP as u32 {
+        let p = &mut k.ports[id as usize];
+        if p.used == 0 || p.kobj != Kobj::None || p.recv_task == DEAD || p.refs == refs[id as usize] { continue; }
+        wrong += 1;
+        if wrong <= 5 { log(&format!("androk: {} has {} references, {} were counted (told: {})", holder(id), refs[id as usize], p.refs, p.ns)); }
+        p.refs = refs[id as usize];
+        no_senders(id);
     }
     let now = (monotonic_seconds() as u32).max(1);
     let (mut used, mut freed) = (0, 0);
@@ -192,12 +204,14 @@ fn sweep_ports() {
         else if p.idle == 0 { p.idle = now; }
         else if now.saturating_sub(p.idle) >= 2 {
             p.used = 0;
+            while let Some(d) = unsafe { (p.dn as *mut DeadS).as_ref() } { let next = d.next; shm::free(p.dn as *mut u8); p.dn = next; }
             freed += 1;
             if p.kobj == Kobj::IoSurface { crate::iosurface::port_gone(p.kdata as u32); }
             if p.kobj == Kobj::MemEntry { k.entries[p.kdata as usize].port = 0; } // collect takes its pages back
         }
     }
-    log(&format!("androk: ports: {used} in use, {freed} freed"));
+    log(&format!("androk: ports: {used} in use, {freed} freed, {wrong} miscounted"));
+    wrong
 }
 
 /// The sweep now, for its surfaces' ports, but not again within 2 s: a port goes at the second one.
@@ -207,15 +221,115 @@ pub fn sweep_for_surfaces() {
     if now.saturating_sub(k().swept) >= 2 { k().swept = now; sweep_ports(); }
 }
 
-/// Task `t`'s process is gone: its receive rights are destroyed, its task and thread ports are dead
-/// names, and its slot may be another process's. Its pid stays for the messages it left queued.
+/// Task `t`'s process is gone: its rights go, its task and thread ports are dead names, and its slot
+/// may be another process's. Its pid stays for the messages it left queued.
 fn task_gone(t: usize) {
-    destroy_receives(t as i32);
-    for p in k().ports.iter_mut() {
-        if p.used != 0 && matches!(p.kobj, Kobj::Task | Kobj::Thread) && p.kdata == t as u64 { p.kobj = Kobj::None; p.recv_task = DEAD; }
+    for i in 1..MAXN {
+        let id = k().tasks[t].names[i];
+        let p = &k().ports[id as usize];
+        if id != 0 && matches!(p.kobj, Kobj::Task | Kobj::Thread) && p.kdata == t as u64 { end_port(id); }
     }
+    end_names(t);
+    let task = &mut k().tasks[t];
+    for slot in task.special.iter_mut().chain(&mut task.registered) { keep(slot, 0); }
     crate::iosurface::task_gone(t);
     k().tasks[t].used = 0;
+}
+
+/// As XNU's ipc_space_terminate: task `t`'s receive rights are destroyed (launchd takes back service
+/// ports), the port of each send-once right it holds gets MACH_NOTIFY_SEND_ONCE (a client blocked on a
+/// reply from it gets an error instead of waiting forever), and its send rights go. Names of kernel
+/// objects stay for what still runs in it.
+fn end_names(t: usize) {
+    for i in 6..MAXN {
+        let id = k().tasks[t].names[i];
+        let p = &k().ports[id as usize];
+        if id == 0 || p.recv_task != t as i32 { continue; }
+        match p.kobj { Kobj::None => destroy_receive_id(id), Kobj::Set => destroy_set_id(id), _ => {} }
+    }
+    for i in 6..MAXN {
+        let task = &mut k().tasks[t];
+        let id = task.names[i];
+        let p = &mut k().ports[id as usize];
+        if id == 0 || !matches!(p.kobj, Kobj::None | Kobj::Set) { continue; }
+        let (n, once) = (task.urefs[i] as u32, is_once(t, i));
+        (task.names[i], task.urefs[i]) = (0, 0);
+        set_once(t, i, false);
+        forget_dead(t, name_of(i), id);
+        if once { notify_send_once(id); } else { p.refs = p.refs.saturating_sub(n); no_senders(id); }
+    }
+}
+
+fn name_of(i: usize) -> u32 { (i as u32) << 8 | 3 }
+fn is_once(t: usize, i: usize) -> bool { k().tasks[t].once[i / 64] >> (i % 64) & 1 != 0 }
+fn set_once(t: usize, i: usize, on: bool) {
+    let w = &mut k().tasks[t].once[i / 64];
+    *w = *w & !(1 << (i % 64)) | (on as u64) << (i % 64);
+}
+
+/// A send right to port `id` went. With none left, who asked is told (MACH_NOTIFY_NO_SENDERS), once.
+/// CoreAnimation's fences end this way, and an XPC service learns that its client went: without it
+/// every app that opened or closed stood still for the fences' time-outs, half a second each.
+fn no_senders(id: u32) {
+    let p = &mut k().ports[id as usize];
+    // A task's receive right has one of the references.
+    if p.ns == 0 || p.recv_task == DEAD || p.refs > (p.recv_task >= 0) as u32 { return; }
+    let to = std::mem::take(&mut p.ns);
+    notify(to, 70, Some(p.mscount));
+}
+fn drop_send(id: u32) {
+    let p = &mut k().ports[id as usize];
+    p.refs = p.refs.saturating_sub(1);
+    no_senders(id);
+}
+/// The kernel keeps a send right to port `id` in `slot` instead of the one there.
+fn keep(slot: &mut u32, id: u32) {
+    k().ports[id as usize].refs += 1;
+    let old = std::mem::replace(slot, id);
+    if old != 0 { drop_send(old); }
+}
+
+/// Port `id` is dead: the kernel object (a task or a thread) it stood for is gone.
+fn end_port(id: u32) {
+    let p = &mut k().ports[id as usize];
+    (p.kobj, p.recv_task) = (Kobj::None, DEAD);
+    tell_dead(id);
+}
+/// Port `id` just died: whoever asked gets MACH_NOTIFY_DEAD_NAME for its name of it, and that name a
+/// reference more, which goes with the message.
+fn tell_dead(id: u32) {
+    let p = &mut k().ports[id as usize];
+    let ns = std::mem::take(&mut p.ns);
+    if ns != id { notify_send_once(ns); }
+    let mut at = std::mem::take(&mut p.dn);
+    while let Some(d) = unsafe { (at as *const DeadS).as_ref() } {
+        let (t, name, tell) = (d.task as usize, d.name, d.tell);
+        let next = d.next;
+        shm::free(at as *mut u8);
+        at = next;
+        if k().tasks[t].used == 0 || id_of(t, name) != id { continue; }
+        dead_ref(t, name);
+        notify(tell, 72, Some(name));
+    }
+}
+/// One reference more to task t's dead name, for a notification that tells of it.
+fn dead_ref(t: usize, name: u32) {
+    let i = (name >> 8) as usize;
+    let task = &mut k().tasks[t];
+    if is_once(t, i) { set_once(t, i, false); k().ports[task.names[i] as usize].refs += task.urefs[i] as u32; }
+    if task.urefs[i] != u16::MAX { task.urefs[i] += 1; k().ports[task.names[i] as usize].refs += 1; }
+}
+/// Task t's request about its name of port `id` is over: the port it was to tell.
+fn forget_dead(t: usize, name: u32, id: u32) -> u32 {
+    let mut at = &mut k().ports[id as usize].dn;
+    while let Some(d) = unsafe { (*at as *mut DeadS).as_mut() } {
+        if (d.task as usize, d.name) != (t, name) { at = &mut d.next; continue; }
+        let (tell, next) = (d.tell, d.next);
+        shm::free(*at as *mut u8);
+        *at = next;
+        return tell;
+    }
+    0
 }
 
 /// The port id a name stands for in task t.
@@ -227,17 +341,16 @@ fn id_of(t: usize, name: u32) -> u32 {
 
 /// Task t's name for port id with the kind of right: the one it has (counting a new user ref
 /// when `count`), or a new one. A send-once right gets its own name, as in XNU, so mach_port_type
-/// can tell it apart.
+/// can tell it apart (BoardServices checks).
 fn name_in_for(t: usize, id: u32, once: bool, count: bool) -> u32 {
     if id == 0 { return 0; }
-    let mut g = ONCE.lock().unwrap();
     let task = &mut k().tasks[t];
+    let p = &mut k().ports[id as usize];
     if !once {
         for j in 1..MAXN {
-            let n = ((j as u32) << 8) | 3;
-            if task.names[j] == id && !g.as_ref().is_some_and(|s| s.contains(&n)) {
-                if count { task.urefs[j] = task.urefs[j].saturating_add(1); }
-                return n;
+            if task.names[j] == id && !is_once(t, j) {
+                if count && task.urefs[j] != u16::MAX { task.urefs[j] += 1; p.refs += 1; }
+                return name_of(j);
             }
         }
     }
@@ -247,11 +360,10 @@ fn name_in_for(t: usize, id: u32, once: bool, count: bool) -> u32 {
     match (0..MAXN - 6).map(|i| 6 + (from + i) % (MAXN - 6)).find(|&i| task.names[i] == 0) {
         Some(i) => {
             NEXT.store((i - 5) as u32, Relaxed);
-            task.names[i] = id;
-            task.urefs[i] = 1;
-            let n = ((i as u32) << 8) | 3;
-            if !once { if let Some(s) = g.as_mut() { s.remove(&n); } }
-            n
+            (task.names[i], task.urefs[i]) = (id, 1);
+            set_once(t, i, once);
+            if !once { p.refs += 1; }
+            name_of(i)
         }
         None => {
             static ONCE_FULL: std::sync::Once = std::sync::Once::new();
@@ -272,12 +384,28 @@ fn name_in_for(t: usize, id: u32, once: bool, count: bool) -> u32 {
 /// A right under `name` left this task (moved in a message, or its port is gone): one user ref
 /// less, and no name once none is left. The lock is held.
 fn drop_ref(name: u32) {
-    let i = (name >> 8) as usize;
-    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
-    let task = &mut k().tasks[me()];
-    if task.urefs[i] == u16::MAX { return; } // more were counted than fit: it stays
-    task.urefs[i] = task.urefs[i].saturating_sub(1);
-    if task.urefs[i] == 0 { task.names[i] = 0; forget_right(name); }
+    let (t, i) = (me(), (name >> 8) as usize);
+    let id = id_of(t, name);
+    let task = &mut k().tasks[t];
+    // Of a name with more references than fit it is not known how many went: it stays.
+    if id == 0 || i < 6 || is_once(t, i) || task.urefs[i] == u16::MAX { return; }
+    task.urefs[i] -= 1;
+    k().ports[id as usize].refs = k().ports[id as usize].refs.saturating_sub(1);
+    if task.urefs[i] == 0 { free_name(t, i); }
+}
+/// drop_ref for a send right: the last reference to a receive right's name is that right's.
+fn drop_send_ref(name: u32) {
+    let (t, i) = (me(), (name >> 8) as usize);
+    if i < MAXN && k().tasks[t].urefs[i] == 1 && k().ports[id_of(t, name) as usize].recv_task == t as i32 { return; }
+    drop_ref(name);
+}
+/// Name `i` of task t is free again; who waits to hear of its port's death is told that the name went.
+fn free_name(t: usize, i: usize) {
+    let id = std::mem::take(&mut k().tasks[t].names[i]);
+    k().tasks[t].urefs[i] = 0;
+    set_once(t, i, false);
+    let tell = forget_dead(t, name_of(i), id);
+    if tell != 0 { notify(tell, 65, Some(name_of(i))); } // MACH_NOTIFY_PORT_DELETED
 }
 fn name_in_right(t: usize, id: u32, once: bool) -> u32 { name_in_for(t, id, once, true) }
 fn name_in(t: usize, id: u32) -> u32 { name_in_right(t, id, false) }
@@ -291,7 +419,8 @@ pub fn init(task: Option<i32>) {
         k.ready = 1;
         for (n, kind) in [(2usize, Kobj::Host), (3, Kobj::HostPriv), (5, Kobj::Clock)] { let _ = n; let _ = new_id(kind, 0, -1); }
     }
-    let t = match task { Some(t) => t as usize, None => match new_task_locked() { Some(t) => t, None => return } };
+    // A program that posix_spawn made of this process (SETEXEC, xpcproxy) keeps only the special ports.
+    let t = match task { Some(t) => { end_names(t as usize); t as usize } None => match new_task_locked() { Some(t) => t, None => return } };
     k.tasks[t].pid = unsafe { libc::getpid() };
     ME.store(t as i32, Relaxed);
 }
@@ -312,6 +441,7 @@ fn new_task_locked() -> Option<usize> {
     task.persona = NO_PERSONA;
     task.names = [0; MAXN];
     task.urefs = [0; MAXN];
+    task.once = [0; MAXN / 64];
     task.special = [0; 16];
     task.registered = [0; 3];
     let ids = [new_id(Kobj::Task, t as u64, -1), 1, 2, new_id(Kobj::Thread, t as u64, -1), 3];
@@ -325,8 +455,8 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     let _g = lock();
     let t = new_task_locked()?;
     let k = k();
-    k.tasks[t].special = k.tasks[me()].special;
-    k.tasks[t].registered = k.tasks[me()].registered;
+    for i in 0..16 { let id = k.tasks[me()].special[i]; keep(&mut k.tasks[t].special[i], id); }
+    for i in 0..3 { let id = k.tasks[me()].registered[i]; keep(&mut k.tasks[t].registered[i], id); }
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
     k.tasks[t].persona = k.tasks[me()].persona;
     k.tasks[t].container = k.tasks[me()].container;
@@ -345,7 +475,7 @@ fn set_ports(t: usize, ports: &[(i32, u32)]) {
     let k = k();
     for &(which, name) in ports {
         let id = id_of(me(), name);
-        match which { 0..=15 => k.tasks[t].special[which as usize] = id, 100..=102 => k.tasks[t].registered[which as usize - 100] = id, _ => {} }
+        match which { 0..=15 => keep(&mut k.tasks[t].special[which as usize], id), 100..=102 => keep(&mut k.tasks[t].registered[which as usize - 100], id), _ => {} }
     }
 }
 
@@ -478,7 +608,7 @@ pub fn init_pid() -> i32 { k().init_pid }
 /// task_for_pid / task_name_for_pid: a port for the task of host pid `pid` (0: none).
 pub fn task_port_of_pid(pid: i32) -> u32 {
     let _g = lock();
-    match k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) { Some(t) => kernel_port_with(Kobj::Task, t as u64), None => 0 }
+    match k().tasks.iter().position(|t| t.used != 0 && t.pid == pid) { Some(t) => name_in(me(), k().tasks[t].names[1]), None => 0 }
 }
 
 /// A send right standing for a descriptor (fileport): data is host pid << 32 | the host fd that keeps it open.
@@ -514,10 +644,10 @@ pub fn drop_thread_port(name: u32) {
     let k = k();
     let id = k.tasks[me()].names[i] as usize;
     if id == 0 || !matches!(k.ports[id].kobj, Kobj::Thread) { return; }
-    k.tasks[me()].names[i] = 0;
-    k.tasks[me()].urefs[i] = 0;
-    k.ports[id].used = 0;
-    forget_right(name);
+    k.ports[id].refs = k.ports[id].refs.saturating_sub(k.tasks[me()].urefs[i] as u32);
+    free_name(me(), i);
+    end_port(id as u32);
+    if k.ports[id].refs == 0 { k.ports[id].used = 0; } // or another task has a name for it: the sweep frees it
 }
 
 /// A port for a kernel object: the same object keeps its port (and so its name in this task),
@@ -548,10 +678,8 @@ pub fn release_iterator(name: u32) {
     if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
     let id = k().tasks[me()].names[i] as usize;
     if id == 0 || k().ports[id].kobj != Kobj::IoIterator { return; }
-    k().tasks[me()].names[i] = 0;
-    k().tasks[me()].urefs[i] = 0;
+    free_name(me(), i);
     k().ports[id].used = 0;
-    forget_right(name);
 }
 
 /// Gives the pages back that only entries without a port stand for and no process maps. lsd hands every
@@ -619,36 +747,22 @@ fn arena_maps(maps: &str) -> impl Iterator<Item = (u64, u64, u64, bool)> + '_ {
 /// names are reused instead of filling the task's table.
 pub fn release_send(name: u32) {
     let _g = lock();
-    let i = (name >> 8) as usize;
-    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
-    let n = ((i as u32) << 8) | 3;
-    if ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&n)) { return; } // drop_send_once takes it
-    let t = me();
-    let task = &mut k().tasks[t];
-    let id = task.names[i] as usize;
-    if id == 0 { return; }
-    if task.urefs[i] == u16::MAX { return; }
-    if task.urefs[i] > 1 {
-        task.urefs[i] -= 1;
-        return;
-    }
-    let owned = { let p = &k().ports[id]; p.used != 0 && p.recv_task == t as i32 };
-    if owned { return; }
-    task.names[i] = 0;
-    task.urefs[i] = 0;
-    forget_right(name);
+    let id = id_of(me(), name);
+    drop_send_ref(name); // not a send-once right: drop_send_once takes it
+    no_senders(id);
 }
 
-/// mod_refs(SEND, +n): n more send rights under `name`.
-pub fn add_send_refs(name: u32, n: u32) {
+/// n more send rights under `name`: copies (mod_refs(SEND, +n)), or `made` from the receive right.
+pub fn add_send_refs(name: u32, n: u32, made: bool) {
     let _g = lock();
-    let i = (name >> 8) as usize;
-    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
-    let nm = ((i as u32) << 8) | 3;
-    if ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&nm)) { return; }
-    let task = &mut k().tasks[me()];
-    if task.names[i] == 0 { return; }
-    task.urefs[i] = task.urefs[i].saturating_add(n.min(u16::MAX as u32) as u16);
+    let (t, i) = (me(), (name >> 8) as usize);
+    let id = id_of(t, name);
+    if id == 0 || i < 6 || is_once(t, i) { return; }
+    let (task, p) = (&mut k().tasks[t], &mut k().ports[id as usize]);
+    let n = n.min((u16::MAX - task.urefs[i]) as u32);
+    task.urefs[i] += n as u16;
+    p.refs += n;
+    if made { p.mscount += n; }
 }
 
 /// The kernel object a name of task t stands for.
@@ -679,8 +793,6 @@ const IN_TRANSIT: i32 = -3;
 /// queued messages go, the send-once reply right of each gets MACH_NOTIFY_SEND_ONCE (as XNU's
 /// ipc_kmsg_destroy, which wakes a client waiting for a reply that will not come), and later sends
 /// fail with MACH_SEND_INVALID_DEST.
-/// shortcut: rights carried by the dropped messages are not released, and no dead-name or
-/// port-destroyed notifications are sent; add them when a daemon waits for one.
 pub fn destroy_receive(name: u32) {
     let _g = lock();
     let id = id_of(me(), name);
@@ -809,7 +921,7 @@ fn destroy_receive_id(id: u32) {
         // MACH_NOTIFY_PORT_DESTROYED: the receive right and its queue go to the notify port's
         // receiver (launchd takes back a service port this way), not to death.
         let to = std::mem::take(&mut p.pd);
-        p.recv_task = k().ports[to as usize].recv_task;
+        (p.recv_task, p.carrier) = (IN_TRANSIT, to);
         let h = [PORT_SEND_ONCE << 8 | COMPLEX, 40, 0, to, 0, 69, 1, id, 0, 16 << 16];
         enqueue_from(to, bytemuck(&h).to_vec(), -1);
         p.seq.fetch_add(1, Release);
@@ -821,20 +933,15 @@ fn destroy_receive_id(id: u32) {
     // Wake a receiver blocked on the destroyed right so it leaves mach_msg (PORT_CHANGED).
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
-    let mut replies = Vec::new();
+    tell_dead(id);
     while at != 0 {
-        let next = unsafe { (*(at as *const MsgS)).next };
-        let len = unsafe { (*(at as *const MsgS)).len } as usize;
-        let msg = unsafe { std::slice::from_raw_parts_mut((at as *mut u8).add(MSG_HEADER), len) };
-        let trace = unsafe { (*(at as *const MsgS)).trace };
-        trace_message(trace, "discarded: receive right destroyed", id, msg);
-        let reply = u32_at(msg, 8);
-        if u32_at(msg, 0) & 0x1f == PORT_SEND_ONCE && reply != 0 { replies.push(reply); }
-        discard_moved_rights(msg);
-        shm::free(at as *mut u8);
+        let m = unsafe { &*(at as *const MsgS) };
+        let next = m.next;
+        let msg = unsafe { std::slice::from_raw_parts((at as *const u8).add(MSG_HEADER), m.len as usize) };
+        trace_message(m.trace, "discarded: receive right destroyed", id, msg);
+        discard(at as *mut MsgS);
         at = next;
     }
-    for reply in replies { notify_send_once(reply); }
 }
 
 /// The thread that is ending this process (0: none). Its ports go before the process does: another
@@ -845,22 +952,14 @@ fn stay_if_ending() {
     if t != 0 && t != unsafe { libc::gettid() } { k().lock.release_if_mine("a task's end"); loop { unsafe { libc::pause() }; } }
 }
 
-/// This process is ending (exit, abort, crash): as XNU's task teardown, each send-once right it
-/// holds gets MACH_NOTIFY_SEND_ONCE (a client blocked on a reply from it gets an error instead of
-/// waiting forever), and its receive rights are destroyed (launchd takes back service ports).
+/// This process is ending (exit, abort, crash): its rights go now, before it is reaped.
 pub fn task_end() {
     let me = unsafe { libc::gettid() };
     if ENDING.compare_exchange(0, me, std::sync::atomic::Ordering::AcqRel, Relaxed).is_err_and(|t| t != me) { stay_if_ending(); }
     let t = ME.load(Relaxed);
     if t < 0 || shm::init(None).is_err() { return; }
     let _g = lock();
-    // try_lock: a crash inside name handling holds it; the receive rights still go.
-    let once: Vec<u32> = ONCE.try_lock().ok().and_then(|mut g| g.take()).map_or(Vec::new(), |s| s.into_iter().collect());
-    for n in once {
-        let id = id_of(t as usize, n);
-        if id != 0 && k().ports[id as usize].kobj == Kobj::None { notify_send_once(id); }
-    }
-    destroy_receives(t);
+    end_names(t as usize);
 }
 
 /// A child reaped by wait4 (one killed with no chance to run task_end too): its receive rights go.
@@ -871,28 +970,68 @@ pub fn reaped(pid: i32) {
     task_gone(t);
 }
 
-fn destroy_receives(t: i32) {
-    for id in 1..k().ports.len() as u32 {
-        let p = &k().ports[id as usize];
-        if p.used == 0 || p.recv_task != t { continue; }
-        match p.kobj { Kobj::None => destroy_receive_id(id), Kobj::Set => destroy_set_id(id), _ => {} }
-    }
-}
-
-fn notify_send_once(id: u32) -> bool {
-    if id == 0 || k().ports[id as usize].recv_task == DEAD { return false; }
-    // mach_send_once_notification_t: the header and the NDR record.
-    let h = [PORT_SEND_ONCE << 8, 32, 0, id, 0, 71];
-    let mut msg = bytemuck(&h).to_vec();
+/// A notification of the kernel's (mach/notify.h) to port `to`: the header, the NDR record and, but
+/// for MACH_NOTIFY_SEND_ONCE, a word (a name or a count).
+fn notify(to: u32, id: u32, word: Option<u32>) -> bool {
+    if to == 0 || k().ports[to as usize].recv_task == DEAD { return false; }
+    let mut msg = bytemuck(&[PORT_SEND_ONCE << 8, 32 + 4 * word.is_some() as u32, 0, to, 0, id]).to_vec();
     msg.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
-    enqueue_from(id, msg, -1)
+    msg.extend(word.unwrap_or(0).to_le_bytes().iter().take(4 * word.is_some() as usize));
+    enqueue_from(to, msg, -1)
+}
+fn notify_send_once(id: u32) -> bool { notify(id, 71, None) }
+
+/// mach_port_request_notification: `notify` names the port to tell, with the disposition `how` (0: no
+/// longer). As XNU's, except that the right of a request it replaces is not handed back. A kern_return_t.
+pub fn request_notification(name: u32, what: u32, sync: u32, notify: u32, how: u32) -> u64 { let _g = lock(); request_notification_locked(name, what, sync, notify, how) }
+fn request_notification_locked(name: u32, what: u32, sync: u32, to: u32, how: u32) -> u64 {
+    const INVALID_NAME: u64 = 15; const INVALID_RIGHT: u64 = 17; const INVALID_CAPABILITY: u64 = 20;
+    let t = me();
+    let tell = if how == PORT_SEND_ONCE { take_send_once(to).unwrap_or(0) } else { id_of(t, to) };
+    if to != 0 && tell == 0 { return INVALID_CAPABILITY; }
+    let id = id_of(t, name);
+    if id == 0 { return INVALID_NAME; }
+    let p = &mut k().ports[id as usize];
+    let mine = p.kobj == Kobj::None && p.recv_task == t as i32;
+    match what {
+        69 if mine => p.pd = tell, // PORT_DESTROYED
+        70 if mine => { // NO_SENDERS: now, if there were `sync` send rights and none is left
+            p.ns = tell;
+            if sync <= p.mscount { no_senders(id); }
+        }
+        // DEAD_NAME, SEND_POSSIBLE (which tells of the port's death too, and is all libdispatch asks for).
+        72 | 66 => {
+            forget_dead(t, name, id);
+            if tell == 0 { return 0; }
+            if p.recv_task == DEAD {
+                if what == 72 { return KERN_INVALID_ARGUMENT as u64; }
+                dead_ref(t, name);
+                self::notify(tell, 72, Some(name));
+            } else if what == 66 && sync != 0 {
+                self::notify(tell, 66, Some(name)); // a queue takes all it gets (send)
+            } else {
+                let Some(b) = shm::alloc(std::mem::size_of::<DeadS>()) else { return 3 }; // KERN_NO_SPACE
+                unsafe { *(b as *mut DeadS) = DeadS { next: p.dn, task: t as u32, name, tell } };
+                p.dn = b as u64;
+            }
+        }
+        _ => return INVALID_RIGHT,
+    }
+    0
 }
 
-/// mach_port_request_notification(MACH_NOTIFY_PORT_DESTROYED): `notify` names a send-once right.
-pub fn notify_destroyed(name: u32, notify: u32) {
-    let _g = lock();
-    let (id, to) = (id_of(me(), name), id_of(me(), notify));
-    if id != 0 { k().ports[id as usize].pd = to; }
+/// mach_port_get_attributes: MACH_PORT_LIMITS_INFO (1), MACH_PORT_RECEIVE_STATUS (2); others are zeroes.
+pub fn attributes(name: u32, flavor: u32, count: u32) -> Vec<u32> { let _g = lock(); attributes_locked(name, flavor, count) }
+fn attributes_locked(name: u32, flavor: u32, count: u32) -> Vec<u32> {
+    let p = &k().ports[id_of(me(), name) as usize];
+    let limit = if p.limit != 0 { p.limit } else { 5 };
+    let mut v = match flavor {
+        1 => vec![limit],
+        2 => vec![(p.links != 0) as u32, p.seq.load(Relaxed), p.mscount, limit, p.count, 0, (p.refs > 1) as u32, (p.pd != 0) as u32, (p.ns != 0) as u32, 0],
+        _ => vec![0; 32],
+    };
+    v.truncate(count as usize);
+    v
 }
 
 /// An empty message to port id from the kernel (a HID queue that has events again).
@@ -980,7 +1119,7 @@ pub fn sync_ipc_port(name: u32) -> Option<u32> {
     if id == 0 || port.used == 0 || port.kobj != Kobj::None || port.recv_task < 0 {
         return None;
     }
-    let send_once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
+    let send_once = is_once(task, (name >> 8) as usize);
     if port.special_reply {
         send_once.then_some(id)
     } else {
@@ -1060,7 +1199,7 @@ pub fn port_type(name: u32) -> Option<u32> {
     let id = id_of(me(), name);
     if id == 0 { return None; }
     let p = &k().ports[id as usize];
-    let once = ONCE.lock().unwrap().as_ref().is_some_and(|s| s.contains(&name));
+    let once = is_once(me(), (name >> 8) as usize);
     Some(if p.kobj == Kobj::None && p.recv_task == DEAD { 0x10_0000 } // dead name
         else if p.kobj == Kobj::Set { 0x8_0000 }
         else if once { 0x4_0000 }
@@ -1202,6 +1341,7 @@ fn send(m: &Msg) -> u64 {
     msg[..24].copy_from_slice(bytemuck(&m.header));
     let dest = id_of(me(), remote);
     if dest == 0 {
+        stay_if_ending();
         log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
         return SEND_INVALID_DEST;
     }
@@ -1241,11 +1381,25 @@ fn send(m: &Msg) -> u64 {
             port.sync_dest = dest;
         }
     }
-    if rd == PORT_SEND_ONCE {
-        if !queued { return SEND_NO_BUFFER; }
-        take_send_once(remote);
-    }
+    if rd == PORT_SEND_ONCE && !queued { return SEND_NO_BUFFER; }
+    leave(local, ld as u8);
+    leave(remote, rd as u8);
     0
+}
+
+/// A right this task sends as `how` (a message's disposition), and its port's id: one that is moved
+/// leaves its name, one that is made counts. Who waits for no more senders is not told yet: the
+/// message has the right.
+fn leave(name: u32, how: u8) -> u32 {
+    let id = id_of(me(), name);
+    match how {
+        PORT_RECEIVE => drop_ref(name),
+        17 => drop_send_ref(name),
+        18 => { take_send_once(name); }
+        20 => k().ports[id as usize].mscount += 1,
+        _ => {}
+    }
+    id
 }
 
 /// The message with this task's names turned into port ids, and out-of-line memory into the arena.
@@ -1257,11 +1411,7 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
     put32(&mut msg, 12, v);
     if u32_at(&msg, 0) & COMPLEX == 0 { return msg; }
     descriptors(&mut msg, |kind, d| match kind {
-        0 => {
-            let n = u32_at(d, 0);
-            put32(d, 0, id_of(t, n));
-            if d[10] == PORT_RECEIVE || d[10] as u32 == PORT_SEND { drop_ref(n); } // moved, not copied
-        }
+        0 => { let n = u32_at(d, 0); put32(d, 0, leave(n, d[10])); }
         1 | 3 => {
             let (addr, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as usize);
             if size >= 16 << 20 { log(&format!("androk: big ool {size:#x}")); }
@@ -1270,7 +1420,7 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
         }
         2 => {
             let (addr, n) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as usize);
-            let at = if n > 0 && addr != 0 { shm::alloc(n * 4).map_or(0, |b| { for i in 0..n { unsafe { *(b as *mut u32).add(i) = id_of(t, *(addr as *const u32).add(i)) } }; b as u64 }) } else { 0 };
+            let at = if n > 0 && addr != 0 { shm::alloc(n * 4).map_or(0, |b| { for i in 0..n { unsafe { *(b as *mut u32).add(i) = leave(*(addr as *const u32).add(i), d[10]) } }; b as u64 }) } else { 0 };
             d[0..8].copy_from_slice(&at.to_le_bytes());
         }
         _ => {}
@@ -1282,26 +1432,12 @@ fn globalize(mut msg: Vec<u8>) -> Vec<u8> {
 /// A right as the receiver gets it: copy and make become move (as XNU's copyout).
 fn received_right(d: u8) -> u8 { match d { 16 => 16, 18 | 21 => 18, 0 => 0, _ => 17 } }
 
-/// Names this task got as send-once rights (mach_port_type tells them apart; BoardServices checks).
-static ONCE: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
-fn note_right(t: usize, name: u32, d: u32) {
-    if t != me() || name == 0 { return; }
-    let mut g = ONCE.lock().unwrap();
-    let s = g.get_or_insert_with(Default::default);
-    if d == 18 { s.insert(name); } else { s.remove(&name); }
-}
-fn forget_right(name: u32) {
-    if let Some(s) = ONCE.lock().unwrap().as_mut() { s.remove(&name); }
-}
-
 /// Consume a local send-once name with the IPC lock held.
 fn take_send_once(name: u32) -> Option<u32> {
-    let mut once = ONCE.lock().unwrap();
-    if !once.as_mut().is_some_and(|names| names.remove(&name)) { return None; }
-    let id = id_of(me(), name);
-    if id == 0 { return None; }
-    k().tasks[me()].names[(name >> 8) as usize] = 0;
-    k().tasks[me()].urefs[(name >> 8) as usize] = 0;
+    let (t, i) = (me(), (name >> 8) as usize);
+    let id = id_of(t, name);
+    if id == 0 || !is_once(t, i) { return None; }
+    free_name(t, i);
     Some(id)
 }
 
@@ -1321,7 +1457,6 @@ fn localize(msg: &mut [u8], t: usize) {
     let hd = u32_at(msg, 0);
     let v = name_in_right(t, u32_at(msg, 8), hd & 0x1f == 18);
     put32(msg, 8, v);
-    note_right(t, v, hd & 0x1f);
     let v = name_in_for(t, u32_at(msg, 12), false, false);
     put32(msg, 12, v);
     if hd & COMPLEX == 0 { return; }
@@ -1333,7 +1468,6 @@ fn localize(msg: &mut [u8], t: usize) {
             let name = name_in_right(t, id, right == 18);
             put32(d, 0, name);
             d[10] = right;
-            note_right(t, name, right as u32);
         }
         1 | 3 => {
             let (b, size) = (u64::from_le_bytes(d[0..8].try_into().unwrap()), u32_at(d, 12) as u64);
@@ -1351,7 +1485,7 @@ fn localize(msg: &mut [u8], t: usize) {
                     if id != 0 { finish_receive_move(id, t); }
                 }
             }
-            let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { let name = name_in_right(t, unsafe { *(b as *const u32).add(i) }, once); unsafe { *(at as *mut u32).add(i) = name }; note_right(t, name, right as u32); }).unwrap_or(0) } else { 0 };
+            let at = if b != 0 { unsafe { MAP(n * 4) }.inspect(|&at| for i in 0..n as usize { let name = name_in_right(t, unsafe { *(b as *const u32).add(i) }, once); unsafe { *(at as *mut u32).add(i) = name }; }).unwrap_or(0) } else { 0 };
             d[10] = right;
             shm::free(b as *mut u8);
             d[0..8].copy_from_slice(&at.to_le_bytes());
@@ -1389,6 +1523,7 @@ fn begin_receive_move(id: u32, sender: i32, carrier: u32, msg_id: u32) {
     let port = &mut k().ports[id as usize];
     port.recv_task = IN_TRANSIT;
     port.carrier = carrier;
+    port.mscount = 0;
     port.trace_move = TRACE.load(Relaxed);
     port.seq.fetch_add(1, Release);
     shm::wake_all(&port.seq);
@@ -1437,12 +1572,40 @@ fn moved_rights(msg: &mut [u8], mut visit: impl FnMut(u32)) {
     });
 }
 
-fn discard_moved_rights(msg: &mut [u8]) {
-    moved_rights(msg, |id| {
-        if id != 0 && k().ports[id as usize].recv_task == IN_TRANSIT {
-            destroy_receive_id(id);
+/// The rights in a queued message, as its receiver gets them: the reply port's, the descriptors', and
+/// a send right (not a send-once one) it was sent with.
+fn rights(msg: &mut [u8]) -> Vec<(u32, u8)> {
+    let bits = u32_at(msg, 0);
+    let mut v = vec![(u32_at(msg, 8), (bits & 0x1f) as u8)];
+    if bits & COMPLEX != 0 {
+        descriptors(msg, |kind, d| match kind {
+            0 => v.push((u32_at(d, 0), received_right(d[10]))),
+            2 => {
+                let addr = u64::from_le_bytes(d[0..8].try_into().unwrap());
+                if addr != 0 { for i in 0..u32_at(d, 12) as usize { v.push((unsafe { *(addr as *const u32).add(i) }, received_right(d[10]))); } }
+            }
+            _ => {}
+        });
+    }
+    if bits >> 8 & 0x1f == PORT_SEND { v.push((u32_at(msg, 12), PORT_SEND as u8)); }
+    v.retain(|&(id, _)| id != 0);
+    v
+}
+
+/// A message that nobody gets, off its queue already: as XNU's ipc_kmsg_destroy, its send rights go, a
+/// send-once right's port gets MACH_NOTIFY_SEND_ONCE (which wakes a client that waits for the reply),
+/// a receive right is destroyed, and its memory is free.
+fn discard(m: *mut MsgS) {
+    let msg = unsafe { std::slice::from_raw_parts_mut((m as *mut u8).add(MSG_HEADER), (*m).len as usize) };
+    for (id, kind) in rights(msg) {
+        match kind {
+            PORT_RECEIVE => if k().ports[id as usize].recv_task == IN_TRANSIT { destroy_receive_id(id) },
+            17 => drop_send(id),
+            _ => { notify_send_once(id); }
         }
-    });
+    }
+    if u32_at(msg, 0) & COMPLEX != 0 { descriptors(msg, |kind, d| if matches!(kind, 1..=3) { shm::free(u64::from_le_bytes(d[0..8].try_into().unwrap()) as *mut u8); }); }
+    shm::free(m as *mut u8);
 }
 
 /// The special reply port is reserved for a single synchronous call. Keep its request
@@ -1493,6 +1656,7 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
             begin_receive_move(port, sender, id, msg_id);
         });
     }
+    for (id, kind) in rights(&mut msg) { if kind as u32 == PORT_SEND { k().ports[id as usize].refs += 1; } }
     let trace = message_trace(id, &msg, sender, moved);
     let p = &mut k().ports[id as usize];
     unsafe {
@@ -1536,7 +1700,7 @@ fn cancel_boot_transit_request(reply: u32) -> bool {
             port.count -= 1;
             trace_message(header.trace, "discarded: startup port still in transit", dest, msg);
             log(&format!("androk: SpringBoard startup request to port {dest} expired in transit; notified reply {reply}; {}", holder(dest)));
-            shm::free(node as *mut u8);
+            put_reply_away(node as *mut MsgS);
             return true;
         }
         previous = node;
@@ -1580,8 +1744,13 @@ fn skip_chrono_boot_request(id: u32) -> bool {
     take_first(id);
     trace_message(trace, "discarded: ChronoServices boot fallback", id, msg);
     log(&format!("androk: ChronoServices boot fallback sent notification to reply port {reply}"));
-    shm::free(first.cast());
+    put_reply_away(first);
     true
+}
+/// Discards a message whose reply port has been told already.
+fn put_reply_away(m: *mut MsgS) {
+    unsafe { *((m as *mut u8).add(MSG_HEADER + 8) as *mut u32) = 0 };
+    discard(m);
 }
 
 /// Takes the first message of port id into m's buffer, with the lock held.
@@ -1603,8 +1772,7 @@ fn receive(m: &Msg, id: u32) -> u64 {
         } else {
             take_first(id);
             trace_message(trace, "discarded: receive buffer too small", id, msg);
-            discard_moved_rights(msg);
-            shm::free(first as *mut u8);
+            discard(first);
         }
         return RCV_TOO_LARGE;
     }
@@ -1620,7 +1788,9 @@ fn receive(m: &Msg, id: u32) -> u64 {
         }
     }
     let before = (TRACE.load(Relaxed) && sender >= 0).then(|| port_descs(&mut msg.clone()));
+    let sent = rights(&mut msg);
     localize(&mut msg, me());
+    for (id, kind) in sent { if kind as u32 == PORT_SEND { drop_send(id); } } // the names have them now
     if let Some(b) = before {
         // Each port right as sent (global port id) and as received (this task's name).
         log(&format!("recv id {} on port {id} from task {sender}: rights {b:?} as {:?}", u32_at(&msg, 20), port_descs(&mut msg.clone())));
@@ -1635,8 +1805,8 @@ fn receive(m: &Msg, id: u32) -> u64 {
     };
     let mut tr = [0u32; 17];
     tr[1] = tsize;
-    // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion.
-    tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, 1]);
+    // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion. The kernel's is all zeroes.
+    if sender >= 0 { tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, 1]); }
     let ctx = k().ports[id as usize].ctx;
     tr[13] = ctx as u32;
     tr[14] = (ctx >> 32) as u32;
@@ -1767,7 +1937,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // mach_ports_register3: three port descriptors, kept for mach_ports_lookup3 here and in
         // tasks spawned later (launchd hands its port to boot tasks this way).
         (Kobj::Task, 3403) => {
-            for i in 0..3 { kt.registered[i] = id_of(me(), u32_at(msg, 28 + 12 * i)); }
+            for i in 0..3 { keep(&mut kt.registered[i], id_of(me(), u32_at(msg, 28 + 12 * i))); }
             Reply::simple(0, &[])
         }
         // No exception handlers: 32 null port descriptors, NDR, masksCnt 0 (after iDroid).
@@ -1791,14 +1961,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             // task_set_special_port(which, port): the port arrives as a descriptor.
             let name = u32::from_le_bytes(msg.get(28..32).unwrap_or(&[0; 4]).try_into().unwrap());
             let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
-            if let Some(v) = kt.special.get_mut(which as usize) { *v = id_of(me(), name); }
+            if let Some(v) = kt.special.get_mut(which as usize) { keep(v, id_of(me(), name)); }
             Reply::simple(0, &[])
         }
         (Kobj::Host | Kobj::HostPriv, 413) => {
             // host_set_special_port(which, port): kept for host_get_special_port.
             let name = u32::from_le_bytes(msg.get(28..32).unwrap_or(&[0; 4]).try_into().unwrap());
             let which = u32::from_le_bytes(msg.get(48..52).unwrap_or(&[0; 4]).try_into().unwrap()) as i32;
-            if let Some(v) = k().host_special.get_mut(which as usize) { *v = id_of(me(), name); }
+            if let Some(v) = k().host_special.get_mut(which as usize) { keep(v, id_of(me(), name)); }
             Reply::simple(0, &[])
         }
         (Kobj::Clock, 1000) => { // clock_get_time: {sec, nsec} of the realtime clock
@@ -1821,12 +1991,18 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if kdata == me() && arg(msg, 1) == 1 && arg(msg, 2) >= 1 { set_limit_locked(arg(msg, 0), arg(msg, 3)); }
             Reply::simple(0, &[])
         }
-        (Kobj::Task, 3213) => Reply::port(0, PORT_SEND_ONCE), // mach_port_request_notification: no previous
+        // mach_port_request_notification(name, what, sync), the port to tell in a descriptor: no previous
+        (Kobj::Task, 3213) if kdata == me() => {
+            match request_notification_locked(u32_at(msg, 48), u32_at(msg, 52), u32_at(msg, 56), u32_at(msg, 28), msg.get(38).copied().unwrap_or(0) as u32) {
+                0 => Reply::port(0, PORT_SEND_ONCE),
+                r => Reply::simple(r as i32, &[]),
+            }
+        }
         // mach_port_is_connection_for_service(connection, service) -> filter_policy_id: yes, policy 0.
         // shortcut: whether the connection port was made for that service is not kept; record it at
         // mach_port_construct (MPO_CONNECTION_PORT) if a daemon must turn other ports away.
         (Kobj::Task, 3240) => Reply::simple(0, &0u64.to_le_bytes()),
-        (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) }
+        (Kobj::Task, 3217) => { let cap = arg(msg, 2); Reply::simple(0, &counted(attributes_locked(arg(msg, 0), arg(msg, 1), cap), cap)) }
         // semaphore_create(policy, value): the semaphore traps need no state with one thread.
         (Kobj::Task, 3418) => { // semaphore_create(policy, value): the count lives in the port's seq word
             let name = kernel_port(Kobj::Semaphore);
@@ -2345,7 +2521,7 @@ pub(crate) mod tests {
 
         // MACH_NOTIFY_PORT_DESTROYED: the receive right goes to the notify port instead.
         let (svc, back) = (recv_port(), recv_port());
-        notify_destroyed(svc, back);
+        assert_eq!(request_notification(svc, 69, 0, back, 21), 0);
         destroy_receive(svc);
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, back as u64, 0, 0, 0]), 0);
         assert_eq!((out[5], out[7] != 0), (69, true));
@@ -2355,7 +2531,7 @@ pub(crate) mod tests {
 
         // A right in transit still accepts sends. The old port set must relinquish queued messages.
         let (moved, set, carrier) = (new_port(), new_set(), new_port());
-        add_send_refs(moved, 1); // insert_right(MAKE_SEND)
+        add_send_refs(moved, 1, true); // insert_right(MAKE_SEND)
         assert_eq!(set_member(moved, set, true, false), 0);
         buf[..7].copy_from_slice(&[19, 28, moved, 0, 0, 81, 1]);
         assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
@@ -2377,7 +2553,7 @@ pub(crate) mod tests {
 
         // A carrier discarded before copyout destroys the in-transit receive right.
         let (moved, carrier) = (new_port(), new_port());
-        add_send_refs(moved, 1); // insert_right(MAKE_SEND)
+        add_send_refs(moved, 1, true); // insert_right(MAKE_SEND)
         buf[..10].copy_from_slice(&[COMPLEX | 19, 40, carrier, 0, 0, 84, 1, moved, 0, 16 << 16]);
         assert_eq!(mach_msg([p, 1, 40, 0, 0, 0, 0, 0]), 0);
         destroy_receive(carrier);
@@ -2505,11 +2681,9 @@ pub(crate) mod tests {
         // tells it apart from the receive/send name (BoardServices checks before encoding a reply).
         let port = recv_port();
         let once = name_in_right(me(), id_of(me(), port), true);
-        note_right(me(), once, 18);
         assert_ne!(port, once);
         assert_eq!(name_in(me(), id_of(me(), port)), port);
         let another = name_in_right(me(), id_of(me(), port), true);
-        note_right(me(), another, PORT_SEND_ONCE);
         assert_ne!(another, once);
         assert_eq!(port_type(port), Some(0x3_0000));
         assert_eq!(port_type(once), Some(0x4_0000));
@@ -2651,6 +2825,86 @@ pub(crate) mod tests {
         sweep_ports();
         let used = |id: u32| k().ports[id as usize].used;
         assert_eq!((used(lost), used(named), used(queued), used(live)), (0, 1, 1, 1));
+    }
+
+    fn as_task<T>(t: usize, f: impl FnOnce() -> T) -> T { let me = ME.swap(t as i32, Relaxed); let r = f(); ME.store(me, Relaxed); r }
+    fn send_port(to: u32, port: u32, how: u32) -> u64 {
+        let mut m = [COMPLEX | 19, 40, to, 0, 0, 5, 1, port, 0, how << 16];
+        mach_msg([m.as_mut_ptr() as u64, 1, 40, 0, 0, 0, 0, 0])
+    }
+    fn next(on: u32) -> Option<[u32; 32]> {
+        let mut m = [0u32; 32];
+        (mach_msg([m.as_mut_ptr() as u64, 0x102, 0, 128, on as u64, 0, 0, 0]) == 0).then_some(m)
+    }
+
+    #[test]
+    fn who_asked_is_told_of_no_senders_and_dead_names() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (service_task, client) = { let _g = lock(); sweep_ports(); (new_task_locked().unwrap(), new_task_locked().unwrap()) };
+        let service = as_task(service_task, new_port);
+        let name_for = |t: usize| { let _g = lock(); name_in(t, id_of(service_task, service)) };
+        let (to, clients) = (name_for(me()), name_for(client));
+
+        // CoreAnimation's fence: it ends when nobody has a send right any more, a queued message included.
+        let (fence, tell) = (new_port(), new_port());
+        add_send_refs(fence, 1, true);
+        assert_eq!(request_notification(fence, 70, 0, tell, 21), 0);
+        assert_eq!((send_port(to, fence, 19), send_port(to, fence, 17)), (0, 0)); // a copy, then the right itself
+        assert!(next(tell).is_none());
+        let take = || as_task(service_task, || release_send(next(service).unwrap()[7]));
+        take();
+        assert!(next(tell).is_none(), "the second message still has one");
+        take();
+        let m = next(tell).unwrap();
+        assert_eq!((m[1], m[3], m[5], m[8]), (36, tell, 70, 1));
+        assert!(next(tell).is_none());
+        // Asked again with no send right left: at once, unless for one made later than the last.
+        assert_eq!(request_notification(fence, 70, 2, tell, 21), 0);
+        assert!(next(tell).is_none());
+        assert_eq!(request_notification(fence, 70, 1, tell, 21), 0);
+        assert_eq!(next(tell).unwrap()[5], 70);
+
+        // An XPC connection: the service has the receive right, and is told at the port itself when the
+        // client is gone. A reply the client owed ends in MACH_NOTIFY_SEND_ONCE.
+        let owed = as_task(client, || {
+            let peer = new_port();
+            add_send_refs(peer, 1, true);
+            assert_eq!(send_port(clients, peer, 16), 0);
+            assert_eq!(port_type(peer), Some(0x1_0000));
+            new_port()
+        });
+        let peer = as_task(service_task, || { let p = next(service).unwrap()[7]; assert_eq!(request_notification(p, 70, 1, p, 21), 0); p });
+        let owed_here = { let _g = lock(); name_in(me(), id_of(client, owed)) };
+        let mut m = [19 | 21 << 8, 24, owed_here, tell, 0, 6];
+        assert_eq!(mach_msg([m.as_mut_ptr() as u64, 1, 24, 0, 0, 0, 0, 0]), 0);
+        let reply = as_task(client, || next(owed).unwrap()[2]);
+        assert_eq!(as_task(client, || port_type(reply)), Some(0x4_0000));
+        assert!(as_task(service_task, || next(peer)).is_none() && next(tell).is_none());
+        { let _g = lock(); task_gone(client); }
+        assert_eq!(as_task(service_task, || next(peer)).unwrap()[5], 70);
+        assert_eq!(next(tell).unwrap()[5], 71);
+
+        // A dead service: its client's name of it is dead, with a reference more for the message.
+        assert_eq!(request_notification(to, 66, 0, tell, 21), 0);
+        assert!(next(tell).is_none());
+        { let _g = lock(); task_gone(service_task); }
+        let m = next(tell).unwrap();
+        assert_eq!((m[5], m[8]), (72, to));
+        assert!(next(tell).is_none());
+        assert_eq!(request_notification(to, 72, 0, tell, 21), KERN_INVALID_ARGUMENT as u64);
+        release_send(to);
+        assert_eq!(port_type(to), Some(0x10_0000));
+        release_send(to);
+        assert_eq!(port_type(to), None);
+        // Of a name given back before its port dies: MACH_NOTIFY_PORT_DELETED.
+        assert_eq!(request_notification(owed_here, 66, 0, tell, 21), 0);
+        assert_eq!(next(tell).unwrap()[5], 72); // that port was the client's
+        let live = { let _g = lock(); let id = new_id(Kobj::None, 0, IN_TRANSIT); name_in(me(), id) };
+        assert_eq!(request_notification(live, 66, 0, tell, 21), 0);
+        release_send(live);
+        assert_eq!(next(tell).map(|m| (m[5], m[8])), Some((65, live)));
+        assert_eq!({ let _g = lock(); sweep_ports() }, 0, "a right counted wrongly");
     }
 
     fn anon(size: usize) -> &'static mut [u8] {
@@ -2816,7 +3070,7 @@ pub(crate) mod tests {
         }
         release_send(port);
         assert_eq!({ let _g = lock(); id_of(me(), port) }, id);
-        add_send_refs(port, 1); // insert_right(MAKE_SEND)
+        add_send_refs(port, 1, true); // insert_right(MAKE_SEND)
         destroy_receive(port); // the receive right goes: the send right left is a dead name until deallocated
         assert_eq!({ let _g = lock(); id_of(me(), port) }, id);
         assert_eq!(port_type(port), Some(0x10_0000));
