@@ -601,10 +601,20 @@ fn destroy_receive_id(id: u32) {
     for reply in replies { notify_send_once(reply); }
 }
 
+/// The thread that is ending this process (0: none). Its ports go before the process does: another
+/// thread that sees them gone would crash on it, and could take the shared lock into the grave.
+static ENDING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+fn stay_if_ending() {
+    let t = ENDING.load(Acquire);
+    if t != 0 && t != unsafe { libc::gettid() } { k().lock.release_if_mine("a task's end"); loop { unsafe { libc::pause() }; } }
+}
+
 /// This process is ending (exit, abort, crash): as XNU's task teardown, each send-once right it
 /// holds gets MACH_NOTIFY_SEND_ONCE (a client blocked on a reply from it gets an error instead of
 /// waiting forever), and its receive rights are destroyed (launchd takes back service ports).
 pub fn task_end() {
+    let me = unsafe { libc::gettid() };
+    if ENDING.compare_exchange(0, me, std::sync::atomic::Ordering::AcqRel, Relaxed).is_err_and(|t| t != me) { stay_if_ending(); }
     let t = ME.load(Relaxed);
     if t < 0 || shm::init(None).is_err() { return; }
     let _g = lock();
@@ -823,6 +833,7 @@ fn run(m: &Msg) -> u64 {
         let (id, seq, trace_request, special_reply) = {
             let _g = lock();
             let Some(id) = receive_id(m.rcv_name) else {
+                if waiting { stay_if_ending(); }
                 return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
             };
             while skip_chrono_boot_request(id) {}

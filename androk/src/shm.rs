@@ -73,6 +73,13 @@ fn stuck(owner: i32) {
     if tgid > 0 { unsafe { libc::syscall(libc::SYS_tgkill, tgid, owner, 39) }; }
 }
 
+/// Whether a thread has ended: gone, or a zombie its parent has not reaped (kill still finds it,
+/// and the parent may be waiting for this very lock).
+fn dead(tid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{tid}/stat")).map_or_else(|e| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)),
+        |s| s.rsplit(") ").next().is_some_and(|r| r.starts_with(['Z', 'X'])))
+}
+
 impl Lock {
     #[track_caller]
     pub fn lock(&self) -> Guard<'_> {
@@ -115,7 +122,7 @@ impl Lock {
             let now = self.0.load(Relaxed);
             let owner = (now & !WAITERS) as i32;
             // shortcut: a thread id reused by a new thread in that time is taken as alive.
-            if timed_out && now == cur && owner != 0 && unsafe { libc::kill(owner, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            if timed_out && now == cur && owner != 0 && dead(owner) {
                 if self.0.compare_exchange(now, me | WAITERS, Acquire, Relaxed).is_ok() { return Guard(self, true); }
             }
             cur = self.0.load(Relaxed);
@@ -237,5 +244,12 @@ mod tests {
         drop(l.lock());
         assert!(t.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(l.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // The same for a zombie: exited, not reaped.
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let l = super::Lock(std::sync::atomic::AtomicU32::new(c.id()));
+        let t = std::time::Instant::now();
+        drop(l.lock());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        c.wait().unwrap();
     }
 }
