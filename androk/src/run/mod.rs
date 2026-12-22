@@ -389,6 +389,7 @@ pub fn run(o: Options) -> Result<(), String> {
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
     }
+    if o.argv[0] == "/usr/libexec/configd" { std::thread::spawn(crate::config::publish); }
     let sp = stack(&exe, &o.argv, &env)?;
     handlers();
     seccomp()?;

@@ -14,13 +14,18 @@ pub fn errno(e: i32) -> i32 {
         62 => 60,  // ETIME -> ETIMEDOUT
         75 => 84,  // EOVERFLOW
         84 => 92,  // EILSEQ
-        88 => 38,  // ENOTSOCK
+        // The sockets' errors, ENOTSOCK to ENETRESET and the rest, in both orders.
+        88..=94 => e - 50,
         95 => 45,  // EOPNOTSUPP
-        97 => 47,  // EAFNOSUPPORT
-        98 => 48,  // EADDRINUSE
-        104 => 54, // ECONNRESET
+        96..=107 => e - 50,
         110 => 60, // ETIMEDOUT
         111 => 61, // ECONNREFUSED
+        112 => 64, // EHOSTDOWN
+        113 => 65, // EHOSTUNREACH
+        114 => 37, // EALREADY
+        115 => 36, // EINPROGRESS
+        116 => 70, // ESTALE
+        125 => 89, // ECANCELED
         e => e,
     }
 }

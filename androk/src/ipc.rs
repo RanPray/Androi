@@ -74,7 +74,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, net: crate::net::Shared }
 /// The last battery reading (none while `readings` is 0) and who is told of a new one.
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryClient; 64] }
@@ -561,10 +561,13 @@ pub fn suspend(pid: i32, on: bool) -> bool {
 
 /// Which of the suspended processes (pid, since when, executable) end so that `kept` stay: extensions before
 /// apps, the longest suspended first, and none within its first 10 s: its host may want it again at once.
+/// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
+/// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
 fn to_end(mut idle: Vec<(i32, u64, String)>, now: u64, kept: usize) -> Vec<(i32, u64, String)> {
     let n = idle.len().saturating_sub(kept);
     idle.retain(|p| now - p.1 >= 10);
-    idle.sort_by_key(|p| (!p.2.contains(".appex/"), p.1));
+    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
+    idle.sort_by_key(|p| (rank(&p.2), p.1));
     idle.truncate(n);
     idle
 }
@@ -1041,6 +1044,28 @@ pub fn kernel_notify(id: u32) {
     // XNU sends these without waiting: a queue that is full (5 messages, or the owner's limit) has it told already.
     if p.recv_task == DEAD || p.count >= if p.limit != 0 { p.limit } else { 5 } { return; }
     enqueue_from(id, bytemuck(&[17u32 << 8, 24, 0, id, 0, 0]).to_vec(), -1);
+}
+
+/// The network as the app last told it (None: not yet), and how many times it did.
+pub fn network() -> (u32, Option<crate::net::Link>) {
+    let n = &k().net;
+    let changes = n.word.load(Acquire);
+    (changes, (n.told != 0).then_some(n.link))
+}
+/// Moves with every change of the network: every process sleeps on it (shm::wait).
+pub fn link_word() -> &'static AtomicU32 { &k().net.word }
+pub fn set_link(l: crate::net::Link) {
+    let _g = lock();
+    let n = &mut k().net;
+    (n.link, n.told) = (l, 1);
+    n.word.fetch_add(1, Release);
+    shm::wake_all(&n.word);
+}
+
+/// The guest's pid, user and group behind a host pid.
+pub fn who(pid: i32) -> (u32, u32, u32) {
+    let k = k();
+    k.tasks.iter().find(|t| t.used != 0 && t.pid == pid).map_or((pid as u32, 0, 0), |t| (if pid == k.init_pid { 1 } else { pid as u32 }, t.uid, t.gid))
 }
 
 /// The phone's battery now, with the lock held: the app's last reading, or the one it started with.
@@ -1741,6 +1766,7 @@ fn receive(m: &Msg, id: u32) -> u64 {
     let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) }.to_vec();
     shm::free(first as *mut u8);
     trace_message(trace, "delivered", id, &msg);
+    if u32_at(&msg, 20) == crate::config::OPEN && !p.special_reply { crate::config::PORT.store(name_in_for(me(), id, false, false), Relaxed); }
     if matches!(trace.kind, TraceKind::Reply) {
         let dest = u32_at(&msg, 12) as usize;
         if let Some(port) = k().ports.get_mut(dest) {
@@ -2915,6 +2941,9 @@ pub(crate) mod tests {
         let idle = vec![p(1, 5, "/A.app/A"), p(2, 30, "/A.app/PlugIns/W.appex/W"), p(3, 20, "/B.appex/B"), p(4, 95, "/C.appex/C")];
         let pids = |kept| to_end(idle.clone(), 100, kept).iter().map(|p| p.0).collect::<Vec<_>>();
         assert_eq!((pids(4), pids(3), pids(1), pids(0)), (vec![], vec![3], vec![3, 2, 1], vec![3, 2, 1]));
+        let web = |pid, since, name: &str| p(pid, since, &format!("/System/Library/ExtensionKit/Extensions/{name}Extension.appex/com.apple.WebKit.{name}"));
+        let idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari"), p(8, 70, "/W.appex/W")];
+        assert_eq!(to_end(idle, 100, 0).iter().map(|p| p.0).collect::<Vec<_>>(), [8, 7, 6, 5]);
     }
 
     #[test]

@@ -286,6 +286,8 @@ fn sockaddr(a: u64, len: u64) -> Result<Vec<u8>, i32> {
 /// A Linux socket address back to XNU's (length and family as bytes); unix paths lose the root.
 fn sockaddr_out(s: &[u8], out: u64, lenp: u64) -> Result<(), i32> {
     if out == 0 || lenp == 0 { return Ok(()); }
+    let mut s = s.to_vec();
+    crate::net::to_guest(&mut s);
     let fam = u16::from_le_bytes([s[0], s[1]]);
     let mut v = vec![0u8, if fam == 10 { 30 } else { fam as u8 }]; // AF_INET6
     if fam == 1 {
@@ -311,20 +313,43 @@ fn msg_flags(f: u64) -> i32 {
     r | libc::MSG_NOSIGNAL
 }
 
-/// sendmsg/recvmsg: XNU's msghdr as Linux's. shortcut: control data (SCM_RIGHTS) is not carried.
+/// An address to send or connect to.
+fn destination(fd: i32, a: u64, len: u64) -> Result<Vec<u8>, i32> {
+    let mut s = sockaddr(a, len)?;
+    crate::net::to_host(fd, &mut s);
+    Ok(s)
+}
+
+fn connect(fd: i32, a: u64, len: u64) -> R {
+    let s = destination(fd, a, len)?;
+    if crate::net::refused(fd, &s) { return Err(51); } // ENETUNREACH
+    let r = host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64);
+    // From now on its knotes have something to tell.
+    if crate::net::idle(fd) { crate::net::started(fd); super::kevent::wake(); }
+    r
+}
+
+/// sendmsg/recvmsg: XNU's msghdr as Linux's.
 fn msg(fd: i32, m: u64, flags: u64, send: bool) -> R {
     let w = |o: u64| unsafe { *((m + o) as *const u64) };
     let (name, namelen, iov, iovlen) = (w(0), w(8) as u32, w(16), w(24) as u32 as i32);
-    let mut sa = if send && name != 0 { sockaddr(name, namelen as u64)? } else { vec![0u8; 128] };
+    let (control, room) = (w(32), if w(32) == 0 { 0 } else { w(40) as u32 as usize });
+    let mut sa = if send && name != 0 { destination(fd, name, namelen as u64)? } else { vec![0u8; 128] };
     let mut h: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut own = if room == 0 { vec![] } else if send { crate::net::control_to_host(fd, bytes(control, room as u64))? } else { vec![0u8; room + 256] };
+    if !own.is_empty() { h.msg_control = own.as_mut_ptr() as _; h.msg_controllen = own.len() as _; }
     if name != 0 { h.msg_name = sa.as_mut_ptr() as _; h.msg_namelen = sa.len() as u32; }
     h.msg_iov = iov as _; // struct iovec is the same on both
     h.msg_iovlen = iovlen.max(0) as _;
     let r = unsafe { if send { libc::sendmsg(fd, &h, msg_flags(flags)) } else { libc::recvmsg(fd, &mut h, msg_flags(flags)) } };
     if r < 0 { return Err(host_err()); }
     if !send {
-        if name != 0 { let tmp = m + 8; let _ = sockaddr_out(&sa[..h.msg_namelen as usize], name, tmp); }
-        unsafe { *((m + 40) as *mut u32) = 0; *((m + 44) as *mut i32) = 0; } // no control data; flags
+        if name != 0 && h.msg_namelen >= 2 { sockaddr_out(&sa[..h.msg_namelen as usize], name, m + 8)?; } else { put(m + 8, 0u32)?; }
+        let (got, cut) = crate::net::control_to_guest(fd, &h, room);
+        if !got.is_empty() { bytes(control, got.len() as u64).copy_from_slice(&got); }
+        let f = h.msg_flags;
+        let flags = f & 1 | (f & libc::MSG_EOR != 0) as i32 * 8 | (f & libc::MSG_TRUNC != 0) as i32 * 0x10 | cut as i32 * 0x20;
+        put(m + 40, [got.len() as u32, flags as u32])?;
     }
     ok(r as u64)
 }
@@ -949,7 +974,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let dgram = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, &mut ty as *mut i32 as _, &mut l) } == 0 && ty == libc::SOCK_DGRAM;
             let fl = msg_flags(a[3]) | if dgram { libc::MSG_DONTWAIT } else { 0 };
             if unsafe { TRACE } && dgram { log(&format!("  datagram: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); }
-            let r = if a[4] != 0 { let sa = sockaddr(a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, sa.as_ptr() as _, sa.len() as u32) } }
+            let r = if a[4] != 0 { let sa = destination(fd, a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, sa.as_ptr() as _, sa.len() as u32) } }
                     else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, std::ptr::null(), 0) } };
             if r < 0 && dgram && std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN) && a[3] & 0x80 == 0 { return ok(a[2]); }
             host(r as i64)
@@ -964,11 +989,39 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         27 | 401 => msg(fd, a[1], a[2], false), // recvmsg
         28 | 402 => msg(fd, a[1], a[2], true),  // sendmsg
-        98 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
+        98 => connect(fd, a[1], a[2]),
+        447 => { // connectx(fd, {u32 interface, source, its length, destination, its length}, id, flags, iov, iovcnt, *sent, *connection)
+            let w = |o: u64| u64::from_le_bytes(bytes(a[1] + o, 8).try_into().unwrap());
+            if a[1] == 0 { return Err(EINVAL); }
+            if !matches!(w(0) as u32, 0 | 1 | crate::net::EN0) || a[5] != 0 { return Err(ENOTSUP); } // data with the connect
+            if w(8) != 0 && w(16) as u32 != 0 { bsd(104, [a[0], w(8), w(16) as u32 as u64, 0, 0, 0, 0, 0])?; }
+            let r = connect(fd, w(24), w(32) as u32 as u64);
+            if matches!(r, Ok(_) | Err(36)) { // EINPROGRESS
+                if a[6] != 0 { put(a[6], 0u64)?; }
+                if a[7] != 0 { put(a[7], 1u32)?; }
+            }
+            r
+        }
+        448 => host(unsafe { libc::shutdown(fd, libc::SHUT_RDWR) } as i64), // disconnectx
+        480 | 481 => { // recvmsg_x, sendmsg_x: many messages, each a msghdr and the u64 that says how much of it went
+            let mut n_done = 0;
+            while n_done < a[2].min(256) {
+                let at = a[1] + n_done * 56;
+                match msg(fd, at, a[3] | if n_done > 0 { 0x80 } else { 0 }, n == 481) {
+                    Ok((v, _)) => put(at + 48, v)?,
+                    Err(e) if n_done == 0 => return Err(e),
+                    Err(_) => break,
+                }
+                n_done += 1;
+            }
+            ok(n_done)
+        }
         30 | 404 => { // accept, accept_nocancel: the peer's address in XNU's form
             let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
             let mut len = std::mem::size_of_val(&ss) as u32;
-            let r = unsafe { libc::accept4(fd, &mut ss as *mut _ as _, &mut len, libc::SOCK_CLOEXEC) };
+            // Non-blocking like the listening one, as on XNU.
+            let nonblock = unsafe { libc::fcntl(fd, libc::F_GETFL) }.max(0) & libc::O_NONBLOCK;
+            let r = unsafe { libc::accept4(fd, &mut ss as *mut _ as _, &mut len, libc::SOCK_CLOEXEC | nonblock) };
             if r < 0 { return Err(host_err()); }
             let s = unsafe { std::slice::from_raw_parts(&ss as *const _ as *const u8, len as usize) };
             if len >= 2 { sockaddr_out(s, a[1], a[2])?; }
@@ -992,15 +1045,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[2] != 0 { put(a[2], commpage::absolute_time())?; }
             Ok((0, 0))
         }
-        // socket: AF_UNIX/AF_INET and SOCK_STREAM/DGRAM have the same numbers on Linux.
-        // PF_SYSTEM (kernel events, controls) and AF_ROUTE: a socket that is there and never speaks.
-        // configd's KernelEventMonitor gets no queue without one and its prime() crashes.
-        97 if a[0] == 32 || a[0] == 17 => {
-            let mut sv = [0i32; 2];
-            if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) } != 0 { return Err(host_err()); }
-            ok(sv[0] as u64) // shortcut: sv[1] stays open so reads wait; it leaks one fd per such socket
-        }
-        97 => host(unsafe { libc::socket(if a[0] == 30 { libc::AF_INET6 } else { a[0] as i32 }, a[1] as i32, a[2] as i32) } as i64), // AF_INET6 is 30 on XNU
+        97 => ok(crate::net::socket(a[0] as i32, a[1] as i32, a[2] as i32)?),
         // getfsstat64(buf, size, flags): the one volume, "/" (NSFileManager's atomic replace looks
         // up the volume of its file here: lsd could not save its database without it).
         347 => {
@@ -1013,6 +1058,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(1)
         }
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
+        4 | 397 if crate::net::is_route(fd) => ok(crate::net::route_write(fd, bytes(a[1], a[2]))?),
         4 | 397 => {
             // Logged, and not also written: a chatty daemon would fill the app's pipe and wait on it.
             if unsafe { super::OSLOG } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); return ok(a[2]); }
@@ -1081,7 +1127,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         54 if a[1] == 0x2000_7365 || a[1] == 0x2000_7366 => ok(0),
         54 if a[1] == 0x4008_7367 => { put(a[2], 0u64)?; ok(0) }
-        54 => Err(ENOTTY),
+        54 => ok(crate::net::ioctl(fd, a[1] as u32, a[2]).unwrap_or(Err(ENOTTY))?),
         58 => {
             let p = fs().host(cstr(a[0])?, false)?;
             let t = std::fs::read_link(&p).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
@@ -1130,8 +1176,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 return answer(SYSCTLS.get(i as usize).map(|(_, f)| f()), a[2], a[3]);
             }
             // KERN_PROC_PID: a kinfo_proc, or nothing for a pid with no process.
-            // NET_RT_IFLIST(2): no interfaces to list (mDNSResponder asks for them).
-            let v = if let [1, 14, 1, p] = *mib { Some(kinfo_proc(p as u32)) } else if let [4, 17, 0, _, 3 | 6, _] = *mib { Some(vec![]) } else { sysctl_mib(mib) };
+            let v = match *mib {
+                [1, 14, 1, p] => Some(kinfo_proc(p as u32)),
+                [4, 17, 0, family, op, arg] => crate::net::route_sysctl(&crate::net::now().1, family, op, arg),
+                [4, 18, 0, ref rest @ ..] => crate::net::link_sysctl(&crate::net::now().1, rest),
+                _ => sysctl_mib(mib),
+            };
             if v.is_none() { log(&format!("androk: sysctl mib {mib:?} unknown")); }
             answer(v, a[2], a[3])
         }
@@ -1199,13 +1249,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             }
         }
         483 => Err(1), // csrctl: EPERM
-        // NECP: an eventfd stands in for the descriptor; ADD hands out a random client id.
-        // shortcut: no client results or network-change events, port iDroid's bsd_net.cpp NECP when a daemon needs them
-        501 => host(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as i64),
-        502 => match a[1] {
-            1 if a[3] == 16 => { unsafe { libc::getrandom(a[2] as _, 16, 0) }; ok(0) }
-            _ => Err(ENOENT),
-        },
+        501 => ok(crate::net::necp_open()?),
+        502 => { // necp_client_action(fd, action, id, its size, buffer, its size)
+            let id = (a[2] != 0).then(|| bytes(a[2], a[3]));
+            ok(crate::net::necp_action(fd, a[1], id, if a[4] == 0 { &mut [] } else { bytes(a[4], a[5]) })?)
+        }
         500 => { let r = unsafe { libc::getrandom(a[0] as _, a[1] as usize, 0) }; host(if r < 0 { -1 } else { 0 }) }
         // ulock_wait(op, addr, value, timeout_us) / ulock_wait2(op, addr, value, timeout_ns): a futex on the low 32 bits
         515 | 544 => {
@@ -1297,16 +1345,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[0] == 1 && a[2] != 0 && a[3] != 0 { let n = unsafe { *(a[3] as *const u64) }.min(360); bytes(a[2], n).fill(0); }
             ok(0)
         }
-        460 => ok(0), // coalition_ledger
-        // setsockopt: SO_REUSEADDR and IPV6_V6ONLY reach the host socket. launchd binds lockdownd's IPv6 port and
-        // then the same IPv4 one: without V6ONLY the second bind failed, Linux calls a socket that never
-        // listened ready for ever, and lockdownd tried to accept thousands of times a second.
-        // shortcut: the other options are accepted and not passed on
-        105 => {
-            let (level, name) = match (a[1], a[2]) { (0xffff, 4) => (libc::SOL_SOCKET, libc::SO_REUSEADDR), (41, 27) => (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY), _ => return ok(0) };
-            if a[4] < 4 { return Err(EINVAL); }
-            host(unsafe { libc::setsockopt(fd, level, name, a[3] as _, 4) } as i64)
-        }
+        460 => ok(0), // necp_match_policy: no policy
+        105 | 118 => ok(crate::net::option(fd, a[1] as i32, a[2] as i32, a[3], a[4], n == 118)?), // setsockopt, getsockopt
         // Extended attributes; options bit 1 is XATTR_NOFOLLOW.
         234 => getxattr(&fs().host(cstr(a[0])?, a[5] & 1 == 0)?, a[1], a[2], a[3], a[4]),
         235 => getxattr(&fd_path(fd)?, a[1], a[2], a[3], a[4]),
@@ -1343,25 +1383,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         // pselect: shortcut: the signal mask is not applied, as no signals are delivered yet.
         394 | 395 => host(unsafe { libc::pselect(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, a[4] as *const libc::timespec, std::ptr::null()) } as i64),
-        106 => host(unsafe { libc::listen(fd, a[1] as i32) } as i64),
+        106 => { let r = crate::net::listen(fd, a[1] as i32); super::kevent::wake(); ok(r?) }
         134 => host(unsafe { libc::shutdown(fd, a[1] as i32) } as i64),
         135 => {
             let mut sv = [0i32; 2];
             if unsafe { libc::socketpair(a[0] as i32, a[1] as i32, a[2] as i32, sv.as_mut_ptr()) } < 0 { return Err(host_err()); }
             put(a[3], sv)?;
-            ok(0)
-        }
-        118 => { // getsockopt: SO_ERROR and SO_TYPE from the host; other options read zeroes
-            let (level, opt, val, lenp) = (a[1] as i32, a[2] as i32, a[3], a[4]);
-            if val == 0 || lenp == 0 { return ok(0); }
-            let cap = unsafe { *(lenp as *const u32) } as u64;
-            bytes(val, cap).fill(0);
-            if level == 0xffff && (opt == 0x1007 || opt == 0x1008) && cap >= 4 {
-                let (mut v, mut l) = (0i32, 4u32);
-                let o = if opt == 0x1007 { libc::SO_ERROR } else { libc::SO_TYPE };
-                if unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, o, &mut v as *mut i32 as _, &mut l) } < 0 { return Err(host_err()); }
-                put(val, v)?;
-            }
             ok(0)
         }
         131 => host(unsafe { libc::flock(fd, a[1] as i32) } as i64),
@@ -1696,8 +1723,14 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
         67 => host(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, arg as i32) } as i64),
         1 => host(unsafe { libc::fcntl(fd, libc::F_GETFD) } as i64),
         2 => host(unsafe { libc::fcntl(fd, libc::F_SETFD, arg as i32) } as i64),
-        3 => host(unsafe { libc::fcntl(fd, libc::F_GETFL) } as i64).map(|(v, _)| (v & 3, 0)),
-        4 => ok(0),
+        3 => host(unsafe { libc::fcntl(fd, libc::F_GETFL) } as i64).map(|(v, _)| (v & 3 | (v as i32 & libc::O_NONBLOCK != 0) as u64 * 4 | (v as i32 & libc::O_APPEND != 0) as u64 * 8, 0)),
+        // The flags that may change: O_NONBLOCK, O_APPEND.
+        4 => {
+            let now = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if now < 0 { return Err(host_err()); }
+            const MAY: i32 = libc::O_NONBLOCK | libc::O_APPEND;
+            host(unsafe { libc::fcntl(fd, libc::F_SETFL, now & !MAY | darwin::open_flags(arg) & MAY) } as i64)
+        }
         50 => {
             // F_GETPATH: the guest path of the open file.
             let host = std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?;

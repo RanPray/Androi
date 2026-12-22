@@ -342,6 +342,16 @@ def typing(scr, p, n):
         step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
+def safari(scr, p, n):
+    """Searches the web for "hi": a page needs names, addresses and the way out."""
+    step(scr, p, f"b{n}-safari", 159, 832, quiet=8)
+    step(scr, p, f"b{n}-safari-bar", 207, 797, quiet=6)
+    for key, x, y in (("h", 248, 681), ("i", 310, 625)):
+        step(scr, p, f"b{n}-safari-{key}", x, y)
+    step(scr, p, f"b{n}-safari-go", 365, 790, quiet=15, limit=60)
+    step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -363,6 +373,7 @@ def main():
             speaker.heard(f"b{n}-unlock")
             typing(scr, p, n)
             speaker.heard(f"b{n}-typing")
+            safari(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)

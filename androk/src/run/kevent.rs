@@ -30,6 +30,12 @@ const MACHPORT: i16 = -8;
 const USER: i16 = -10;
 const WORKLOOP: i16 = -17;
 const PROC: i16 = -5;
+const SOCK: i16 = -13;
+/// What an EVFILT_SOCK knote tells (NOTE_*), once each.
+const READ_CLOSED: u32 = 0x2;
+const WRITE_CLOSED: u32 = 0x4;
+const CONNECTED: u32 = 0x800;
+const DISCONNECTED: u32 = 0x1000;
 const NOTE_EXIT: u32 = 0x8000_0000;
 const NOTE_EXEC: u32 = 0x2000_0000;
 const EV_EOF: u16 = 0x8000;
@@ -53,6 +59,7 @@ struct Knote {
     exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
     pidfd: Option<std::os::fd::OwnedFd>, // EVFILT_PROC: readable once the process has exited
     revents: i16, // what poll last said of its descriptor (refresh)
+    sock: (u32, u32), // EVFILT_SOCK: what the socket has come to, and what of it was told
 }
 
 /// An IPC handoff is a passive knote attached to the port object. It carries no drain event.
@@ -148,8 +155,13 @@ fn sleep(seen: u32, (mut fds, most): Wait) {
 fn pollfd(k: &Knote) -> Option<libc::pollfd> {
     use std::os::fd::AsRawFd;
     let (fd, events) = match k.ev.filter {
-        READ => (k.ev.ident as i32, libc::POLLIN),
+        // Linux calls a stream socket that never connected nor listened writable and hung up.
+        READ | WRITE | SOCK if crate::net::idle(k.ev.ident as i32) => return None,
+        READ => (k.ev.ident as i32, libc::POLLIN | libc::POLLRDHUP),
         WRITE => (k.ev.ident as i32, libc::POLLOUT),
+        // Only for what is still to come, or poll would answer at once for ever.
+        SOCK if k.sock.0 & DISCONNECTED != 0 => return None,
+        SOCK => (k.ev.ident as i32, if k.sock.0 & CONNECTED == 0 { libc::POLLOUT } else { 0 } | if k.sock.0 & READ_CLOSED == 0 && k.ev.fflags & READ_CLOSED != 0 { libc::POLLRDHUP } else { 0 }),
         PROC if k.ev.fflags & NOTE_EXIT != 0 => (k.pidfd.as_ref()?.as_raw_fd(), libc::POLLIN),
         _ => return None,
     };
@@ -160,7 +172,15 @@ fn refresh(list: &mut [Knote]) {
     let (at, mut fds): (Vec<usize>, Vec<libc::pollfd>) = list.iter().enumerate().filter(|(_, k)| k.enabled && !k.inflight).filter_map(|(i, k)| Some((i, pollfd(k)?))).unzip();
     if fds.is_empty() { return; }
     unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
-    for (i, p) in at.into_iter().zip(fds) { list[i].revents = p.revents; }
+    for (i, p) in at.into_iter().zip(fds) {
+        list[i].revents = p.revents;
+        if list[i].ev.filter == SOCK { list[i].sock.0 |= come_to(p.revents); }
+    }
+}
+/// A socket's state from what poll says of it.
+fn come_to(r: i16) -> u32 {
+    if r & (libc::POLLHUP | libc::POLLERR) != 0 { return DISCONNECTED | READ_CLOSED | WRITE_CLOSED; }
+    (if r & libc::POLLOUT != 0 { CONNECTED } else { 0 }) | if r & libc::POLLRDHUP != 0 { READ_CLOSED } else { 0 }
 }
 /// Whether the process a PROC knote watches has exited (refresh asked its pidfd).
 fn exited(k: &Knote) -> bool { if k.pidfd.is_some() { k.revents & libc::POLLIN != 0 } else { proc_gone(k.ev.ident as i32) } }
@@ -273,10 +293,11 @@ fn redrive_request(list: &mut [Knote], kq: i64) {
 /// close(fd) takes the descriptor's knotes with it: a later file of the same number would wake them
 /// with a freed udata (mDNSResponder jumped through one).
 pub fn closed(fd: i32) {
+    crate::net::closed(fd);
     if let Some(s) = state().as_mut() { drop_fd(s, fd); }
 }
 fn drop_fd(s: &mut State, fd: i32) {
-    for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE) && k.ev.ident == fd as u64)); }
+    for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE | SOCK) && k.ev.ident == fd as u64)); }
 }
 
 /// Release any workloop ownership before its thread port name can be reused.
@@ -352,7 +373,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) });
             list.len() - 1
         }
     };
@@ -389,7 +410,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             // Only the stored flags lose the control bits: NOTE_TRIGGER in the adding change fires below.
             let ev = if e.filter == USER { Ev { fflags: e.fflags & 0x00ff_ffff, ..e } } else { e };
             s.next += 1;
-            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 });
+            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -422,7 +443,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             }
         }
     }
-    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC, SOCK].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
     if unsafe { super::TRACE } && e.filter == MACHPORT {
@@ -470,10 +491,18 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
     match e.filter {
         READ | WRITE => {
             if k.revents == 0 { return None; }
-            let mut n: i32 = 0;
-            if e.filter == READ { unsafe { libc::ioctl(e.ident as i32, libc::FIONREAD, &mut n) }; }
-            e.data = n.max(1) as i64;
-            if k.revents & libc::POLLHUP != 0 { e.flags |= 0x8000; } // EV_EOF
+            let eof = k.revents & (libc::POLLHUP | libc::POLLRDHUP) != 0;
+            if eof { e.flags |= EV_EOF; }
+            e.data = if e.filter == READ {
+                let mut n: i32 = 0;
+                unsafe { libc::ioctl(e.ident as i32, libc::FIONREAD, &mut n) };
+                n.max(!eof as i32) as i64 // a listening socket has no count, an ended stream nothing
+            } else { crate::net::send_space(e.ident as i32) };
+        }
+        SOCK => {
+            if k.sock.0 & !k.sock.1 & k.ev.fflags == 0 { return None; }
+            e.fflags = k.sock.0 & k.ev.fflags;
+            e.data = if k.sock.0 & DISCONNECTED != 0 { 2 } else { 1 };
         }
         TIMER => { if k.deadline? > now { return None; } e.data = 1; }
         USER => { if !k.triggered { return None; } }
@@ -519,6 +548,7 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
         return true;
     }
     if k.ev.filter == PROC { k.exe = crate::ipc::exe_of(k.ev.ident as i32); }
+    k.sock.1 |= k.sock.0 & k.ev.fflags;
     if f & EV_DISPATCH != 0 { k.enabled = false; }
     else if workq { k.inflight = true; }
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
@@ -871,10 +901,44 @@ mod workloop_tests {
         }
     }
 
+    /// Network.framework's knote on a TCP socket: nothing before the connect, then each state once.
+    #[test]
+    fn a_socket_tells_each_state_once() {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fd = crate::net::socket(2, libc::SOCK_STREAM, 0).unwrap() as i32;
+        let mut s = State::default();
+        for (filter, fflags) in [(SOCK, READ_CLOSED | CONNECTED | DISCONNECTED), (READ, 0), (WRITE, 0)] {
+            assert_eq!(change(&mut s, 9, Ev { ident: fd as u64, filter, flags: EV_ADD, fflags, ..Ev::default() }), 0);
+        }
+        let mut got = |fd_ready: bool| {
+            if fd_ready { unsafe { libc::poll(&mut libc::pollfd { fd, events: libc::POLLIN | libc::POLLRDHUP, revents: 0 }, 1, 2000) }; }
+            collect(&mut s, 9, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.filter, e.flags & EV_EOF, e.fflags, e.data)).collect::<Vec<_>>()
+        };
+        assert!(got(false).is_empty()); // Linux would say: writable and hung up
+        let to: libc::sockaddr_in = libc::sockaddr_in { sin_family: 2, sin_port: l.local_addr().unwrap().port().to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) }, sin_zero: [0; 8] };
+        assert_eq!(unsafe { libc::connect(fd, &to as *const _ as _, 16) }, 0);
+        crate::net::started(fd);
+        let (mut peer, _) = l.accept().unwrap();
+        let first = got(false);
+        assert_eq!((first.len(), first[0], first[1].0), (2, (SOCK, 0, CONNECTED, 1), WRITE));
+        assert!(first[1].3 > 1000); // room to send
+        peer.write_all(b"four").unwrap();
+        assert_eq!(got(true).iter().filter(|e| e.0 != WRITE).collect::<Vec<_>>(), [&(READ, 0, 0, 4)]);
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(got(true)[..2], [(SOCK, 0, CONNECTED | READ_CLOSED, 1), (READ, EV_EOF, 0, 4)]);
+        let mut b = [0u8; 8];
+        assert_eq!(unsafe { libc::read(fd, b.as_mut_ptr() as _, 8) }, 4);
+        assert_eq!(got(true)[0], (READ, EV_EOF, 0, 0)); // the end, and not once more that the peer is done
+        crate::net::closed(fd);
+        unsafe { libc::close(fd) };
+    }
+
     #[test]
     fn close_drops_the_descriptors_knotes_only() {
         let mut s = State::default();
-        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0 };
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) };
         s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
         drop_fd(&mut s, 5);
         assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);

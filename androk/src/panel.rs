@@ -110,7 +110,8 @@ fn watch(swaps: u32) {
 }
 
 /// Input from the viewer, 5 words each: 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y
-/// (0..1); 'IDKY', consumer usage, down, 0, 0; or 'IDBT' and the 9 words of a battery reading.
+/// (0..1); 'IDKY', consumer usage, down, 0, 0; 'IDBT' and the 9 words of a battery reading; or 'IDNT' and the
+/// network (net::Link).
 fn touches(mut c: UnixStream) {
     use std::io::Read;
     let mut b = [0u8; 20];
@@ -126,6 +127,15 @@ fn touches(mut c: UnixStream) {
                 if c.read_exact(&mut rest).is_err() { return; }
                 let all = [&b[4..], &rest[..]].concat();
                 crate::ipc::battery_report(std::array::from_fn(|i| i32::from_le_bytes(all[i * 4..i * 4 + 4].try_into().unwrap())));
+                continue;
+            }
+            b"IDNT" => {
+                let mut l = [0u8; crate::net::LINK_BYTES];
+                l[..16].copy_from_slice(&b[4..]);
+                if c.read_exact(&mut l[16..]).is_err() { return; }
+                let l = crate::net::Link::from_bytes(&l);
+                crate::ipc::log(&format!("androk: network {} {} from the app", ["none", "", "cable", "Wi-Fi", "", "mobile"].get(l.kind as usize).unwrap_or(&""), std::net::Ipv4Addr::from(l.addr)));
+                crate::ipc::set_link(l);
                 continue;
             }
             _ => return,

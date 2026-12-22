@@ -150,7 +150,7 @@ const FILLS: [(&str, &[u8]); 9] = [
 ];
 
 /// The network card's address, a locally administered one; Bluetooth and Ethernet have the next two.
-const MAC: [u8; 6] = [0x02, 0x41, 0x4e, 0x44, 0x52, 0x4f];
+pub const MAC: [u8; 6] = [0x02, 0x41, 0x4e, 0x44, 0x52, 0x4f];
 
 struct Builder { nodes: Vec<Node>, next_id: u64 }
 impl Builder {
