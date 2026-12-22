@@ -63,6 +63,18 @@ pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>)
     });
 }
 
+/// What every boot needs in the root first (CI's UI test runs it too, ci.rs). The result is the
+/// timezone link's: tzinit exits 17 on later boots (launchd then reboots), so its links go back as
+/// prep made them, in both places: on some phones /var is a real folder, not iOS's link to private/var.
+pub fn ready(root: &std::path::Path) -> Result<(), String> {
+    install_drivers(root);
+    disable_daemons(root);
+    if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
+    first_boot_done(root);
+    stage_system_apps(root);
+    reset_timezone(root)
+}
+
 /// Seconds left, from the time so far: the bar's parts are weighted by time, so it moves evenly.
 /// No guess for the first 3% or 10 s.
 pub fn remaining(elapsed: f32, frac: f32) -> Option<u32> {
@@ -78,15 +90,7 @@ pub fn boot(androk: PathBuf) {
         let log = crate::data_dir().join("androk.log");
         let _ = std::fs::remove_file(&log);
         let root = dir().join("root");
-        install_drivers(&root);
-        disable_daemons(&root);
-        if let Err(e) = prune_launchd(&root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
-        first_boot_done(&root);
-        stage_system_apps(&root);
-        // tzinit exits 17 on later boots (launchd then reboots): its links back as prep made them.
-        // Both places: on some phones /var is a real folder, not iOS's link to private/var.
-        // This runs on every boot, then the screen says whether the UTC link was put back.
-        match reset_timezone(&root) {
+        match ready(&root) {
             Ok(()) => line("timezone: UTC link reset ok"),
             Err(e) => line(&format!("timezone: UTC link could not be put back ({e})")),
         }

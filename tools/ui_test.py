@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Boots iOS under androk without a phone, touches it and keeps what it shows.
+
+ui_test.py <androk> <root> <out dir>
+
+Frames and touches go over androk's panel socket (androk/src/panel.rs), as in the app; iOS draws on
+the CPU. Each step gets a half-size PNG and a line in steps.txt: the delay from the finger's first
+event to the first new picture, the pictures a second while things move, the longest standstill
+between two of them, and when the last one came. The CPU renderer is slow, so compare runs with
+each other, not with a phone.
+"""
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+
+ANDROK, ROOT, OUT = sys.argv[1:4]
+PANEL = os.path.abspath(os.path.join(OUT, "panel.sock"))
+W, H = 414.0, 896.0  # the XR's points: steps give positions in these
+BOOT_S = 240
+
+
+class Screen:
+    """The newest frame, and when pictures changed (time.monotonic of each new one)."""
+
+    def __init__(self):
+        self.lock, self.frame, self.changes, self.sock = threading.Lock(), None, [], None
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        while True:
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(PANEL)
+                self.sock = s
+                f = s.makefile("rb", 1 << 20)
+                while True:
+                    magic, w, h, _ = struct.unpack("<4I", f.read(16))
+                    assert magic == 0x42464449, hex(magic)  # 'IDFB'
+                    px = f.read(w * h * 4)
+                    with self.lock:
+                        if self.frame is None or px != self.frame[2]:
+                            self.changes.append(time.monotonic())
+                        self.frame = (w, h, px)
+            except (OSError, struct.error):  # not there yet, or backboardd ended
+                self.sock = None
+                time.sleep(0.2)
+
+    def lit(self):
+        """The share of the picture that is not black: the Apple logo is about 2 %."""
+        with self.lock:
+            if self.frame is None:
+                return 0.0
+            g = self.frame[2][1::4 * 97]
+        return sum(v > 24 for v in g) / len(g)
+
+    def touch(self, phase, x, y):
+        s = self.sock
+        if s:
+            try:
+                s.sendall(struct.pack("<4s2I2f", b"IDTC", 0, phase, x / W, y / H))
+            except OSError:
+                pass
+
+    def shot(self, name):
+        with self.lock:
+            if self.frame is None:
+                return
+            w, h, px = self.frame
+        rows = bytearray()
+        for y in range(0, h, 2):
+            r = px[y * w * 4:(y + 1) * w * 4]
+            line = bytearray(w // 2 * 3)
+            for c in range(3):
+                line[c::3] = r[c::8][:w // 2]
+            rows += b"\0" + line
+        chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        with open(os.path.join(OUT, name + ".png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", w // 2, h // 2, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+
+
+def say(l):
+    print(l, flush=True)
+    with open(os.path.join(OUT, "steps.txt"), "a") as f:
+        f.write(l + "\n")
+
+
+def boot(n):
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROK_TRACE_FOR="", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV="", ANDROI_BATTERY="",
+               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences"),
+               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "SpringBoard:120,backboardd:120"))
+    out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
+    return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
+                            env=env, stdout=out, stderr=out, start_new_session=True)
+
+
+def stop(p):
+    """As Android ends the app: every task at once."""
+    for _ in range(3):
+        subprocess.run(["pkill", "-KILL", "-f", os.path.basename(ANDROK) + " --root"])
+        subprocess.run(["pkill", "-KILL", "-x", os.path.basename(ANDROK)])
+        time.sleep(0.5)
+    p.wait()
+
+
+def settle(scr, quiet=3.0, limit=30.0):
+    """Waits until the picture stood still for `quiet` seconds."""
+    t = time.monotonic()
+    while time.monotonic() - t < limit:
+        last = scr.changes[-1] if scr.changes else 0
+        if time.monotonic() - max(last, t) > quiet:
+            return
+        time.sleep(0.1)
+
+
+def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
+    """A tap, or a swipe to (x1, y1) in `secs`; then the picture's answer to it."""
+    if p.poll() is not None:
+        say(f"{name}: androk ended with {p.returncode}")
+        return
+    n, t0 = len(scr.changes), time.monotonic()
+    scr.touch(0, x0, y0)
+    moves = 0 if x1 is None else max(int(secs * 60), 2)
+    for i in range(1, moves + 1):
+        time.sleep(secs / moves)
+        scr.touch(1, x0 + (x1 - x0) * i / moves, y0 + (y1 - y0) * i / moves)
+    if x1 is None:
+        time.sleep(0.08)
+        x1, y1 = x0, y0
+    scr.touch(2, x1, y1)
+    settle(scr)
+    c = scr.changes[n:]
+    if c:
+        gaps = [b - a for a, b in zip(c, c[1:])]
+        time_all = c[-1] - c[0]
+        say(f"{name}: first picture after {(c[0] - t0) * 1000:.0f} ms, {len(c)} pictures, {len(gaps) / time_all if time_all else 0:.1f} a second, "
+            f"longest gap {max(gaps, default=0) * 1000:.0f} ms, last after {c[-1] - t0:.1f} s")
+    else:
+        say(f"{name}: NO new picture")
+    scr.shot(name)
+
+
+def wait_ui(scr, p, t0):
+    while time.monotonic() - t0 < BOOT_S and p.poll() is None:
+        if scr.lit() > 0.3:
+            say(f"UI after {time.monotonic() - t0:.0f} s")
+            return True
+        time.sleep(0.5)
+    say(f"no UI after {time.monotonic() - t0:.0f} s, androk {p.poll()}, {len(scr.changes)} pictures, {scr.lit():.2f} lit")
+    scr.shot("no-ui")
+    return False
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    for n in range(1, int(os.environ.get("BOOTS", "1")) + 1):
+        say(f"== boot {n}")
+        scr, t0 = Screen(), time.monotonic()
+        p = boot(n)
+        try:
+            if not wait_ui(scr, p, t0):
+                return 1
+            settle(scr, 5, 60)
+            scr.shot(f"boot{n}")
+            step(scr, p, f"b{n}-swipe-up", 207, 890, 207, 300)
+            step(scr, p, f"b{n}-page-2", 350, 450, 60, 450)
+            step(scr, p, f"b{n}-page-1", 60, 450, 350, 450)
+            step(scr, p, f"b{n}-page-1-again", 60, 450, 350, 450)
+        finally:
+            stop(p)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

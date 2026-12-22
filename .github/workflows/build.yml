@@ -204,6 +204,84 @@ jobs:
           # iDroid's bundle: a failure leaves it out, not the drivers above.
           (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
+  # iOS without a phone: boots to the Home Screen on the CPU renderer, touches it over the panel
+  # socket, keeps screenshots and delays (tools/ui_test.py, artifact ui-test). Nothing waits for it.
+  ui:
+    runs-on: ubuntu-24.04-arm
+    if: github.ref == 'refs/heads/androk-dev'
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            androk
+            rust
+
+      - name: Build
+        run: |
+          (cd androk && cargo build --release) & a=$!
+          (cd rust && cargo build --release --bin androi-ci --bin androi-desktop)
+          wait $a
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+
+      # The androk job makes it.
+      - name: Cached iOS files
+        id: fw
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ios-22H124-lite-${{ hashFiles('rust/src/prep/**', 'rust/src/main.rs', 'rust/Cargo.lock', 'tools/fetch-member.py') }}
+
+      - name: Cached iOS apps
+        id: apps
+        uses: actions/cache/restore@v4
+        with:
+          path: iosapps
+          key: ios-22H124-apps-${{ hashFiles('rust/src/ci.rs', 'rust/src/prep/apfs.rs', 'tools/fetch-member.py') }}
+
+      - name: iOS apps from Apple
+        if: steps.apps.outputs.cache-hit != 'true'
+        run: |
+          python3 tools/fetch-member.py "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw" 043-81469-025.dmg.aea os.aea
+          rust/target/release/androi-desktop --aea os.aea os.dmg && rm os.aea
+          rust/target/release/androi-ci apps os.dmg iosapps && rm os.dmg
+          chmod -R u+rX iosapps
+          du -sh iosapps
+
+      - uses: actions/cache/save@v4
+        if: steps.apps.outputs.cache-hit != 'true'
+        with:
+          path: iosapps
+          key: ${{ steps.apps.outputs.cache-primary-key }}
+
+      - name: Boot, touch, look
+        if: steps.fw.outputs.cache-hit == 'true'
+        run: |
+          cp -a iosapps/. iosroot/ && rm -rf iosapps ramdisk
+          rust/target/release/androi-ci ready iosroot
+          free -m | sed -n 2p; df -h . | tail -1
+          # Past the cap the kernel kills androk, not the runner.
+          timeout 900 sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          sudo dmesg | grep -i 'oom\|killed process' | tail -5
+          ls -la ui; tail -c 30000000 ui/boot1.log > ui/t && mv ui/t ui/boot1.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-test
+          path: |
+            ui/*.png
+            ui/*.txt
+            ui/*.log
+            ui/*.out
+
   androk:
     runs-on: ubuntu-24.04-arm
     steps:
