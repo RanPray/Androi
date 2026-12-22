@@ -1746,6 +1746,9 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if id != 0 { k().ports[id as usize].ctx = msg.get(36..44).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())); }
             Reply::simple(0, &[])
         }
+        // task_create_identity_token (WidgetRenderer, SpringBoard, for the memory of their pictures):
+        // a port that nothing here asks for its task.
+        (Kobj::Task, 3457) => Reply::port(kernel_port(Kobj::Voucher), PORT_SEND),
         (Kobj::Task, 3420 | 3407 | 3408 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port attributes
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
         (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context

@@ -669,6 +669,8 @@ fn mmap(a: [u64; 8]) -> R {
     let anon = flags & 0x1000 != 0;
     let mut lf = libc::MAP_FIXED | if flags & 1 != 0 { libc::MAP_SHARED } else { libc::MAP_PRIVATE };
     if anon { lf |= libc::MAP_ANONYMOUS; }
+    // WebKit's 32 GiB cage: more than Linux promises to back.
+    if anon && len >= 256 << 20 { lf |= libc::MAP_NORESERVE; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
     if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
@@ -781,6 +783,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
         282 => { if a[3] as i32 == -1 { return ok(0) } let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[3] as u32 & 0o7777) } as i64) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
         15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
+        283 => { if a[3] as i32 == -1 { return ok(0) } host(unsafe { libc::fchmod(fd, a[3] as u32 & 0o7777) } as i64) } // fchmod_extended(fd, uid, gid, mode, acl): likewise
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
         16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
         41 => host(unsafe { libc::dup(fd) } as i64),
@@ -1472,6 +1475,10 @@ fn proc_info(a: [u64; 8]) -> R {
     match (a[0], a[2]) {
         (2, 24 | 25) => return Err(ENOENT), // exit reasons: none kept, XNU's answer for a process without one (launchd accepts it)
         (15, _) => return ok(0), // PROC_INFO_CALL_SET_DYLD_IMAGES: dyld's image list is not kept
+        // proc_can_use_foreground_hw (chronod asks for each widget): yes, and why (PROC_FGHW_OK).
+        (12, _) => { if a[4] != 0 && a[5] >= 4 { bytes(a[4], 4).fill(0); } return ok(1); }
+        (11, _) => return ok(0), // LISTCOALITIONS: none told
+        (2, 1) => return ok(0), // PIDLISTFDS (runningboardd, before it freezes a process, which we do not): none told
         (9, _) => return ok(0), // proc_pid_rusage: callers zero the buffer, so all-zero usage is left as is
         _ => {}
     }

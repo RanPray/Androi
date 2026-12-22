@@ -9,7 +9,8 @@ CPU. Each step gets a half-size PNG and a line in steps.txt: the delay from the 
 event to the first new picture, the pictures a second while things move, the longest standstill
 between two of them, and when the last one came. Both renderers are slow, so compare runs with
 each other, not with a phone. PERF=<perf> also tells which code ran while the pages moved
-(perf-pages.txt). The end of steps.txt has the frame rates and crashes from androk's log.
+(perf-pages.txt), and records who slept, where, and who woke them (sched-*.txt.gz). The end of
+steps.txt has the frame rates and crashes from androk's log.
 """
 import collections
 import glob
@@ -162,7 +163,7 @@ def settle(scr, quiet=3.0, limit=30.0, strip=None):
         time.sleep(0.1)
 
 
-def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0):
+def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0):
     """A tap, or a swipe to (x1, y1) in `secs`; then the picture's answer to it, until it stood still for `quiet`."""
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
@@ -178,12 +179,12 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0):
         x1, y1 = x0, y0
     scr.touch(2, x1, y1)
     strip = []
-    settle(scr, quiet, strip=strip)
+    settle(scr, quiet, limit, strip)
     c = scr.changes[n:]
     if c:
         gaps = [b - a for a, b in zip(c, c[1:])]
         time_all = c[-1] - c[0]
-        say(f"{name}: first picture after {(c[0] - t0) * 1000:.0f} ms, {len(c)} pictures, {len(gaps) / time_all if time_all else 0:.1f} a second, "
+        say(f"{name} at {t0:.3f}: first picture after {(c[0] - t0) * 1000:.0f} ms, {len(c)} pictures, {len(gaps) / time_all if time_all else 0:.1f} a second, "
             f"longest gap {max(gaps, default=0) * 1000:.0f} ms, last after {c[-1] - t0:.1f} s")
     else:
         say(f"{name}: NO new picture")
@@ -203,6 +204,28 @@ def profile(name, secs):
     data = os.path.join(OUT, f"{name}.perf")
     return subprocess.Popen(["sudo", "-n", perf, "record", "-q", "-e", "cpu-clock", "-F", "299", "-a", "-o", data, "--", "sleep", str(secs)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def sleeps(name, secs):
+    """Records every sleep and wake-up of every thread, with the stacks, for `secs` seconds."""
+    perf = os.environ.get("PERF")
+    if not perf:
+        return
+    data = os.path.join(OUT, f"{name}.sched")
+    subprocess.Popen(["sudo", "-n", perf, "record", "-q", "-k", "CLOCK_MONOTONIC", "-e", "sched:sched_switch/max-stack=48/", "-e", "sched:sched_waking/max-stack=24/",
+                      "--call-graph", "fp", "--user-callchains", "-m", "4M", "-a", "-o", data, "--", "sleep", str(secs)],
+                     stdout=open(os.path.join(OUT, f"{name}-perf.log"), "wb"), stderr=subprocess.STDOUT)
+    time.sleep(1)
+
+
+def report_sleeps(name):
+    data = os.path.join(OUT, f"{name}.sched")
+    if not os.path.exists(data):
+        return
+    with open(os.path.join(OUT, f"sched-{name}.txt.gz"), "wb") as f:
+        p = subprocess.Popen(["sudo", "-n", os.environ["PERF"], "script", "-F", "comm,pid,tid,cpu,time,event,trace,ip", "-i", data], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        subprocess.run(["gzip", "-3"], stdin=p.stdout, stdout=f)
+    subprocess.run(["sudo", "-n", "rm", data])
 
 
 def report(name):
@@ -263,12 +286,16 @@ def main():
             step(scr, p, f"b{n}-page-1", 60, 450, 350, 450)
             if perf:
                 perf.wait()
+            sleeps("pages", 7)
+            step(scr, p, f"b{n}-page-2b", 350, 450, 60, 450)
+            step(scr, p, f"b{n}-page-1b", 60, 450, 350, 450, limit=8)
             for app, x, y in APPS:
                 step(scr, p, f"b{n}-{app}", x, y, quiet=6)
                 if app == "settings":
                     step(scr, p, f"b{n}-scroll", 207, 700, 207, 200)
                     step(scr, p, f"b{n}-scroll-back", 207, 250, 207, 750)
-                step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2)
+                    sleeps("home", 5)
+                step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-control-center", 400, 2, 400, 500)
         finally:
             stop(p)
@@ -277,6 +304,8 @@ def main():
                 host.wait()
         told(n)
         report("pages")
+        report_sleeps("pages")
+        report_sleeps("home")
     return 0
 
 
