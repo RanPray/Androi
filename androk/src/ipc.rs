@@ -661,7 +661,7 @@ pub fn mach_msg(a: [u64; 8]) -> u64 {
 /// Logs the rare mach_msg errors (CoreAnimation aborts on one without saying which).
 fn note_error(m: &Msg, r: u64) -> u64 {
     static N: AtomicU32 = AtomicU32::new(0);
-    if !matches!(r, 0 | RCV_TIMED_OUT | SEND_INVALID_DEST) && N.fetch_add(1, Relaxed) < 300 {
+    if !matches!(r, 0 | RCV_TIMED_OUT | SEND_INVALID_DEST | RCV_TOO_LARGE) && N.fetch_add(1, Relaxed) < 300 {
         log(&format!("androk: mach_msg {:#x} options {:#x} dest {:#x} rcv {:#x}", r, m.options, m.header[2], m.rcv_name));
     }
     r

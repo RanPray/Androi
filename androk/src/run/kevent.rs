@@ -316,7 +316,7 @@ fn change(s: &mut State, kq: i64, mut e: Ev) -> i32 {
     if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC].contains(&e.filter) && at.is_none() {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
-    if e.filter == MACHPORT {
+    if unsafe { super::TRACE } && e.filter == MACHPORT {
         // A MACHPORT knote names a port: say which port, so a queued message can be matched to it.
         let (port, head, recv) = crate::ipc::peek(e.ident as u32);
         let (count, set, set_count) = crate::ipc::queue_info(e.ident as u32);
@@ -433,7 +433,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
         } else if e.filter == MACHPORT {
             e.fflags = 0; // no receive asked (a peek): fflags is the receive's result, so none
         }
-        if e.filter == MACHPORT {
+        if unsafe { super::TRACE } && e.filter == MACHPORT {
             let (port, head, recv) = crate::ipc::peek(e.ident as u32);
             log(&format!("androk: knote MACHPORT fires kq {kq:#x} ident {:#x} port {port} recv task {recv} head {head} sfflags {:#x}", e.ident, list[i].ev.fflags));
         }
