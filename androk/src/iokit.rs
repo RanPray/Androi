@@ -665,6 +665,7 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         ("IOMobileFramebufferShim", 5 | 6) => {
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
             let swap = w(0x98);
+            crate::panel::serve(); // touches come over it, also when no frame does
             // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
             if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
                 // With the GPU the host draws the picture into the app's layer itself, no copy.

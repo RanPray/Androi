@@ -650,7 +650,7 @@ impl Ui {
             Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
                 let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();
-                let summary = format!("Androi {}\nFirmware: {:?}\n{}", env!("CARGO_PKG_VERSION"), self.fw, rows.join("\n"));
+                let summary = format!("Androi {} build {}\nFirmware: {:?}\n{}", env!("CARGO_PKG_VERSION"), option_env!("GITHUB_SHA").unwrap_or("local"), self.fw, rows.join("\n"));
                 #[cfg(target_os = "android")]
                 crate::android::share_logs(&summary);
                 #[cfg(not(target_os = "android"))]

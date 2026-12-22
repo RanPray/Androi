@@ -11,7 +11,10 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"IDFB");
 
 struct Panel { frame: Mutex<Option<Vec<u8>>>, ready: Condvar }
 
-/// The panel, served from the first frame on; None without ANDROI_PANEL.
+/// Opens the socket. Touches need it even when the GPU host shows every frame and present never runs.
+pub fn serve() { panel(); }
+
+/// The panel, served from the first swap on; None without ANDROI_PANEL.
 fn panel() -> Option<&'static Panel> {
     static P: OnceLock<Option<&'static Panel>> = OnceLock::new();
     *P.get_or_init(|| {
@@ -19,6 +22,7 @@ fn panel() -> Option<&'static Panel> {
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| crate::ipc::log(&format!("androk: panel {path:?}: {e}"))).ok()?;
         let p: &'static Panel = Box::leak(Box::new(Panel { frame: Mutex::new(None), ready: Condvar::new() }));
+        crate::ipc::log("androk: panel socket open");
         std::thread::spawn(move || {
             // Each viewer gets the frames from when it connects; one that left ends at its next write.
             for c in l.incoming().flatten() {
@@ -62,6 +66,16 @@ pub fn encode(w: u32, h: u32, bpr: usize, bgra: &[u8], seq: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// The GPU host shows the frames itself: the socket must open without one.
+    #[test]
+    fn socket_opens_without_a_frame() {
+        let path = std::env::temp_dir().join(format!("androk-panel-{}", std::process::id()));
+        std::env::set_var("ANDROI_PANEL", &path);
+        super::serve();
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn frame_is_rgba_without_row_padding() {
         // 2x2, 12 bytes a row: blue, red, then padding.
@@ -78,9 +92,11 @@ mod tests {
 fn touches(mut c: UnixStream) {
     use std::io::Read;
     let mut b = [0u8; 20];
+    let mut first = true;
     while c.read_exact(&mut b).is_ok() {
         let v = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         if v(0) != u32::from_le_bytes(*b"IDTC") { return; }
+        if std::mem::take(&mut first) { crate::ipc::log("androk: first touch from the app"); }
         crate::hid::touch(v(1), v(2), f32::from_bits(v(3)), f32::from_bits(v(4)));
     }
 }
