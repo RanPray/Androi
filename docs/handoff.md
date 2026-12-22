@@ -1259,7 +1259,7 @@ software: one frame of a big blur takes 1 to 2 s there, so gaps of about a secon
 | cfprefsd 10 s late, each time | fseventsd without `/dev/fsevents` sleeps and never says it is ready | 8ec1966 |
 | Widgets stay grey | our own fallback failed nine of SpringBoard's requests to chronod | a401ea1 |
 | No time in the status bar | SpringBoard hides it until lockdownState is "activated" | 06c414e |
-| Screen threads wait behind daemons | every thread ran at the same niceness; now it follows QoS, scheduling policy and process type | 47e32a4; threads that draw frames keep -8 since the commit after 90d2f13 |
+| Screen threads wait behind daemons | every thread ran at the same niceness; now it follows QoS, scheduling policy and process type | 47e32a4; threads that draw frames keep -8 since 89d9c68 |
 | Image caches refused (`_dirhelper_relative`, errno 19) | getattrlist told no mount flags, so the volume was not a local one | 94266ba |
 | Timers never fire; PosterBoard killed once a minute | libdispatch's manager came once per process: its event stayed "out with a thread" because it was looked for in queue -2, not -1. `dispatch_after` and timers on global queues never ran again. Broken since 24d6efb | 90d2f13 |
 
@@ -1269,3 +1269,28 @@ iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for 
 **App side of a frame** (`rust/src/display.rs`): the GPU host hands over an AHardwareBuffer, the app puts it on a
 SurfaceControl layer, SurfaceFlinger's present fence gives the glass time, which goes back to iOS as the swap's
 time. CI cannot run this part; only the phone does.
+
+### Typing, volume, Camera (Dec 22, afternoon)
+
+The phone was smooth with 7880616. Its owner then found three bugs:
+
+| Seen | Cause | Commit |
+|---|---|---|
+| Keys do nothing | `AFDictationConnection` remembers its languages only if `Offline Dictation Status` (`com.apple.assistant.support`) is a dictionary. Without it the microphone button asks again for ever on the app's main thread, and no key press is handled. The app writes an empty one before iOS starts | 718b0d1 |
+| No volume bar | iOS had no speaker, so the route "has no volume". `AndroiAudio.driver` was only built on macOS and was in no APK | 427bf5d |
+| Camera closes | `CAMLiquidShutterRenderer` puts the archive of `ShutterLiquid.metallib` into an array unchecked, and the Metal bundle reads that file (a thin GPU Mach-O, cputype 0x1000013) as nil. The app replaces it with an empty archive (`RGFXBAR1` and four zero bytes); Camera then compiles its shutter. A bundle that takes thin GPU Mach-Os as kind Metal (`RgfxBinaryArchiveFile.cpp`) would be the real fix | 40fc0ac |
+
+**Sound driver without a Mac**: `androaudio/build.sh` uses clang and lld, `arm64e.py` turns the arm64 bundle into an
+arm64e one (subtype, chained fixups, signed data pointers); function pointers given to iOS are signed with `paciza`.
+After a change: `./build.sh && cp -R out/AndroiAudio.driver ../rust/ios-drivers/Library/Audio/Plug-Ins/HAL/`, then
+`git add -f` (the folder is ignored).
+
+**Volume**: `/dev/androi-volume` carries `IDVL` records both ways, `audio.sock` passes them to the app, which sets
+Android's media volume and tells iOS when the phone's changes (`rust/src/sound.rs`, once a second).
+
+**Test**: `only` as an input of the workflow runs the UI jobs alone (one boot; unlock, typing, camera, volume) in
+about ten minutes. `steps.txt` also tells the seconds of sound, their peak and the volumes iOS sent. The test's GPU
+has no ASTC, so app snapshots, and whole frames that use them, are missing there; the phone has them.
+
+**Open**: iOS believes it is offline (`necp_client_action` copies no results: port iDroid's `bsd_net.cpp`); Camera has
+no picture (iDroid's `guest/camera`, a big part of its own).

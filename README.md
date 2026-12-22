@@ -33,10 +33,10 @@ iOS process is an ordinary Linux process inside the app; androk answers its syst
 The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 1.0.0: iOS boots, the screen comes next.** Under androk about 360 iOS programs start,
-> SpringBoard and backboardd among them; backboardd opens the display and starts its window server.
-> **Nothing is drawn yet**: iOS draws only through Metal, and Androi's GPU driver (**androgpu**)
-> is being built. Until then you see the Androi boot screen.
+> **Version 1.0.0: iOS boots to its Home Screen.** On a Poco F7 iOS starts, unlocks and runs its own
+> apps, drawn by the phone's GPU at up to 120 Hz, with touch, the battery and the volume keys. It is
+> young: phones other than that one are untested, there is no internet in iOS yet, and the camera
+> shows no picture. What works and what does not is under [Progress](#progress).
 
 ## Quick start
 
@@ -55,14 +55,17 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | --- | --- | --- |
 | ✅ | **App**: setup, device check, firmware download (Stop, Resume) and import, settings, Share logs | done |
 | ✅ | **Firmware preparation** on the phone: IPSW, AEA decryption, APFS, cryptexes | done |
-| ✅ | **androk**: Mach-O and dyld, system calls, Mach IPC between processes, `kevent`, `posix_spawn`, XPC | done (CI) |
-| ✅ | **The system**: launchd, about 360 daemons, SpringBoard, backboardd | done (CI) |
-| 🟡 | **Display**: IOSurface, the framebuffer, the window server | the display opens, the window server starts |
-| 🟡 | **GPU (androgpu)**: Androi's own Metal driver for iOS, run on the phone's GPU with wgpu | iOS loads the driver; drawing comes next |
-| ⬜ | Touch, keyboard, sound, sensors | planned |
+| ✅ | **androk**: Mach-O and dyld, system calls, Mach IPC between processes, `kevent`, `posix_spawn`, XPC | done |
+| ✅ | **The system**: launchd, about 360 programs, SpringBoard, backboardd | done |
+| ✅ | **Display and GPU**: IOSurface, the framebuffer, Metal on the phone's Vulkan, 30, 60 or 120 Hz | done (Poco F7) |
+| ✅ | **Touch, battery** | done (Poco F7) |
+| 🟡 | **Keyboard, sound, volume** | works in CI, new on phones |
+| 🟡 | **Camera** | the app opens; no picture yet |
+| 🟡 | **Internet** | iOS sees no connection yet |
+| ⬜ | Microphone, vibration, motion sensors, Bluetooth, telephony | planned |
 | ⬜ | More firmware: other iOS versions, iPadOS | later |
 
-"CI" means tested on arm64 Linux in GitHub Actions; 1.0.0 is the first build to run it on phones.
+"CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
 The full list is in the [Roadmap](docs/roadmap.md).
 
 ## Requirements
@@ -72,7 +75,7 @@ The full list is in the [Roadmap](docs/roadmap.md).
 | CPU | arm64 | ARMv8.1+ (LSE atomics) runs iOS code directly. ARMv8.0 chips (Snapdragon 680, 665, 460, Helio G35, G37) run in **compatibility mode**, slower. |
 | RAM | **4 GB** minimum, **6 to 8 GB** recommended | 4 GB phones run in saver mode. 2 to 3 GB phones cannot run iOS. |
 | Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. |
-| GPU | Vulkan, or OpenGL ES 3 | iOS draws only through Metal; androgpu carries it out with wgpu on Vulkan, or OpenGL ES where Vulkan is missing. |
+| GPU | Vulkan | iOS draws only through Metal, which Androi carries out on Vulkan. Adreno phones can use Turnip or an imported driver. Without Vulkan the CPU draws, slowly. |
 | Kernel | Linux 4.19+ | With pointer authentication: 5.13+, or 5.10 GKI with PAC key control. |
 | Android | 9+ (API 28) | Android 12 and 13: lift the phantom process limit with ADB. 14+: *Disable child process restrictions* in Developer options. The app shows both. |
 
@@ -81,11 +84,11 @@ The **Device** screen checks all of this. Which phones fit: [Phones](docs/phones
 ## How it works
 
 ```
- Android app (Rust, wgpu)                     androk (Rust)                   iOS 18.7.2, unmodified
+ Android app (Rust)                           androk (Rust)                   iOS 18.7.2, unmodified
  ┌───────────────────────┐   starts    ┌───────────────────────────┐  seccomp  ┌──────────────────────┐
  │ setup, firmware,      │ ──────────▶ │ answers every system call │ ◀──────── │ launchd, daemons,     │
- │ boot screen, display  │             │ Mach IPC, kevent, IOKit,  │  traps    │ SpringBoard,          │
- │ wgpu: Vulkan / GLES   │ ◀── frames ─│ IOSurface, accelerator    │ ────────▶ │ Metal + AndroiGPU     │
+ │ display, gpu-host     │             │ Mach IPC, kevent, IOKit,  │  traps    │ SpringBoard,          │
+ │ (Metal on Vulkan)     │ ◀─ commands │ IOSurface, accelerator    │ ────────▶ │ Metal + its driver    │
  └───────────────────────┘             └───────────────────────────┘  answers  └──────────────────────┘
 ```
 
@@ -94,9 +97,14 @@ The **Device** screen checks all of this. Which phones fit: [Phones](docs/phones
 - **androk** stands in for XNU: a seccomp filter traps each BSD call, Mach trap and IOKit call, and
   androk answers it. Mach ports and their queues live in memory every iOS process shares.
 - **iPhone XR identity.** androk shows iOS the device tree and IOKit registry of an iPhone XR (A12).
-- **Graphics: androgpu.** iOS's Metal loads `AndroiGPU.bundle`, Androi's own Metal driver, for the
-  accelerator androk shows. Its commands go through androk to the app, which runs them on the
-  phone's GPU with wgpu.
+- **Graphics.** iOS's Metal loads a driver bundle for the accelerator androk shows. Its commands go
+  through androk to `gpu-host`, a process of the app, which carries them out on the phone's Vulkan
+  driver. A finished frame is an Android hardware buffer and goes to the screen without a copy. The
+  bundle and the translation are [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and
+  [metal2vulkan](https://github.com/steelbrain/metal2vulkan) with iDroid's patches; Androi's own
+  driver (`androgpu/bundle`) is a skeleton.
+- **Sound.** iOS's audio server loads `AndroiAudio.driver`; the app plays its samples with AAudio and
+  keeps iOS's volume and the phone's media volume the same.
 
 More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs/roadmap.md).
 
@@ -183,6 +191,10 @@ Parts and works Androi includes or builds on:
 | LZBITMAP decoder (copied) and the PAC instruction rewrites (from pacstrip) | `rust/src/prep/lzbitmap.rs`, `androk/src/rewrite.rs` | MIT, Copyright (c) 2026 Moizes Sousa and the Bergamota contributors (`licenses/Bergamota-LICENSE.txt`) |
 | androk's Mach IPC, `kevent` and workloops (the event manager lane included), `ulock` waiter counts, port guards as contexts, IOKit registry and user clients, IOSurface (lock results, state page layout), `mach_vm_remap`, NECP and file locks: behaviour and layouts studied and ported | `androk/src/` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/` |
 | androgpu's accelerator service and device client sizes (IOGPU device info 0x218 bytes, configuration 0x40) | `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/gpu.cpp` |
+| The GPU path: the Metal bundle, Metal on Vulkan, and iDroid's patches, `gpu-host` and build scripts for them | `androgpu/reims/`, `rust/ios-drivers/System/Library/Extensions/`; fetched when the app is built | GPL-2.0-or-later or LGPL-3.0-or-later, [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and [metal2vulkan](https://github.com/steelbrain/metal2vulkan); GPL-3.0 (iDroid) |
+| Turnip, the Vulkan driver for Adreno GPUs | fetched when the app is built | MIT, [Mesa](https://gitlab.freedesktop.org/mesa/mesa) |
+| The loader of Vulkan drivers | fetched when the app is built | BSD-2-Clause, [libadrenotools](https://github.com/bylaws/libadrenotools) by Billy Laws |
+| The sound driver, its records and the volume link | `androaudio/`, `androk/src/audio.rs`, `rust/src/sound.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/audio/`, `kernel/hostlink.cpp`, `VolumeLink` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 

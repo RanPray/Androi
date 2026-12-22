@@ -2,8 +2,8 @@
 
 Androi runs iOS inside an Android app. This page takes you from the APK to the first start.
 
-> iOS does not boot to a screen yet. Today Androi gets the firmware, prepares it, and starts
-> androk, the kernel, on one iOS program. See the [roadmap](roadmap.md).
+> iOS boots to its Home Screen on the phone Androi is made on, a Poco F7. Other phones are untested.
+> See [Progress](../README.md#progress) for what works.
 
 ## 1. Get the APK
 
@@ -67,9 +67,10 @@ More in [Firmware](firmware.md).
 
 ## 5. Start iOS
 
-Tap **Start iOS** on Home. The screen turns black and shows the Androi logo while androk starts.
-iOS's own Apple logo is never shown. Under the logo, a line shows the time and androk's last log
-line. When androk ends, Androi shows its last lines with **Back** and **Share logs**.
+Tap **Start iOS** on Home. The boot screen shows a logo and the time since the start, then iOS's Lock
+Screen. Swipe up from the bottom to unlock, and again to leave an app. The volume keys belong to iOS
+while it is on screen. To change Androi's settings while iOS runs, hold the Androi icon and tap
+**Settings**. When iOS ends, Androi shows its last lines with **Back** and **Share logs**.
 
 ## Something went wrong
 

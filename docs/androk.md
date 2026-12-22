@@ -104,7 +104,9 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   SpringBoard and backboardd running.
 - **IOKit:** a registry from the device tree, matching, properties, user clients for the
   framebuffer (IOMobileFramebuffer), IOSurface, HID, and the GPU accelerator.
-- **Not yet:** drawing (the GPU driver, androgpu, is at its start), touch, sound.
+- **Devices:** the framebuffer's swaps and the GPU's commands go to the app, touches, buttons and the
+  battery come from it (`panel.rs`, `gpu.rs`), sound and volume pass both ways (`audio.rs`).
+- **Not yet:** NECP paths (so iOS believes it is offline), camera pictures, microphone, vibration, motion sensors, Bluetooth, telephony.
   Every missing call is written to the log with its name.
 
 ## Running androk

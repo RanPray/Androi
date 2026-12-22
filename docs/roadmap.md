@@ -4,12 +4,13 @@
 | --- | --- | --- |
 | 1 | The app: Liquid Glass UI, setup, device check, firmware download and import, settings | done |
 | 2 | Stop and Resume download; firmware preparation (AEA, APFS, cryptexes); androk loads iOS programs and answers first system calls; boot screen; Share logs ZIP | done |
-| 3 | dyld and launchd: Mach messages between processes, `kevent`, `posix_spawn`, XPC | done (CI) |
-| 4 | The daemons and SpringBoard | done (CI): about 360 programs, SpringBoard and backboardd running |
-| 5 | Display: IOSurface, IOMobileFramebuffer, the window server | in progress: the display opens, the window server starts |
-| 6 | GPU: androgpu (Metal driver for iOS, wgpu on the phone) | started: Metal loads `AndroiGPU.bundle` |
-| 7 | Touch, keyboard, sound, sensors | planned |
-| 8 | More firmware: other iOS versions, iPadOS | later |
+| 3 | dyld and launchd: Mach messages between processes, `kevent`, `posix_spawn`, XPC | done |
+| 4 | The daemons and SpringBoard | done: about 360 programs |
+| 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
+| 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
+| 7 | Touch, battery, keyboard, sound, volume | touch and battery done (Poco F7); keyboard, sound and volume in CI |
+| 8 | Internet (NECP paths), camera pictures, microphone, vibration, motion sensors, Bluetooth | next: the Camera app opens without a picture |
+| 9 | More firmware: other iOS versions, iPadOS | later |
 
 ## Part 2, in detail
 
@@ -21,7 +22,7 @@
 - [x] Boot screen with the Androi logo
 - [x] Share logs ZIP
 - [x] androk: Mach-O and dyld loading, seccomp traps, commpage, first BSD calls and Mach traps
-- [ ] androk tested on a phone (first with 1.0.0)
+- [x] androk tested on a phone (Poco F7)
 - [x] A ramdisk program runs to its end (`expr 6 '*' 7` prints 42)
 - [ ] Preparation as a background service
 
@@ -35,7 +36,7 @@
 - [x] launchd, `bootstrap_look_up`, XPC.
 - [x] Enough IOKit for the daemons to start.
 
-## Parts 5 and 6 need
+## An own GPU driver needs
 
 - IOSurface in androk: picture memory every iOS process shares, and the framebuffer's swaps
   shown in the app.
@@ -52,7 +53,6 @@
   - Status: iOS 18's Metal finds the accelerator and loads `AndroiGPU.bundle`; its
     `IOGPUMetalDevice` subclass is a skeleton. Target: the phone's display rate (60, 90, 120 or
     144 Hz).
-- Touch, keyboard, audio, sensors from Android.
 
 ## After boot works
 

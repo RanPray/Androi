@@ -44,10 +44,17 @@ iOS build, is refused. Download it again, or let Androi download it.
 
 A failed run leaves no half-made system. Tap **Prepare iOS** again.
 
-## Start iOS ends at once
+## iOS ends, stops or closes an app
 
-That is expected today: androk does not answer every iOS call yet. Tap **Share logs** on the boot
-screen. `androk.log` shows which call stopped it.
+Hold the Androi icon, tap **Settings**, then **Share logs**: the ZIP can be made while iOS runs or
+after it ended. `androk.log` has every crash and every call androk lacks. Say what you did and at
+what time.
+
+## Touch or pictures are slow
+
+- **Settings › Refresh rate**: 60 or 30 Hz ask less of the phone.
+- **Settings › Renderer** must be **GPU**. The CPU renderer is only for phones without Vulkan.
+- On Adreno phones try the other **Driver**: the phone's own, or Turnip.
 
 ## Background processes are killed
 

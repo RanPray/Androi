@@ -7,8 +7,9 @@ own CPU and replaces only the kernel, with its own kernel, androk.
 
 ### Does iOS boot today?
 
-No. Androi downloads and prepares the firmware and starts androk on single iOS programs. The Home
-Screen is part 4 of the [roadmap](roadmap.md).
+Yes, to its Home Screen. On a Poco F7 it unlocks, opens its own apps and follows the finger at up to
+120 Hz. Phones other than that one are untested. The first start after "Prepare iOS" takes longer
+than the later ones. What is missing is in the [README](../README.md#progress).
 
 ### Is it an emulator?
 
@@ -45,8 +46,9 @@ be a real, signed iPhone.
 
 ### Will it be fast?
 
-iOS code runs at the CPU's own speed. Graphics will go from Metal to Vulkan, which costs some speed.
-Without Vulkan the screen is drawn by the CPU. Phones with LSE atomics run faster than ARMv8.0 phones.
+iOS code runs at the CPU's own speed. Graphics go from Metal to Vulkan, which costs some speed; the
+refresh rate (30, 60 or 120 Hz) is in Settings. Without Vulkan the CPU draws the screen, slowly.
+Phones with LSE atomics run faster than ARMv8.0 phones.
 
 ### Battery?
 
