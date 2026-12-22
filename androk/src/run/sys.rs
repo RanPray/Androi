@@ -1095,7 +1095,14 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             // terminate/abort_with_payload: the reason string says why.
             let (msg, at) = if n == 521 { (a[4], 4) } else { (a[5], 5) };
             let why = if msg != 0 { String::from_utf8_lossy(cstr(msg).unwrap_or(b"")).into_owned() } else { String::new() };
-            log(&format!("androk: guest aborted (namespace {}, code {:#x}): {why} [{at}]", a[if n == 521 { 0 } else { 2 }], a[if n == 521 { 1 } else { 3 }]));
+            // terminate_with_payload names a pid: launchd ends a job this way ("extension check-in
+            // timeout"). Only another process goes; this one ending took all of iOS with launchd.
+            let pid = a[0] as i32;
+            if n == 520 && pid > 0 && pid != unsafe { libc::getpid() } {
+                log(&format!("androk: terminate pid {pid} (namespace {}, code {:#x}): {why}", a[1], a[2]));
+                return host(unsafe { libc::kill(pid, libc::SIGKILL) } as i64);
+            }
+            log(&format!("androk: guest aborted (namespace {}, code {:#x}): {why} [{at}]", a[if n == 521 { 0 } else { 1 }], a[if n == 521 { 1 } else { 2 }]));
             crate::ipc::task_end();
             unsafe { libc::_exit(134) }
         }
