@@ -7,6 +7,7 @@
 
 mod battery;
 mod net;
+mod wifi;
 mod config;
 mod darwin;
 mod macho;

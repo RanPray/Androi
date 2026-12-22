@@ -1111,7 +1111,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         24 | 25 => ok(crate::ipc::creds().0 as u64), // getuid, geteuid
         43 | 47 => ok(crate::ipc::creds().1 as u64), // getegid, getgid
         33 => { let p = path(a[0], true)?; host(unsafe { libc::access(p.as_ptr(), a[1] as i32) } as i64) }
-        54 if (a[1] >> 8) & 0xff == b'e' as u64 => ok(0), // kernel event filters (SIOCSKEVFILT ...): kept nowhere
+        54 if (a[1] >> 8) & 0xff == b'e' as u64 => ok(crate::net::event_filter(fd, a[1] as u32, a[2])?),
         // FIONBIO, FIONREAD: the same requests on the host; FIOASYNC, FIOCLEX, FIONCLEX: accepted.
         54 if a[1] == 0x8004_667e || a[1] == 0x4004_667f => host(unsafe { libc::ioctl(a[0] as i32, if a[1] == 0x8004_667e { libc::FIONBIO } else { libc::FIONREAD } as _, a[2] as *mut i32) } as i64),
         54 if a[1] == 0x8004_667d || a[1] == 0x2000_6601 || a[1] == 0x2000_6602 => ok(0),

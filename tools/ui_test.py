@@ -17,6 +17,7 @@ import collections
 import glob
 import os
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -352,6 +353,13 @@ def safari(scr, p, n):
     step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
+def wifi(scr, p, n):
+    """Settings must name the network, and its Wi-Fi page show it joined."""
+    step(scr, p, f"b{n}-set", 351, 627, quiet=6)
+    step(scr, p, f"b{n}-wifi", 207, 380, quiet=6)
+    step(scr, p, f"b{n}-wifi-home", 207, 892, 207, 450, 0.2, limit=8)
+
+
 def imported(scr, p, n):
     """Import IPA while iOS runs, then the Home Screen's last page, where the app comes to be."""
     if not os.path.exists("test.ipa"):
@@ -400,6 +408,7 @@ def main():
             typing(scr, p, n)
             speaker.heard(f"b{n}-typing")
             safari(scr, p, n)
+            wifi(scr, p, n)
             imported(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
@@ -432,6 +441,8 @@ def main():
             step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:
             stop(p)
+            for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):
+                shutil.copy(f, f"{OUT}/b{n}-{os.path.basename(f)}")
             if host:
                 host.terminate()
                 host.wait()

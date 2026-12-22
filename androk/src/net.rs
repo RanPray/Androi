@@ -19,7 +19,7 @@ const ENXIO: i32 = 6;
 fn host_errno() -> i32 { errno(std::io::Error::last_os_error().raw_os_error().unwrap_or(5)) }
 fn done(r: i32) -> Result<u64, i32> { if r < 0 { Err(host_errno()) } else { Ok(r as u64) } }
 /// The guest's memory at `at`.
-fn guest<'a>(at: u64, n: usize) -> &'a mut [u8] { if at == 0 || n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(at as *mut u8, n) } } }
+pub fn guest<'a>(at: u64, n: usize) -> &'a mut [u8] { if at == 0 || n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(at as *mut u8, n) } } }
 
 // ---- The network Android uses ----
 
@@ -27,7 +27,8 @@ pub const WIFI: u32 = 3;
 const MTU: u32 = 1500;
 
 /// What Android says of its network. `kind` as XNU's IFRTYPE_FUNCTIONAL_* (2 cable, 3 Wi-Fi, 5 mobile
-/// data), 0 for none; the rest of the Wi-Fi: dBm, MHz, Mbit/s and its name.
+/// data), 0 for none; `metered`: 1 if it costs, 2 if it is a Wi-Fi without a password; the rest of the
+/// Wi-Fi: dBm, MHz, Mbit/s and its name.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Link { pub kind: u32, pub metered: u32, pub addr: [u8; 4], pub prefix: u32, pub router: [u8; 4], pub rssi: i32, pub mhz: u32, pub mbps: u32, pub name_len: u32, pub name: [u8; 32] }
@@ -36,6 +37,8 @@ pub const LINK_BYTES: usize = std::mem::size_of::<Link>();
 
 impl Link {
     pub fn up(&self) -> bool { self.kind != 0 && self.addr != [0; 4] }
+    pub fn costs(&self) -> bool { self.metered & 1 != 0 }
+    pub fn open(&self) -> bool { self.metered & 2 != 0 }
     pub fn mask(&self) -> [u8; 4] { (!0u32).checked_shl(32 - self.prefix.min(32)).unwrap_or(0).to_be_bytes() }
     fn broadcast(&self) -> [u8; 4] { (u32::from_be_bytes(self.addr) | !u32::from_be_bytes(self.mask())).to_be_bytes() }
     pub fn from_bytes(b: &[u8; LINK_BYTES]) -> Link {
@@ -58,14 +61,16 @@ impl Link {
     }
 }
 
-/// In the shared arena: the app's last word on the network, and the futex word that moves with it.
+/// In the shared arena: the app's last word on the network, what iOS did to its Wi-Fi, and the futex word
+/// that moves with both.
 #[repr(C)]
-pub struct Shared { pub word: AtomicU32, pub told: u32, pub link: Link }
+pub struct Shared { pub word: AtomicU32, pub told: u32, pub link: Link, pub radio: crate::wifi::Radio }
 
-/// The network now, and how often it has changed.
+/// The network now, and how often it has changed. iOS has none while its Wi-Fi is off.
 pub fn now() -> (u32, Link) {
     static FIRST: OnceLock<Option<Link>> = OnceLock::new();
     let (changes, told) = crate::ipc::network();
+    if crate::ipc::radio().off != 0 { return (changes, Link::default()); }
     (changes, told.or_else(|| *FIRST.get_or_init(|| Link::parse(&std::env::var("ANDROI_NET").ok()?))).unwrap_or_else(probe))
 }
 
@@ -98,6 +103,12 @@ struct Meta {
     /// The control messages the guest asked a datagram socket for (GOT_*).
     got: u8,
     necp: Option<Necp>,
+    events: Option<Events>,
+}
+/// A PF_SYSTEM socket: the other end of its pair, and the vendor, class and subclass it asked for.
+struct Events { to: std::os::fd::OwnedFd, want: Option<[u32; 3]> }
+impl Events {
+    fn tell(&self, m: &[u8]) { unsafe { libc::send(std::os::fd::AsRawFd::as_raw_fd(&self.to), m.as_ptr() as _, m.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) }; }
 }
 static META: Mutex<BTreeMap<i32, Meta>> = Mutex::new(BTreeMap::new());
 /// How many entries META has: most processes and most descriptors have none.
@@ -134,12 +145,14 @@ fn is_stream(fd: i32) -> bool { int_option(fd, libc::SOL_SOCKET, libc::SO_TYPE) 
 /// socket(2), families and types as XNU numbers them.
 pub fn socket(domain: i32, ty: i32, proto: i32) -> Result<u64, i32> {
     match domain {
-        // PF_SYSTEM (kernel events, controls): a socket that is there and never speaks.
+        // PF_SYSTEM: kernel events, once event_filter has said which; a control socket never speaks.
         // configd's KernelEventMonitor gets no queue without one and its prime() crashes.
         32 => {
             let mut sv = [0i32; 2];
             done(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, sv.as_mut_ptr()) })?;
-            Ok(sv[0] as u64) // shortcut: sv[1] stays open so reads wait; it leaks one fd per such socket
+            let to = out_of_the_way(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(sv[1]) });
+            note(sv[0], |m| m.events = Some(Events { to, want: None }));
+            Ok(sv[0] as u64)
         }
         // PF_ROUTE: a datagram socket connected to itself, so that a route message written there comes back.
         17 => unsafe {
@@ -163,6 +176,20 @@ pub fn socket(domain: i32, ty: i32, proto: i32) -> Result<u64, i32> {
             Ok(r)
         }
     }
+}
+
+/// SIOCSKEVFILT: which kernel events a socket wants (vendor, class, subclass). Others of that group say nothing.
+pub fn event_filter(fd: i32, cmd: u32, at: u64) -> Result<u64, i32> {
+    if cmd != 0x800c_6502 { return Ok(0); }
+    let want: Vec<u32> = guest(at, 12).chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    let want: [u32; 3] = want.try_into().map_err(|_| EINVAL)?;
+    watch();
+    let first = crate::wifi::greeting(&want);
+    known(fd, |m| if let Some(e) = &mut m.events {
+        e.want = Some(want);
+        if let Some(m) = first { e.tell(&m); }
+    });
+    Ok(0)
 }
 
 /// configd's IPMonitor writes the routes it wants. They are Android's to make: each message comes back
@@ -314,19 +341,33 @@ impl Necp {
 pub fn necp_open() -> Result<u64, i32> {
     let fd = done(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) })?;
     note(fd as i32, |m| m.necp = Some(Necp::default()));
-    // One thread per process that asks: it sleeps until the network changes.
+    watch();
+    Ok(fd)
+}
+
+/// One thread per process that wants to know: it sleeps until the network changes, and tells the process's
+/// NECP clients and those who listen for kernel events.
+fn watch() {
     static WATCH: std::sync::Once = std::sync::Once::new();
     WATCH.call_once(|| {
-        let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(|| {
+        let mut was = crate::wifi::Air::now();
+        let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
             let word = crate::ipc::link_word();
             loop {
                 let seen = word.load(Acquire);
-                for (fd, m) in meta().iter_mut() { if let Some(n) = &mut m.necp { n.look(); n.tell(*fd); } }
+                let now = crate::wifi::Air::now();
+                let news = crate::wifi::events(&was, &now);
+                was = now;
+                for (fd, m) in meta().iter_mut() {
+                    if let Some(n) = &mut m.necp { n.look(); n.tell(*fd); }
+                    if let Some(Events { want: Some(w), .. }) = &m.events {
+                        for e in news.iter().filter(|e| crate::wifi::wanted(w, e)) { m.events.as_ref().unwrap().tell(e); }
+                    }
+                }
                 crate::shm::wait(word, seen, None);
             }
         });
     });
-    Ok(fd)
 }
 
 fn random() -> [u8; 16] { let mut b = [0u8; 16]; unsafe { libc::getrandom(b.as_mut_ptr() as _, 16, 0) }; b }
@@ -354,7 +395,7 @@ pub fn necp_action(fd: i32, action: u64, id: Option<&mut [u8]>, buf: &mut [u8]) 
         if len != 4 || buf.len() < 48 { return Err(EINVAL); }
         let l = n.look();
         let (name, words) = match u32::from_le_bytes(id.unwrap()[..4].try_into().unwrap()) {
-            EN0 => ("en0", [EN0, n.generation, if l.up() { l.kind } else { WIFI }, 0, if l.up() { 0x1400 | (l.metered != 0) as u32 } else { 0 }, MTU]),
+            EN0 => ("en0", [EN0, n.generation, if l.up() { l.kind } else { WIFI }, 0, if l.up() { 0x1400 | l.costs() as u32 } else { 0 }, MTU]),
             1 => ("lo0", [1, 1, 1, 0, 0, 16384]),
             _ => return Err(ENOENT),
         };
@@ -523,6 +564,7 @@ pub fn ioctl(fd: i32, cmd: u32, at: u64) -> Option<Result<u64, i32>> {
     if arg.len() < 32 { return Some(Err(EINVAL)); }
     let lo = arg.starts_with(b"lo0\0");
     if !lo && !arg.starts_with(b"en0\0") { return Some(Err(ENXIO)); }
+    if !lo && matches!(cmd, 0xc028_69c9 | 0x8028_69c8) { return Some(crate::wifi::ioctl(cmd == 0xc028_69c9, arg)); }
     let mtu = if lo { 16384 } else { MTU };
     let words = |w: &[u32]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     let answer = match cmd {
@@ -542,7 +584,7 @@ pub fn ioctl(fd: i32, cmd: u32, at: u64) -> Option<Result<u64, i32>> {
         0xc020_695b | 0xc020_698e => vec![0; 8], // SIOCGIFCAP, SIOCGIFEFLAGS
         0xc020_698a => words(&[if lo || l.up() { 100 } else { -2i32 as u32 }]), // SIOCGIFLINKQUALITYMETRIC
         0xc020_69d9 => 1u64.to_le_bytes().to_vec(), // SIOCGIFGENERATIONID
-        0xc020_69a0 => words(&[(!lo && l.metered != 0) as u32]), // SIOCGIFEXPENSIVE
+        0xc020_69a0 => words(&[(!lo && l.costs()) as u32]), // SIOCGIFEXPENSIVE
         0xc020_699f => words(&if lo { [24, 1, 0] } else { [6, 2, if l.kind == WIFI { 3 } else { 0 }] }), // SIOCGIFTYPE: type, family, subfamily
         0xc020_69ad => words(&[if lo { 1 } else if l.up() { l.kind } else { WIFI }]), // SIOCGIFFUNCTIONALTYPE
         0xc02c_6938 | 0xc02c_6948 if !lo => { // SIOCGIFMEDIA, SIOCGIFXMEDIA: Wi-Fi (0x80) or Ethernet (0x20), and whether it is on

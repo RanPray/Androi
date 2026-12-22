@@ -1052,15 +1052,25 @@ pub fn network() -> (u32, Option<crate::net::Link>) {
     let changes = n.word.load(Acquire);
     (changes, (n.told != 0).then_some(n.link))
 }
+/// What iOS did to its Wi-Fi (wifi.rs), and doing it: every process hears of it.
+pub fn radio() -> crate::wifi::Radio { k().net.radio }
+pub fn set_radio(f: impl FnOnce(&mut crate::wifi::Radio)) {
+    let _g = lock();
+    let n = &mut k().net;
+    f(&mut n.radio);
+    n.word.fetch_add(1, Release);
+    shm::wake_all(&n.word);
+}
 /// Moves with every change of the network: every process sleeps on it (shm::wait).
 pub fn link_word() -> &'static AtomicU32 { &k().net.word }
 /// Whether it is another network, not the same with another signal, which wakes nobody.
 pub fn set_link(l: crate::net::Link) -> bool {
-    let was = crate::net::now().1;
     let _g = lock();
     let n = &mut k().net;
+    let was = n.link;
+    let same = n.told != 0 && crate::net::Link { rssi: was.rssi, mhz: was.mhz, mbps: was.mbps, ..l } == was;
     (n.link, n.told) = (l, 1);
-    if (crate::net::Link { rssi: was.rssi, mhz: was.mhz, mbps: was.mbps, ..l }) == was { return false; }
+    if same { return false; }
     n.word.fetch_add(1, Release);
     shm::wake_all(&n.word);
     true

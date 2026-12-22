@@ -327,6 +327,7 @@ jobs:
             ui/*.gz
             ui/*.log
             ui/*.out
+            ui/*.plist
 
   androk:
     if: ${{ !inputs.only }}

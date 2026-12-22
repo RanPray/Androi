@@ -187,10 +187,10 @@ impl Builder {
         }
         let cname = |v: &V| match v { V::Data(d) => String::from_utf8_lossy(d.split(|&c| c == 0).next().unwrap_or(&[])).into_owned(), _ => String::new() };
         let name = props.get("name").map(cname).filter(|n| !n.is_empty()).unwrap_or_else(|| "device-tree".into());
-        // Hardware no one drives here: without the nodes launchd loads no wifid or baseband
-        // jobs that would wait forever (iDroid's reason).
+        // Hardware no one drives here: without the node launchd loads no baseband jobs that would wait
+        // forever (iDroid's reason).
         // (and xART: without it there is no gigalocker to make, which needs the SEP).
-        let skip = name == "wlan" || name == "baseband" || name == "xART";
+        let skip = name == "baseband" || name == "xART";
         match name.as_str() {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
@@ -262,15 +262,16 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
         dict(&[("IOClass", st("AppleSmartBattery")), ("IOUserClientClass", st("AppleSmartBatteryManagerUserClient")), ("BatteryInstalled", V::Bool(false)),
             ("ExternalConnected", V::Bool(false)), ("IsCharging", V::Bool(false)), ("FullyCharged", V::Bool(false)), ("CurrentCapacity", num(0)),
             ("MaxCapacity", num(100)), ("DesignCapacity", num(3279)), ("CycleCount", num(0)), ("Serial", st("ANDROIBATTERY001"))]), Some(pf));
-    // The network card. libMobileGestalt waits without end for an IONetworkController when it wants the
-    // MAC address, which it reads off a parent of it, and /chosen has none. An ethernet one,
-    // as iDroid gives a phone without its Wi-Fi: a "wlan" node would start wifid.
-    let bus = b.add("androi-net", "IOService", &BASE, 1, dict(&[("name", st("ethernet")), ("local-mac-address", data(&MAC))]), Some(pf));
-    let ctl = b.add("IOEthernetController", "IOEthernetController", &["IOEthernetController", "IONetworkController", "IOService", "IORegistryEntry", "OSObject"], 1,
-        dict(&[("IOClass", st("IOEthernetController")), ("IOProviderClass", st("IOService")), ("IOMACAddress", data(&MAC)), ("IOBuiltin", V::Bool(true))]), Some(bus));
-    b.add("en0", "IOEthernetInterface", &["IOEthernetInterface", "IONetworkInterface", "IOService", "IORegistryEntry", "OSObject"], 1,
-        dict(&[("IOClass", st("IOEthernetInterface")), ("IOProviderClass", st("IOEthernetController")), ("BSD Name", st("en0")), ("IOInterfaceNamePrefix", st("en")),
-            ("IOInterfaceUnit", num(0)), ("IOInterfaceType", num(6)), ("IOBuiltin", V::Bool(true)), ("IOPrimaryInterface", V::Bool(true)), ("IOMACAddress", data(&MAC))]), Some(ctl));
+    // The Wi-Fi card (wifi.rs). libMobileGestalt waits without end for an IONetworkController when it wants
+    // the MAC address, which it reads off a parent of it, and /chosen has none.
+    let bus = b.add("wlan", "AppleARMIODevice", &["AppleARMIODevice", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("name", st("wlan")), ("IOClass", st("AppleARMIODevice")), ("local-mac-address", data(&MAC))]), Some(pf));
+    let ctl = b.add("AndroiWLAN", "IO80211Controller", &["IO80211Controller", "IOEthernetController", "IONetworkController", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("IO80211Controller")), ("IOProviderClass", st("AppleARMIODevice")), ("IOMACAddress", data(&MAC)), ("IOBuiltin", V::Bool(true))]), Some(bus));
+    b.add("en0", "IO80211Interface", &["IO80211Interface", "IOEthernetInterface", "IONetworkInterface", "IOService", "IORegistryEntry", "OSObject"], 1,
+        dict(&[("IOClass", st("IO80211Interface")), ("IOProviderClass", st("IO80211Controller")), ("BSD Name", st("en0")), ("IOInterfaceName", st("en0")),
+            ("IOInterfaceNamePrefix", st("en")), ("IOInterfaceUnit", num(0)), ("IOInterfaceType", num(6)), ("IOBuiltin", V::Bool(true)), ("IOPrimaryInterface", V::Bool(true)),
+            ("IO80211InterfaceRole", st("Infrastructure")), ("IOMACAddress", data(&MAC))]), Some(ctl));
     if !dt.is_empty() {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
@@ -592,6 +593,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             // io_service_open_extended(task, type, ndr, properties): the user client, and its result
             let t = data_of_open(d);
             log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
+            if reg()[n].cls.starts_with("IO80211") { return Out::err(UNSUPPORTED); } // the Wi-Fi card has its ioctls (wifi.rs)
             if reg()[n].cls == "RgfxAccelerator" { let r = crate::ipc::unlocked(|| crate::gpu::open(t)); if r != 0 { return Out::err(r); } }
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
@@ -772,7 +774,7 @@ mod tests {
         assert_eq!(path_of(found[0], "IOService"), "IOService:/N841AP/AppleKeyStore");
         let bsd = match_all(&dict(&[("IOProviderClass", st("IOMedia")), ("BSD Name", st("disk0s1s2"))]));
         assert_eq!(bsd.len(), 1);
-        for (class, name) in [("IONetworkController", "IOEthernetController"), ("IOPMPowerSource", "AppleSmartBattery"), ("IONetworkStack", "IONetworkStack")] {
+        for (class, name) in [("IONetworkController", "AndroiWLAN"), ("IOPMPowerSource", "AppleSmartBattery"), ("IONetworkStack", "IONetworkStack")] {
             let found = match_all(&dict(&[("IOProviderClass", st(class))]));
             assert_eq!(found.iter().map(|&i| reg()[i].name.as_str()).collect::<Vec<_>>(), [name]);
         }
@@ -792,6 +794,6 @@ mod tests {
         let names: Vec<&str> = r.iter().map(|n| n.name.as_str()).collect();
         for want in ["device-tree", "chosen", "arm-io", "disp0"] { assert!(names.contains(&want), "{want}"); }
         assert!(r.iter().any(|n| n.cls == "IOMobileFramebufferShim"));
-        assert!(!names.contains(&"wlan"));
+        assert!(names.contains(&"wlan") && !names.contains(&"baseband"));
     }
 }

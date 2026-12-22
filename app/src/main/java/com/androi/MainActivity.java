@@ -279,6 +279,8 @@ public class MainActivity extends NativeActivity {
         }
         int kind = wifi ? 3 : mobile ? 5 : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ? 2 : 3;
         int metered = c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ? 0 : 1;
+        if (wifi && android.os.Build.VERSION.SDK_INT >= 31 && ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE))
+                .getConnectionInfo().getCurrentSecurityType() == android.net.wifi.WifiInfo.SECURITY_TYPE_OPEN) metered |= 2; // iOS warns of it
         // Without a router the phone's own address says: everything goes out right here.
         return kind + " " + metered + " " + address + " " + (router != null ? router : address.substring(0, address.indexOf('/'))) + " " + look;
     }
