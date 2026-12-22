@@ -223,17 +223,6 @@ jobs:
             androk
             rust
 
-      # Ahead of the GPU host's build, which adds files that would change this key.
-      - id: drivers
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            androgpu/bundle/out
-            androaudio/out
-            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/bundle/**', 'androgpu/reims/gpu/sources.lock', 'androgpu/reims/gpu/env.sh', 'androgpu/reims/scripts/*') }}
-          enableCrossOsArchive: true
-
       # The GPU path without a phone: the app's GPU host built for this machine, on lavapipe.
       - name: Cached GPU host for Linux
         id: gpu
@@ -256,10 +245,6 @@ jobs:
           key: ${{ steps.gpu.outputs.cache-primary-key }}
       - name: Build
         run: |
-          D=rust/ios-drivers
-          mkdir -p $D/System/Library/Extensions $D/Library/Audio/Plug-Ins/HAL
-          cp -R androaudio/out/AndroiAudio.driver $D/Library/Audio/Plug-Ins/HAL/
-          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle $D/System/Library/Extensions/
           (cd androk && cargo build --release) & a=$!
           (cd rust && cargo build --release --bin androi-ci --bin androi-desktop)
           wait $a
