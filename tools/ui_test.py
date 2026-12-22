@@ -352,6 +352,22 @@ def safari(scr, p, n):
     step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
+def imported(scr, p, n):
+    """Import IPA while iOS runs, then the Home Screen's last page, where the app comes to be."""
+    if not os.path.exists("test.ipa"):
+        return
+    r = subprocess.run(["rust/target/release/androi-ipa", "test.ipa", ROOT], capture_output=True, text=True)
+    said = f"{ROOT}/private/var/db/androi-inbox/com.androi.test.said"
+    t = time.monotonic()
+    while not os.path.exists(said) and time.monotonic() - t < 30:
+        time.sleep(0.2)
+    answer = open(said).read() if os.path.exists(said) else "no answer"
+    say(f"import: {r.stdout.strip()}{r.stderr.strip()}: {answer} after {time.monotonic() - t:.1f} s")
+    step(scr, p, f"b{n}-ipa-page", 350, 450, 60, 450, quiet=3, limit=10)
+    step(scr, p, f"b{n}-ipa-page-2", 350, 450, 60, 450, quiet=3, limit=10)
+    step(scr, p, f"b{n}-ipa-home", 207, 892, 207, 450, 0.2, limit=8)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -374,6 +390,7 @@ def main():
             typing(scr, p, n)
             speaker.heard(f"b{n}-typing")
             safari(scr, p, n)
+            imported(scr, p, n)
             step(scr, p, f"b{n}-camera", 351, 312, quiet=6)
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)

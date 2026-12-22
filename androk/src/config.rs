@@ -20,8 +20,8 @@ fn key(entity: &str) -> String { format!("State:/Network/Service/416E6472-6F69-4
 fn entries(l: &Link) -> [(String, String); 2] {
     let one = |k: &str, v: Ipv4Addr| format!("<key>{k}</key><array><string>{v}</string></array>");
     let plist = |body: String| format!("<plist version=\"1.0\"><dict>{body}</dict></plist>");
-    let mut ip = one("Addresses", l.addr.into()) + &one("SubnetMasks", l.mask().into()) + "<key>InterfaceName</key><string>en0</string>";
-    if l.router != [0; 4] { ip += &format!("<key>Router</key><string>{}</string>", Ipv4Addr::from(l.router)); }
+    let ip = one("Addresses", l.addr.into()) + &one("SubnetMasks", l.mask().into())
+        + &format!("<key>InterfaceName</key><string>en0</string><key>Router</key><string>{}</string>", Ipv4Addr::from(l.router));
     // The server is this phone's own (net::to_host).
     [(key("IPv4"), plist(ip)), (key("DNS"), plist(one("ServerAddresses", Ipv4Addr::LOCALHOST)))]
 }

@@ -13,7 +13,7 @@ fn le(b: &[u8], o: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(o..o + 
 fn cstr(b: &[u8], o: usize) -> Vec<u8> { b.get(o..).map(|s| s.split(|&c| c == 0).next().unwrap_or(&[]).to_vec()).unwrap_or_default() }
 
 /// The arm64 slice of a (maybe fat) Mach-O.
-fn slice(f: &[u8]) -> Option<&[u8]> {
+pub fn slice(f: &[u8]) -> Option<&[u8]> {
     if be(f, 0)? != 0xcafe_babe { return Some(f); }
     (0..be(f, 4)? as usize).find_map(|i| {
         let e = 8 + i * 20;
@@ -52,13 +52,39 @@ pub fn parse(f: &[u8]) -> Option<Sig> {
     Some(s)
 }
 
+/// The file beside an imported app's program that names the app, when its signature gives no entitlements.
+pub const UNSIGNED: &str = ".androi-id";
+
+/// The identity of an app whose program has no signature worth the name: iOS gives containers and a
+/// keychain only to a program that says who it is.
+pub fn app(id: &str) -> Sig {
+    const TEAM: &str = "ANDROIAPPS";
+    let blob = |magic: u32, body: &[u8]| [&magic.to_be_bytes()[..], &(body.len() as u32 + 8).to_be_bytes(), body].concat();
+    fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+        let n = body.len();
+        let len = if n < 0x80 { vec![n as u8] } else if n < 0x100 { vec![0x81, n as u8] } else { vec![0x82, (n >> 8) as u8, n as u8] };
+        [&[tag][..], &len, body].concat()
+    }
+    let s = |v: &str| der(0x0c, v.as_bytes());
+    let full = format!("{TEAM}.{id}");
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
+        <key>application-identifier</key><string>{full}</string><key>com.apple.developer.team-identifier</key><string>{TEAM}</string>\
+        <key>keychain-access-groups</key><array><string>{full}</string></array></dict></plist>\n");
+    let pairs = [("application-identifier", s(&full)), ("com.apple.developer.team-identifier", s(TEAM)), ("keychain-access-groups", der(0x30, &s(&full)))]
+        .iter().flat_map(|(k, v)| der(0x30, &[s(k), v.clone()].concat())).collect::<Vec<u8>>();
+    Sig { ident: id.into(), team: TEAM.into(), blob: Vec::new(), ents: blob(0xfade_7171, xml.as_bytes()), der: blob(0xfade_7172, &der(0x70, &[vec![2, 1, 1], der(0xb0, &pairs)].concat())) }
+}
+
 static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Sig>>> = Mutex::new(None);
 
 /// The signature of the executable at host path `p` (empty when unsigned or unreadable).
 pub fn of(p: &std::path::Path) -> Sig {
     let mut c = CACHE.lock().unwrap();
     let c = c.get_or_insert_with(HashMap::new);
-    c.entry(p.to_path_buf()).or_insert_with(|| std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default()).clone()
+    c.entry(p.to_path_buf()).or_insert_with(|| {
+        let s = std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default();
+        if s.ents.is_empty() { std::fs::read_to_string(p.with_file_name(UNSIGNED)).map_or(s, |id| app(&id)) } else { s }
+    }).clone()
 }
 
 impl Sig {
@@ -88,6 +114,18 @@ mod tests {
         assert!(!s("<key>seatbelt-profiles</key><array><string>temporary-sandbox</string></array>") && !s("<key>x</key><true/>"));
     }
 
+
+    #[test]
+    fn an_unsigned_app_has_an_identity() {
+        let d = std::env::temp_dir().join(format!("androk-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(super::UNSIGNED), "org.x").unwrap();
+        std::fs::write(d.join("X"), "no Mach-O").unwrap();
+        let s = super::of(&d.join("X"));
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!((&s.ident[..], &s.team[..], s.entitlement("application-identifier").as_deref()), (&b"org.x"[..], &b"ANDROIAPPS"[..], Some("ANDROIAPPS.org.x")));
+        assert_eq!((&s.der[..4], &s.der[8..10], s.der[10] as usize + 11), (&0xfade_7172u32.to_be_bytes()[..], &[0x70u8, 0x81][..], s.der.len()));
+    }
 
     #[test]
     fn reads_identity() {

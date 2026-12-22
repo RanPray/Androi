@@ -352,6 +352,7 @@ fn serve(fd: i32) {
                 }
             }
             FRAME => {
+                crate::ios::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if fds != (p[4] & ACQUIRE_FENCE != 0) as usize { close_fence(fence); break; }
                 let mut s = ST.lock().unwrap();
                 let b = s.buffers.iter().find(|b| b.0 == id).map(|b| (b.1, b.2, b.3));

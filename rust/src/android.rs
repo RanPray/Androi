@@ -91,10 +91,17 @@ pub fn picked_ipsw() -> Option<(String, u64, String)> {
 /// The launcher shortcut asked for Settings since the last call.
 pub fn open_settings() -> bool { get_s(jni_str!("openSettings")).is_some() }
 pub fn pick_driver(dir: &str) { call_s(jni_str!("pickDriver"), dir); }
+/// Opens the system file picker for an .ipa; its URI arrives through `picked_ipa`.
+pub fn pick_ipa() { call_s(jni_str!("pickIpa"), ""); }
+pub fn picked_ipa() -> Option<String> { get_s(jni_str!("pickedIpa")) }
 /// The driver imported since the last call: its name, "" when the zip held none.
 pub fn picked_driver() -> Option<String> { get_s(jni_str!("pickedDriver")) }
 /// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
+/// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".
+pub fn network() -> Option<String> { get_s(jni_str!("network")) }
+/// A small line over iOS's screen; "" takes it away.
+pub fn overlay(text: &str) { call_s(jni_str!("overlay"), text); }
 /// The phone's media volume: its step and the highest one.
 pub fn media_volume() -> Option<(i32, i32)> {
     let s = get_s(jni_str!("mediaVolume"))?;

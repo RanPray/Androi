@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -248,10 +248,11 @@ pub enum Screen { Setup(u8), Main, Boot, Panel }
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 3] = [
+pub const TOGGLES: [(&str, &str, &str); 4] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     ("camera", "iPhone camera", "Off saves memory on 4 GB phones"),
+    ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
 ];
 
 pub struct Ui {
@@ -274,9 +275,9 @@ pub struct Ui {
     press: Spring,
     pressed_a: Action,
     /// Switches: value and lens lift (iOS 27, 63x28 track, 37x24 thumb).
-    knobs: [Spring; 3],
-    knob_lift: [Spring; 3],
-    knob_hold: [f32; 3],
+    knobs: [Spring; TOGGLES.len()],
+    knob_lift: [Spring; TOGGLES.len()],
+    knob_hold: [f32; TOGGLES.len()],
     prog: f32,
     pub scroll: [Scroll; 5],
     hits: Vec<Hit>,
@@ -284,7 +285,7 @@ pub struct Ui {
     pub device: device::Info,
     gpu: (String, bool),
     pub fw: State,
-    toggles: [bool; 3],
+    toggles: [bool; TOGGLES.len()],
     serial: String,
     toast: Option<(String, f32)>,
     /// Open confirmation, its fade and scale (iOS alert: 1.2 -> 1, fade only on dismiss).
@@ -320,9 +321,9 @@ impl Ui {
             nav: Nav::Fade,
             press: Spring::stiff(0.0, 0.5, 300.0),
             pressed_a: Action::None,
-            knobs: [Spring::stiff(0.0, 1.0, 1000.0); 3],
-            knob_lift: [Spring::stiff(0.0, 0.625, 541.542); 3],
-            knob_hold: [0.0; 3],
+            knobs: [Spring::stiff(0.0, 1.0, 1000.0); TOGGLES.len()],
+            knob_lift: [Spring::stiff(0.0, 0.625, 541.542); TOGGLES.len()],
+            knob_hold: [0.0; TOGGLES.len()],
             prog: 0.0,
             confirm: None,
             shown: Confirm::RemoveFirmware,
@@ -336,7 +337,7 @@ impl Ui {
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, false],
+            toggles: [true, true, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -344,7 +345,7 @@ impl Ui {
             boot_t: 0.0,
         };
         ui.load_settings();
-        for i in 0..3 { ui.knobs[i] = Spring::stiff(ui.toggles[i] as u8 as f32, 1.0, 1000.0); }
+        for i in 0..TOGGLES.len() { ui.knobs[i] = Spring::stiff(ui.toggles[i] as u8 as f32, 1.0, 1000.0); }
         ui
     }
 
@@ -408,6 +409,10 @@ impl Ui {
             log::info!("GPU driver import: {n:?}");
             self.toast(if n.is_empty() { "No Vulkan driver in this file" } else if crate::ios::running() { "Driver imported: used from the next start" } else { "Driver imported" });
         }
+        #[cfg(target_os = "android")]
+        if let Some(uri) = crate::android::picked_ipa() {
+            match crate::android::open_uri(&uri) { Some(f) => crate::ipa::import(f), None => self.toast("This file cannot be read") }
+        }
         // The launcher's "Settings" shortcut: open the Settings tab, iOS keeps running.
         #[cfg(target_os = "android")]
         if crate::android::open_settings() {
@@ -428,8 +433,10 @@ impl Ui {
 
     pub fn update(&mut self, dt: f32) -> bool {
         if crate::ios::take_cpu_notice() { self.toast = Some(("GPU not available: iOS runs on the CPU, slower".into(), 5.0)); }
+        let importing = crate::ipa::busy();
+        if let Some(n) = crate::ipa::take_news() { self.toast = Some((n, if importing { 60.0 } else { 5.0 })); }
         self.time += dt;
-        let mut moving = self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
+        let mut moving = importing | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
         moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);
         if self.trans.x >= 0.999 { self.prev = None; }
         // Lens lift: held at least 0.22 s, and dropped only once the lens is near its slot.
@@ -440,7 +447,7 @@ impl Ui {
         }
         moving |= self.lift.step(dt) | self.lift_release;
         let held = self.touch.as_ref().and_then(|t| t.hit).and_then(|i| self.hits.get(i)).map(|h| h.a);
-        for i in 0..3 {
+        for i in 0..TOGGLES.len() {
             self.knob_hold[i] -= dt;
             let up = held == Some(Action::Toggle(i)) || self.knob_hold[i] > 0.0;
             // UIKit lens lift and unlift springs for the switch thumb.
@@ -661,6 +668,11 @@ impl Ui {
                 #[cfg(target_os = "android")]
                 crate::android::open_url("https://github.com/RanPray/Androi");
             }
+            Action::ImportIpa => {
+                if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                #[cfg(target_os = "android")]
+                crate::android::pick_ipa();
+            }
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
             Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
             Action::Renderer(cpu) => if cpu != crate::ios::cpu_chosen() {
@@ -829,6 +841,7 @@ impl Ui {
             self.hit(bx, by, bw, 52.0, a);
         }
         y += h + 26.0;
+        y = self.group(d, x, y, w, "APPS", &[Row::Value("package-plus", "Import IPA", String::new(), Action::ImportIpa)]);
         let gpu = self.gpu_rows();
         y = self.group(d, x, y, w, "GPU", &gpu);
         let toggles = self.display_rows();
@@ -1296,6 +1309,7 @@ impl Ui {
             Row::Value("smartphone", "Device", "iPhone XR".into(), Action::None),
             Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
             Row::Value("package", "Serial number", serial, Action::Serial),
+            Row::Value("package-plus", "Import IPA", String::new(), Action::ImportIpa),
         ]);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);

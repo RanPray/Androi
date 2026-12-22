@@ -32,6 +32,7 @@ pub fn line(l: &str) {
 }
 
 pub fn dir() -> PathBuf { crate::data_dir().join("ios") }
+pub fn root() -> PathBuf { dir().join("root") }
 pub fn prepared() -> bool { dir().join("prepared").exists() }
 pub fn busy() -> bool { matches!(status().phase, Phase::Preparing { .. } | Phase::Booting) }
 
@@ -91,8 +92,8 @@ pub fn boot(androk: PathBuf) {
         let _ = std::fs::remove_file(&log);
         let root = dir().join("root");
         match ready(&root) {
-            Ok(()) => line("timezone: UTC link reset ok"),
-            Err(e) => line(&format!("timezone: UTC link could not be put back ({e})")),
+            Ok(()) => line(&format!("timezone: {}", zone(&root))),
+            Err(e) => line(&format!("timezone: its link could not be put back ({e})")),
         }
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
@@ -101,11 +102,11 @@ pub fn boot(androk: PathBuf) {
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
         #[cfg(target_os = "android")]
-        std::thread::spawn(battery_link);
+        { std::thread::spawn(phone_link); std::thread::spawn(meter); }
         #[cfg(target_os = "android")]
-        let battery = crate::android::battery().unwrap_or_default();
+        let (battery, network) = (crate::android::battery().unwrap_or_default(), crate::android::network().unwrap_or_default());
         #[cfg(not(target_os = "android"))]
-        let battery = "";
+        let (battery, network) = ("", "");
         // Without iDroid's Metal driver in the root, the GPU host has no one to serve.
         let cpu = cpu_chosen();
         let gpu = if cpu { line("renderer: CPU, chosen in Settings"); None }
@@ -126,9 +127,9 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
-                .env("ANDROI_CAMERA", if std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l == "camera=1")) { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", if setting("camera") { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -274,7 +275,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
 /// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    const PRUNED: &str = "2";
+    const PRUNED: &str = "3";
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
@@ -305,7 +306,14 @@ fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
     let mut n = 0;
     for (_, j) in jobs.iter_mut() {
         let l = label(j);
-        let Some(j) = j.as_dictionary_mut().filter(|_| !kept.contains(&*l)) else { continue };
+        let Some(j) = j.as_dictionary_mut() else { continue };
+        // Androi's own job (LSREBUILD) stays, to install apps: launchd ends an idle one when memory runs short.
+        if l == "com.apple.peakpowermanagerd" {
+            j.remove("EnablePressuredExit");
+            j.remove("EnableTransactions");
+            j.insert("KeepAlive".into(), true.into());
+        }
+        if kept.contains(&*l) { continue; }
         let mut early = false;
         for key in ["RunAtLoad", "KeepAlive", "LaunchEvents"] {
             // Alerts set before a restart come from these two's own stores; weatherd wakes by its events.
@@ -319,9 +327,9 @@ fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
     n
 }
 
-/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices, once.
-/// launchd has no job of its own for it, so it takes peakpowermanagerd's place: a one-shot root
-/// job that runs at load and that Androi has no use for.
+/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices, once, and
+/// installs imported apps (ipa.rs). launchd has no job of its own for it, so it takes
+/// peakpowermanagerd's place: a root job that runs at load and that Androi has no use for.
 const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));
 
 fn install_drivers(root: &std::path::Path) {
@@ -355,10 +363,27 @@ fn writable(p: &std::path::Path) {
     for e in std::fs::read_dir(p).into_iter().flatten().flatten() { writable(&e.path()); }
 }
 
-/// Puts `localtime -> /usr/share/zoneinfo/UTC` back in both timezone folders at every boot:
+/// A switch of Settings (ui::TOGGLES) as it is now.
+pub fn setting(name: &str) -> bool { std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l.strip_prefix(name) == Some("=1"))) }
+
+/// Android's time zone if this iOS knows it: its clock was the phone's less the offset from UTC.
+fn zone(root: &std::path::Path) -> String {
+    #[cfg(target_os = "android")]
+    {
+        let mut v = [0; 92];
+        unsafe { libc::__system_property_get(c"persist.sys.timezone".as_ptr(), v.as_mut_ptr()) };
+        let z = unsafe { std::ffi::CStr::from_ptr(v.as_ptr()) }.to_string_lossy().into_owned();
+        if !z.is_empty() && !z.contains("..") && root.join("usr/share/zoneinfo.default").join(&z).is_file() { return z; }
+    }
+    let _ = root;
+    "UTC".into()
+}
+
+/// Puts `localtime -> /usr/share/zoneinfo/<zone>` back in both timezone folders at every boot:
 /// tzinit exits 17 later if the links are not as prep made them.
 fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
-    let utc = std::path::Path::new("/usr/share/zoneinfo/UTC");
+    let utc = std::path::Path::new("/usr/share/zoneinfo").join(zone(root));
+    let utc = utc.as_path();
     let mut failed = 0;
     for tz in [root.join("private/var/db/timezone"), root.join("var/db/timezone")] {
         if std::fs::symlink_metadata(&tz).is_ok_and(|m| m.is_dir()) {
@@ -452,7 +477,7 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
             if let Ok(Some(s)) = child.try_wait() { line(&format!("GPU host ended: {s} (see gpu-host.log)")); break; }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if up { line("GPU host is up"); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
+        if up { line("GPU host is up"); *DRIVER.lock().unwrap() = short_name(&what); *GPU.lock().unwrap() = Some(child); return Some(sock.to_string_lossy().into()); }
         if child.try_wait().ok().flatten().is_none() { line("GPU host took no device in 20 s"); let _ = child.kill(); let _ = child.wait(); }
     }
     None
@@ -519,13 +544,65 @@ pub fn volume_key(up: bool, down: bool) -> bool {
     send_panel(&[u32::from_le_bytes(*b"IDKY"), if up { 0xE9 } else { 0xEA }, down as u32, 0, 0])
 }
 
-/// The phone's battery to iOS while it runs: when the percent, the charger or the socket changed,
-/// and every minute for the rest.
+/// The words of a network for androk (its net.rs, Link) from Android's line about it.
+#[cfg(any(target_os = "android", test))]
+fn network_words(s: &str) -> Option<Vec<u32>> {
+    let p: Vec<&str> = s.splitn(8, ' ').collect();
+    let n = |i: usize| p.get(i)?.parse::<i32>().ok().map(|v| v as u32);
+    let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().ok().map(|a| u32::from_le_bytes(a.octets()));
+    let (a, prefix) = p.get(2)?.split_once('/')?;
+    let (text, mut name) = (p.get(7)?.as_bytes(), [0u8; 32]);
+    let len = text.len().min(32);
+    name[..len].copy_from_slice(&text[..len]);
+    let mut w = vec![u32::from_le_bytes(*b"IDNT"), n(0)?, n(1)?, ip(a)?, prefix.parse().ok()?, ip(p[3])?, n(4)?, n(5)?, n(6)?, len as u32];
+    w.extend(name.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+    Some(w)
+}
+
+/// Frames of iOS that reached the screen, and what draws them, for the line of the "Frame rate" switch.
+pub static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DRIVER: Mutex<String> = Mutex::new(String::new());
+/// Whether iOS's screen is in front (not one of the app's own pages).
+pub static IN_FRONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn short_name(what: &str) -> String { if what.starts_with("the phone's driver") { "System".into() } else { what.trim_start_matches("driver ").into() } }
+
+#[cfg(any(target_os = "android", test))]
+fn meter_line(frames: u32, ms: u128, driver: &str) -> String {
+    let fps = (frames as f32 * 1000.0 / ms.max(1) as f32).round();
+    // iOS draws only what changes: a still screen has no rate.
+    format!("{} · {}", if frames == 0 { "Still".into() } else { format!("{fps} FPS") }, if driver.is_empty() { "CPU" } else { driver })
+}
+
+/// The frame rate and the GPU driver over iOS's screen, each second, while the switch is on.
 #[cfg(target_os = "android")]
-fn battery_link() {
-    let (mut last, mut left) = (String::new(), 0);
+fn meter() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut shown = false;
     while busy() {
-        if !TOUCH.lock().unwrap().is_some() { last.clear(); }
+        let (n, t) = (FRAMES.load(Relaxed), std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let on = IN_FRONT.load(Relaxed) && setting("fps");
+        if on { crate::android::overlay(&meter_line(FRAMES.load(Relaxed).wrapping_sub(n), t.elapsed().as_millis(), &DRIVER.lock().unwrap())); }
+        else if shown { crate::android::overlay(""); }
+        shown = on;
+    }
+    if shown { crate::android::overlay(""); }
+}
+
+/// The phone's battery and network to iOS while it runs: the battery when the percent, the charger or the
+/// socket changed, and every minute for the rest; the network when it is another one or its signal moved.
+#[cfg(target_os = "android")]
+fn phone_link() {
+    let (mut last, mut left) = (String::new(), 0);
+    let mut net = String::new();
+    while busy() {
+        let there = TOUCH.lock().unwrap().is_some();
+        if !there { (last, net) = Default::default(); }
+        if let Some(s) = crate::android::network().filter(|s| there && *s != net) {
+            if network_words(&s).is_some_and(|w| send_panel(&w)) { net = s; }
+        }
+        if !there {}
         else if let Some(s) = crate::android::battery() {
             let key = s.split(' ').take(4).collect::<Vec<_>>().join(" ");
             let v: Vec<u32> = s.split(' ').filter_map(|n| n.parse::<i32>().ok()).map(|n| n as u32).collect();
@@ -552,6 +629,7 @@ fn watch(path: PathBuf) {
             if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
             let mut px = vec![0u8; (w * hh * 4) as usize];
             if c.read_exact(&mut px).is_err() { break; }
+            FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             *SCREEN.lock().unwrap() = Some(Screen { w, h: hh, seq, px });
         }
     }
@@ -559,6 +637,16 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_phone_tells_its_network_and_rate() {
+        let w = super::network_words("5 1 10.20.30.40/29 10.20.30.41 0 0 0 by.U Telkomsel").unwrap();
+        assert_eq!((w.len(), &w[..5], w[9], w[10]), (18, &[u32::from_le_bytes(*b"IDNT"), 5, 1, u32::from_le_bytes([10, 20, 30, 40]), 29][..], 14, u32::from_le_bytes(*b"by.U")));
+        assert_eq!(super::network_words("0 0 0.0.0.0/0 0.0.0.0 0 0 0 ").unwrap()[1], 0);
+        assert_eq!(super::network_words(""), None);
+        assert_eq!((super::meter_line(60, 1004, "Turnip"), super::meter_line(0, 1000, "")), ("60 FPS · Turnip".into(), "Still · CPU".into()));
+        assert_eq!((super::short_name("the phone's driver, Vulkan 1.3 adapter"), super::short_name("driver Turnip v26")), ("System".into(), "Turnip v26".into()));
+    }
+
     #[test]
     fn pruned_jobs_start_on_demand() {
         let dir = std::env::temp_dir().join(format!("androi-prune-{}", std::process::id()));

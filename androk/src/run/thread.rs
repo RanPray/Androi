@@ -255,6 +255,9 @@ fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, init: Box<dyn FnOnce(
 /// bsdthread_terminate(stack, size, port, sem) and the end of a workqueue thread.
 pub fn terminate(a: [u64; 8]) -> Result<u64, i32> {
     if a[0] != 0 && a[1] != 0 { vm::release(a[0], vm::round(a[1])); }
+    // The guard page below a worker's stack is not in what libpthread gives back.
+    let base = BASE.with(|b| b.get());
+    if base != 0 { vm::release(base, vm::PAGE); }
     exit_thread()
 }
 
@@ -268,8 +271,11 @@ fn park() -> ! {
         Ok(j) => j,
         Err(_) => {
             let mine = { let mut i = IDLE.lock().unwrap(); i.iter().position(|t| t.0 == base).map(|k| i.swap_remove(k)) };
-            if mine.is_some() { exit_thread() }
-            match rx.recv() { Ok(j) => j, Err(_) => exit_thread() } // handed out just now
+            // As XNU ends an idle one: up once more with WORKQ_EXIT_THREAD_NKEVENT, and libpthread runs the
+            // thread's destructors. WebKit's allocator suspends every thread that has a cache of it, and
+            // crashed on one that was gone without a word.
+            if mine.is_some() { Job { flags: 0x4000 | 4, list: 0, n: u64::MAX, sp: pthread_of(base) & !15, init: Box::new(|| {}) } }
+            else { match rx.recv() { Ok(j) => j, Err(_) => exit_thread() } } // handed out just now
         }
     };
     nice((job.flags & 0xff) as u32);

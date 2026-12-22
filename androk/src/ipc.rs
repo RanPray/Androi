@@ -1054,12 +1054,16 @@ pub fn network() -> (u32, Option<crate::net::Link>) {
 }
 /// Moves with every change of the network: every process sleeps on it (shm::wait).
 pub fn link_word() -> &'static AtomicU32 { &k().net.word }
-pub fn set_link(l: crate::net::Link) {
+/// Whether it is another network, not the same with another signal, which wakes nobody.
+pub fn set_link(l: crate::net::Link) -> bool {
+    let was = crate::net::now().1;
     let _g = lock();
     let n = &mut k().net;
     (n.link, n.told) = (l, 1);
+    if (crate::net::Link { rssi: was.rssi, mhz: was.mhz, mbps: was.mbps, ..l }) == was { return false; }
     n.word.fetch_add(1, Release);
     shm::wake_all(&n.word);
+    true
 }
 
 /// The guest's pid, user and group behind a host pid.

@@ -134,8 +134,9 @@ fn touches(mut c: UnixStream) {
                 l[..16].copy_from_slice(&b[4..]);
                 if c.read_exact(&mut l[16..]).is_err() { return; }
                 let l = crate::net::Link::from_bytes(&l);
-                crate::ipc::log(&format!("androk: network {} {} from the app", ["none", "", "cable", "Wi-Fi", "", "mobile"].get(l.kind as usize).unwrap_or(&""), std::net::Ipv4Addr::from(l.addr)));
-                crate::ipc::set_link(l);
+                if crate::ipc::set_link(l) {
+                    crate::ipc::log(&format!("androk: network {} {} from the app", ["none", "", "cable", "Wi-Fi", "", "mobile"].get(l.kind as usize).unwrap_or(&""), std::net::Ipv4Addr::from(l.addr)));
+                }
                 continue;
             }
             _ => return,

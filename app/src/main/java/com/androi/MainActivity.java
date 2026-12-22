@@ -123,6 +123,20 @@ public class MainActivity extends NativeActivity {
     }
 
     /** The name of the driver imported since the last call, "" when the file was no driver, or null. */
+    private static final int PICK_IPA = 9;
+    private volatile String ipa;
+    public void pickIpa(String unused) {
+        runOnUiThread(() -> {
+            // Android has no type of its own for .ipa files.
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try { startActivityForResult(i, PICK_IPA); } catch (Exception ignored) { }
+        });
+    }
+    public String pickedIpa() {
+        String u = ipa;
+        ipa = null;
+        return u;
+    }
     public String pickedDriver() {
         String d = driver;
         driver = null;
@@ -226,6 +240,82 @@ public class MainActivity extends NativeActivity {
                 + " " + (Build.VERSION.SDK_INT >= 34 ? i.getIntExtra("android.os.extra.CYCLE_COUNT", -1) : -1);
     }
 
+    /**
+     * The network the phone uses now, as "kind metered address/prefix router dBm MHz Mbit/s name" (androk/src/net.rs, Link):
+     * kind 3 Wi-Fi, 5 mobile data, 2 a cable, 0 none. After iDroid's WifiLink.
+     */
+    public String network() {
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network n = cm.getActiveNetwork();
+        android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+        android.net.LinkProperties p = n == null ? null : cm.getLinkProperties(n);
+        String address = null, router = null;
+        if (c != null && p != null) {
+            for (android.net.LinkAddress a : p.getLinkAddresses()) {
+                if (address == null && a.getAddress() instanceof java.net.Inet4Address) address = a.getAddress().getHostAddress() + "/" + a.getPrefixLength();
+            }
+            // A mobile network that is IPv6 only gives IPv4 through a second interface.
+            if (address == null) try {
+                java.net.NetworkInterface v4 = java.net.NetworkInterface.getByName("v4-" + p.getInterfaceName());
+                if (v4 != null) for (java.net.InterfaceAddress a : v4.getInterfaceAddresses()) {
+                    if (a.getAddress() instanceof java.net.Inet4Address) address = a.getAddress().getHostAddress() + "/" + a.getNetworkPrefixLength();
+                }
+            } catch (java.net.SocketException ignored) { }
+            for (android.net.RouteInfo r : p.getRoutes()) {
+                java.net.InetAddress g = r.getGateway();
+                if (r.isDefaultRoute() && g instanceof java.net.Inet4Address && !g.isAnyLocalAddress()) router = g.getHostAddress();
+            }
+        }
+        if (address == null) return "0 0 0.0.0.0/0 0.0.0.0 0 0 0 ";
+        boolean wifi = c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI), mobile = c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+        String look = "0 0 0 ";
+        if (wifi) {
+            android.net.wifi.WifiInfo i = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+            // Android tells the name only to apps that may know where the phone is.
+            String name = i.getSSID() == null || i.getSSID().startsWith("<") ? "Android Wi-Fi" : i.getSSID().replaceAll("^\"|\"$", "");
+            look = i.getRssi() + " " + i.getFrequency() + " " + Math.max(i.getLinkSpeed(), 0) + " " + name;
+        } else if (mobile) {
+            look += getSystemService(android.telephony.TelephonyManager.class).getNetworkOperatorName();
+        }
+        int kind = wifi ? 3 : mobile ? 5 : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ? 2 : 3;
+        int metered = c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ? 0 : 1;
+        // Without a router the phone's own address says: everything goes out right here.
+        return kind + " " + metered + " " + address + " " + (router != null ? router : address.substring(0, address.indexOf('/'))) + " " + look;
+    }
+
+    private android.widget.TextView overlay;
+
+    /** A small line over iOS's screen, beside its home indicator (frame rate, GPU driver); "" takes it away. */
+    public void overlay(String text) {
+        runOnUiThread(() -> {
+            if (overlay != null && text.isEmpty()) { getWindowManager().removeViewImmediate(overlay); overlay = null; }
+            if (text.isEmpty()) return;
+            if (overlay == null) {
+                float dp = getResources().getDisplayMetrics().density;
+                android.widget.TextView t = new android.widget.TextView(this);
+                android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                pill.setColor(0x8C000000);
+                pill.setCornerRadius(9 * dp);
+                t.setBackground(pill);
+                t.setTextColor(0xFFFFFFFF);
+                t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11);
+                t.setFontFeatureSettings("tnum");
+                t.setPadding((int) (8 * dp), (int) (2 * dp), (int) (8 * dp), (int) (2 * dp));
+                WindowManager.LayoutParams p = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, android.graphics.PixelFormat.TRANSLUCENT);
+                p.gravity = android.view.Gravity.BOTTOM | android.view.Gravity.LEFT;
+                p.x = (int) (24 * dp);
+                p.y = (int) (9 * dp);
+                if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
+                // The window can be gone by now (the app was left this moment).
+                try { getWindowManager().addView(t, p); } catch (WindowManager.BadTokenException e) { return; }
+                overlay = t;
+            }
+            overlay.setText(text);
+        });
+    }
+
     /** Shares text (logs, ADB commands) through the Android share sheet. */
     public void shareText(String text) {
         runOnUiThread(() -> {
@@ -279,6 +369,10 @@ public class MainActivity extends NativeActivity {
         super.onActivityResult(request, result, data);
         if (request == PICK_DRIVER) {
             if (result == RESULT_OK && data != null && data.getData() != null) driver = importDriver(data.getData());
+            return;
+        }
+        if (request == PICK_IPA) {
+            if (result == RESULT_OK && data != null && data.getData() != null) ipa = data.getData().toString();
             return;
         }
         if (request != PICK_IPSW || result != RESULT_OK || data == null || data.getData() == null) return;

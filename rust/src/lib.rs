@@ -9,6 +9,7 @@ pub mod device;
 pub mod firmware;
 pub mod gfx;
 pub mod ios;
+pub mod ipa;
 pub mod logs;
 pub mod prep;
 pub mod sound;
@@ -123,6 +124,7 @@ impl App {
         // Once iOS presents, its frames fill the screen in place of the boot screen.
         if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
         r.hide_screen = self.ui.screen != ui::Screen::Boot;
+        crate::ios::IN_FRONT.store(!r.hide_screen, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_os = "android")]
         display::set_visible(self.ui.screen == ui::Screen::Boot && crate::ios::running());
         let view = frame.texture.create_view(&Default::default());
