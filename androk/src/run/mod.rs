@@ -11,7 +11,7 @@ mod proc;
 mod cache;
 mod fast;
 
-mod vm;
+pub(crate) mod vm;
 
 use crate::macho;
 use crate::path::Fs;
@@ -188,6 +188,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
     let m = &uc.uc_mcontext;
     let addr = unsafe { (*info).si_addr() } as u64;
+    if sig == libc::SIGSEGV && vm::write_held(addr) { return; }
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
     for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
     s += &frames(m.regs[29]);

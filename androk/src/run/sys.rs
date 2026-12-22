@@ -1283,7 +1283,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         462 | 517 => { // clonefileat, fclonefileat: a copy (CLONE_NOFOLLOW is 1)
             let (from, to) = if n == 462 { (at(a[0], a[1], a[4] & 1 == 0)?, at(a[2], a[3], false)?) }
-                else { (std::ffi::CString::new(fd_path(fd)?.as_os_str().as_bytes()).map_err(|_| EINVAL)?, at(a[1], a[2], false)?) };
+                // By the descriptor: Biome clones a file it has already unlinked.
+                else { (std::ffi::CString::new(format!("/proc/self/fd/{fd}")).unwrap(), at(a[1], a[2], false)?) };
             let (from, to) = (std::path::Path::new(std::ffi::OsStr::from_bytes(from.as_bytes())), std::path::Path::new(std::ffi::OsStr::from_bytes(to.as_bytes())));
             if to.exists() { return Err(17); } // EEXIST
             std::fs::copy(from, to).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(5)))?;

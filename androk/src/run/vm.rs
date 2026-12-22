@@ -79,3 +79,106 @@ pub fn release(a: u64, len: u64) -> i32 {
     }
     0
 }
+
+/// The range `share` holds read-only, and until when (monotonic ns; MAX while held) a write fault
+/// there means only that.
+static HELD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static SHARING: Mutex<()> = Mutex::new(());
+
+fn now_ns() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// A write fault at `addr` that came from `share`: waits for it, then the write can run again.
+pub fn write_held(addr: u64) -> bool {
+    if addr < HELD[0].load(Ordering::Acquire) || addr >= HELD[1].load(Ordering::Acquire) { return false; }
+    while HELD[2].load(Ordering::Acquire) == u64::MAX { unsafe { libc::usleep(50) }; }
+    now_ns() < HELD[2].load(Ordering::Acquire)
+}
+
+/// mach_vm_remap without copy: the pages of [src, src + len) at dst too, so a write at either
+/// address is read at the other. AttributeGraph grows its table so and goes on using pointers into
+/// the old one: with a copy every SwiftUI program stopped at "attribute failed to set an initial
+/// value". Private anonymous memory first becomes shared memory of this process. False, with dst
+/// to be filled another way, where part of the range is neither. After iDroid's share_range and
+/// make_shareable (GPL-3.0).
+pub fn share(src: u64, len: u64, dst: u64) -> bool {
+    let _one = SHARING.lock().unwrap();
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return false };
+    let mut parts = vec![]; // start, length, protection, shared
+    let mut at = src;
+    for l in maps.lines() {
+        if at >= src + len { break; }
+        let mut f = l.split_whitespace();
+        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return false };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return false };
+        if hi <= at { continue; }
+        let path = f.nth(3).unwrap_or("");
+        let shared = p.as_bytes()[3] == b's';
+        if lo > at || !p.starts_with('r') || (!shared && (p.as_bytes()[2] == b'x' || !(path.is_empty() || path.starts_with('[')))) { return false; }
+        let prot = libc::PROT_READ | if p.as_bytes()[1] == b'w' { libc::PROT_WRITE } else { 0 } | if p.as_bytes()[2] == b'x' { libc::PROT_EXEC } else { 0 };
+        let end = hi.min(src + len);
+        parts.push((at, end - at, prot, shared));
+        at = end;
+    }
+    at >= src + len && parts.into_iter().all(|(p, n, prot, shared)| {
+        (shared || make_shared(p, n, prot)) && {
+            // An old size of 0 maps a shared mapping's pages again and leaves it where it is.
+            let r = unsafe { libc::syscall(libc::SYS_mremap, p, 0usize, n as usize, 3, dst + (p - src)) }; // MAYMOVE | FIXED
+            r != -1
+        }
+    })
+}
+
+/// Private anonymous memory becomes a memfd's, read-only while its bytes move (write_held).
+fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"androk-twice".as_ptr(), 1) } as i32; // MFD_CLOEXEC
+    if fd < 0 { return false; }
+    HELD[2].store(u64::MAX, Ordering::Release);
+    HELD[0].store(addr, Ordering::Release);
+    HELD[1].store(addr + len, Ordering::Release);
+    let ok = unsafe {
+        libc::ftruncate(fd, len as i64) == 0 && libc::mprotect(addr as _, len as usize, libc::PROT_READ) == 0
+            && (0..len).step_by(PAGE as usize).all(|o| {
+                let b = std::slice::from_raw_parts((addr + o) as *const u8, (len - o).min(PAGE) as usize);
+                // Untouched pages stay holes: a table is mostly room to grow.
+                b.iter().all(|&x| x == 0) || libc::pwrite(fd, b.as_ptr() as _, b.len(), o as i64) == b.len() as isize
+            })
+            && libc::mmap(addr as _, len as usize, prot, libc::MAP_SHARED | libc::MAP_FIXED, fd, 0) != libc::MAP_FAILED
+    };
+    unsafe {
+        if !ok { libc::mprotect(addr as _, len as usize, prot); }
+        libc::close(fd);
+    }
+    HELD[2].store(now_ns() + 2_000_000_000, Ordering::Release);
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_shared_remap_reads_writes_of_either_address() {
+        const N: usize = 0x8000;
+        unsafe {
+            let map = |n| libc::mmap(std::ptr::null_mut(), n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as *mut u8;
+            // qemu-user refuses an mremap of old size 0; arm64 CI and phones run this for real.
+            let probe = libc::mmap(std::ptr::null_mut(), N, libc::PROT_READ, libc::MAP_SHARED | libc::MAP_ANONYMOUS, -1, 0);
+            if libc::syscall(libc::SYS_mremap, probe, 0usize, N, 3, map(N)) == -1 { return; }
+            let (old, new, third) = (map(N), map(2 * N), map(4 * N));
+            *old.add(5) = 7;
+            assert!(super::share(old as u64, N as u64, new as u64));
+            assert_eq!(*new.add(5), 7);
+            *old.add(0x4001) = 8;
+            *new.add(6) = 9;
+            assert_eq!((*new.add(0x4001), *old.add(6)), (8, 9));
+            // Grown again: a shared part and a private one, as AttributeGraph's table is then.
+            *new.add(N + 3) = 1;
+            assert!(super::share(new as u64, 2 * N as u64, third as u64));
+            *third.add(5) = 77;
+            *third.add(N + 3) = 2;
+            assert_eq!((*old.add(5), *new.add(N + 3)), (77, 2));
+        }
+    }
+}

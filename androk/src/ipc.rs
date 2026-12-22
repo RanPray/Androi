@@ -1876,20 +1876,27 @@ fn vm_region(msg: &[u8]) -> Reply {
 
 /// mach_vm_remap(target; address, size, mask, flags, [src task], src_address, copy, inheritance)
 /// -> address, cur_protection, max_protection.
-/// shortcut: always a copy, within this task; a shared remap (writes seen at both addresses) needs iDroid's share_range
+/// shortcut: within this task only; a file-backed private range is copied even when sharing was asked for
 fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
-    let (addr, size, flags, src) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28));
+    let (addr, size, flags, src, copy) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28), get32(d, 36) != 0);
     if task != me() || size == 0 { log(&format!("androk: vm_remap size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let cur = prot_at(src);
     if cur == 0 { log(&format!("androk: vm_remap of unmapped {src:#x}")); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
-    let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
-    if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
-    copy_readable(src, at, size, false);
-    unsafe { libc::mprotect(at as _, size as usize, cur) };
     #[cfg(target_arch = "aarch64")]
-    if cur & 4 != 0 { crate::run::clear_cache(at, size); }
+    let shared = !copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at) && crate::run::vm::share(src, size, at);
+    #[cfg(not(target_arch = "aarch64"))]
+    let shared = false; // no guest runs here
+    if !shared {
+        if !copy { log(&format!("androk: vm_remap {src:#x}+{size:#x} asked to share, copied")); }
+        let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+        if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
+        copy_readable(src, at, size, false);
+        unsafe { libc::mprotect(at as _, size as usize, cur) };
+        #[cfg(target_arch = "aarch64")]
+        if cur & 4 != 0 { crate::run::clear_cache(at, size); }
+    }
     let mut out = at.to_le_bytes().to_vec();
     out.extend_from_slice(&cur.to_le_bytes());
     out.extend_from_slice(&7i32.to_le_bytes());
