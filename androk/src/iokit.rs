@@ -667,8 +667,11 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             let swap = w(0x98);
             // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
             if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
-                show(id, swap);
-                if crate::gpu::present() { reshow(id, swap); }
+                // With the GPU the host draws the picture into the app's layer itself, no copy.
+                if !(crate::gpu::present() && crate::gpu::present_surface(id)) {
+                    show(id, swap);
+                    if crate::gpu::present() { reshow(id, swap); }
+                }
             }
             if swap <= 5 || swap % 60 == 0 {
                 for l in 1..=4 {

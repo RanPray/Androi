@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RanPray <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:30:50 +0000
+Subject: [PATCH] Name the answers' build by REIMS_VGPU_BUILD_ID where the
+ embedder gives one
+
+---
+ crates/reims-vgpu/src/graphics/answers/unix.rs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics/answers/unix.rs b/crates/reims-vgpu/src/graphics/answers/unix.rs
+index 9484543..749549e 100644
+--- a/crates/reims-vgpu/src/graphics/answers/unix.rs
++++ b/crates/reims-vgpu/src/graphics/answers/unix.rs
+@@ -12,6 +12,11 @@ use std::path::Path;
+ /// or archive keeps; one renamed over it differs in its inode too.
+ pub(super) fn file_build(path: &Path) -> Option<Vec<u8>> {
+     use std::os::unix::fs::MetadataExt;
++    // An Android app's library moves to a new path at each install of its package: the embedder
++    // names the build by its contents instead, so the answers outlive a reinstall of the same host.
++    if let Some(id) = std::env::var_os("REIMS_VGPU_BUILD_ID").filter(|id| !id.is_empty()) {
++        return Some(id.as_encoded_bytes().to_vec());
++    }
+     let path = std::fs::canonicalize(path).ok()?;
+     let meta = std::fs::metadata(&path).ok()?;
+     let mut build = path.as_os_str().as_encoded_bytes().to_vec();
+-- 
+2.43.0
+

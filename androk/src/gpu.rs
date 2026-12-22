@@ -192,6 +192,21 @@ fn give(fd: RawFd, generation: u32, good: bool) {
 }
 
 /// IOServiceOpen on the accelerator with this connect type: an IOReturn.
+/// gpu_link.h's kPresent: the host shows the surface `id` from its own picture of it, on the GPU,
+/// in the app's display layer (display_link.h). False where it cannot (no app layer, or no
+/// picture of the surface): the caller shows the surface's pages itself.
+pub fn present_surface(id: u32) -> bool {
+    const PRESENT: u32 = 11;
+    let Some(d) = device() else { return false };
+    let Some((fd, generation)) = take(d) else { return false };
+    let rq = request(PRESENT, 0, 0, 0, 1, 1, 0, 0, &[id as u64]);
+    let r = exchange(fd, &rq, &[]);
+    give(fd, generation, r.is_some());
+    let Some((rp, extra)) = r else { return false };
+    if let Some(f) = extra { unsafe { libc::close(f) }; }
+    rp.result == 0
+}
+
 pub fn open(t: u32) -> i32 {
     if !present() { return UNSUPPORTED; }
     if t == RGFX { me().opens += 1; return 0; }

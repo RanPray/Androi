@@ -320,6 +320,14 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let _ = std::fs::create_dir_all(dir.join(".cache/mesa"));
     let sock = dir.join("gpu.sock");
     let _ = std::fs::remove_file(&sock);
+    // The host's pipeline answers are kept per build; its path changes at each install, its bytes
+    // only when the host does, so the cache outlives an APK update that keeps the same host.
+    let build = std::fs::read(&exe).map(|b| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        b.hash(&mut h);
+        format!("{:016x}-{}", h.finish(), b.len())
+    }).unwrap_or_default();
     let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
     // Tried in turn until one takes a device (as iDroid does), the mode's choice first: the
     // imported driver, the phone's own, the bundled Turnip, then the phone's through the Vulkan
@@ -347,8 +355,12 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         cmd.args(["-v", "--mode", "828x1792"]);
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
         if adapt { cmd.arg("--adapt"); }
+        // The display link (display.rs): the host draws iOS's frames into buffers the app shows,
+        // straight from the GPU. Direct to the app, its parent; the relay is never run.
+        #[cfg(target_os = "android")]
+        cmd.arg("--display").arg(libs.join("libidroidrelay.so")).env("IDROID_DISPLAY_DIRECT", "1");
         let child = cmd.arg(&sock).current_dir(&dir)
-            .env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
+            .env("REIMS_VGPU_BUILD_ID", &build).env("HOME", &dir).env("XDG_CACHE_HOME", dir.join(".cache")).env("MESA_SHADER_CACHE_DIR", dir.join(".cache/mesa"))
             .stdout(log.try_clone().ok()?).stderr(log.try_clone().ok()?).spawn();
         let mut child = match child { Ok(c) => c, Err(e) => { line(&format!("GPU host: {e}")); return None } };
         let mut up = false;

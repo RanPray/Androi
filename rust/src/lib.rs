@@ -2,6 +2,8 @@
 //! check, firmware download and import, settings and logs. The androk kernel comes in stage 2.
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+pub mod display;
 pub mod atlas;
 pub mod device;
 pub mod firmware;
@@ -121,6 +123,8 @@ impl App {
         // Once iOS presents, its frames fill the screen in place of the boot screen.
         if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
         r.hide_screen = self.ui.screen != ui::Screen::Boot;
+        #[cfg(target_os = "android")]
+        display::set_visible(self.ui.screen == ui::Screen::Boot && crate::ios::running());
         let view = frame.texture.create_view(&Default::default());
         r.present(&view, g.config.format);
         g.window.pre_present_notify();
@@ -152,6 +156,13 @@ impl ApplicationHandler for App {
         config.present_mode = wgpu::PresentMode::Fifo;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&r.device, &config);
+        #[cfg(target_os = "android")]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::AndroidNdk(nw)) = window.window_handle().map(|h| h.as_raw()) {
+                display::set_window(nw.a_native_window.as_ptr(), w as i32, h as i32);
+            }
+        }
         self.gfx = Some(Gfx { window, surface, config });
         self.resize(w, h);
         self.last = Instant::now();
@@ -161,6 +172,8 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, _el: &ActiveEventLoop) {
         // Android destroys the native window when the app goes to the background.
         self.gfx = None;
+        #[cfg(target_os = "android")]
+        display::set_window(std::ptr::null_mut(), 0, 0);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
