@@ -62,6 +62,49 @@ fn csops(a: [u64; 8]) -> R {
     }
 }
 
+/// The Sandbox policy's calls with an answer. Nothing is ever denied; kept are whether this process is in a
+/// sandbox, which some programs insist on, and the data containers. After iDroid's bsd.cpp.
+#[allow(static_mut_refs)]
+fn sandbox(call: u64, args: u64) -> R {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static ENTERED: AtomicBool = AtomicBool::new(false);
+    const CONTAINER: &str = "com.apple.sandbox.container;";
+    if args == 0 { return Err(EFAULT); }
+    let a = |i: u64| unsafe { *((args + i * 8) as *const u64) };
+    match call {
+        // sandbox_check(result*, pid, operation): with no operation it asks whether the process is in a sandbox.
+        // shortcut: true only for a process asking about itself, lsd would refuse its database to the others
+        2 if a(2) == 0 && a(1) as u32 == pid() => {
+            let sig = || crate::codesign::of(&fs().host(unsafe { EXE.as_bytes() }, true).unwrap_or_default());
+            put(a(0), (ENTERED.load(Relaxed) || sig().sandboxed()) as u64)?;
+        }
+        2 => {}
+        // sandbox_container_path_for_pid(pid, version, buffer, size)
+        4 => {
+            let c = ipc::container_of(host_pid(a(0) as i32)).ok_or(ENOTSUP)?;
+            if a(3) as usize <= c.len() { return Err(12); } // ENOMEM
+            bytes(a(2), c.len() as u64).copy_from_slice(c.as_bytes());
+            put(a(2) + c.len() as u64, 0u8)?;
+        }
+        // sandbox_extension_issue(class, type, subject, flags, out[0x800], pid, version): the token names both.
+        5 => {
+            let text = |p: u64| if p == 0 { Ok("".into()) } else { cstr(p).map(String::from_utf8_lossy) };
+            let token = format!("{};{}\0", text(a(0))?, text(a(2))?);
+            if token.len() > 0x800 { return Err(63); } // ENAMETOOLONG
+            if a(4) == 0 { return Err(EFAULT); }
+            bytes(a(4), token.len() as u64).copy_from_slice(token.as_bytes());
+        }
+        // sandbox_extension_consume(token, length, handle*): a container's makes it this process's, if it has none.
+        6 => if let Some(c) = cstr(a(0))?.strip_prefix(CONTAINER.as_bytes()) {
+            if ipc::container_of(unsafe { libc::getpid() }).is_none() { ipc::set_container(ipc::task(), c); }
+        },
+        // sandbox_set_container_path_for_audit_token(pid, version, path)
+        0x42 => ipc::set_container(ipc::task_of(host_pid(a(0) as i32)).ok_or(3)?, cstr(a(2))?),
+        _ => ENTERED.store(true, Relaxed), // sandbox_init and its kin
+    }
+    ok(0)
+}
+
 fn init_proc() -> bool { unsafe { EXE == "/sbin/launchd" } }
 fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
 fn ppid() -> u32 {
@@ -719,8 +762,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG or 0)
         96 if a[0] == 3 && a[1] == 0 => { super::thread::background(a[2] & 0x1000 != 0); ok(0) }
         336 => proc_info(a),
-        // pid_suspend, pid_resume. shortcut: accepted, the process runs on (iDroid holds only one not yet started); runningboardd retried
-        433 | 434 => if ipc::exe_of(a[0] as i32).is_some() { ok(0) } else { Err(3) }, // ESRCH
+        433 | 434 => if ipc::suspend(a[0] as i32, n == 433) { ok(0) } else { Err(3) }, // pid_suspend, pid_resume: ESRCH
+        // memorystatus_control(SET_PRIORITY_PROPERTIES, pid, flags, {priority, user data}, size)
+        440 if a[0] == 2 && a[4] >= 4 && a[3] != 0 => { ipc::set_band(a[1] as i32, unsafe { *(a[3] as *const i32) }); ok(0) }
         // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
         // The sender keeps a duplicate open (any number: F_DUPFD past RLIMIT_NOFILE is EINVAL); the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
         // shortcut: the duplicate stays open until the sender exits (no port-gone hook yet).
@@ -1107,9 +1151,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 }
                 // amfi_launch_constraint_matches_process: every constraint matches (code 0).
                 (b"AMFI", 102) if a[2] != 0 => { let r = unsafe { *((a[2] + 0x30) as *const u64) }; put(r, 0u32)?; ok(0) }
-                // sandbox_container_path_for_pid: no container.
-                (b"Sandbox", 4) => Err(ENOTSUP),
-                // Every other Sandbox call (init, check, container expected): allowed, nothing denied.
+                (b"Sandbox", n @ (0 | 1 | 2 | 4 | 5 | 6 | 0x1e | 0x42)) => sandbox(n, a[2]),
+                // Every other Sandbox call: allowed, nothing denied.
                 (b"Sandbox", _) => ok(0),
                 (p, n) => { log(&format!("androk: __mac_syscall {} {n} missing", String::from_utf8_lossy(p))); Err(ENOSYS) }
             }

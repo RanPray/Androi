@@ -26,15 +26,26 @@ fn strings(mut list: u64) -> Vec<CString> {
 /// descriptor once held the port name 0x1a03 where the persona pointer goes, and reading that as a
 /// pointer crashed the boot (mount-phase-2: signal 11, fault address 0x1a03). So a field is read
 /// only when the field and what it points at lie inside the guest's memory.
-struct Desc { flags: u16, sigmask: u32, file_actions: u64, port_actions: u64, persona: Option<[u32; 4]> }
+struct Desc { flags: u16, sigmask: u32, file_actions: u64, port_actions: u64, persona: Option<[u32; 4]>, container: Vec<u8> }
 
 fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
-    let mut d = Desc { flags: 0, sigmask: 0, file_actions: 0, port_actions: 0, persona: None };
+    let mut d = Desc { flags: 0, sigmask: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] };
     if at == 0 || !inside(at, 12 * 8) { return d; }
     let desc = unsafe { std::slice::from_raw_parts(at as *const u64, 12) };
     if desc[1] != 0 && inside(desc[1], 16) { unsafe { d.flags = *(desc[1] as *const u16); d.sigmask = *((desc[1] + 8) as *const u32); } }
     if inside(desc[3], 8) { d.file_actions = desc[3]; }
     if inside(desc[5], 8) { d.port_actions = desc[5]; }
+    // _posix_spawn_mac_policy_extensions: {_, count, {policy name[128], data, length}...}. The Sandbox policy's
+    // data (sandbox_spawnattrs_t) has the length of the container's path at 0xc and the path at 0x50.
+    if desc[6] >= 8 && inside(desc[7], desc[6]) {
+        let n = unsafe { *((desc[7] + 4) as *const u32) } as u64;
+        for e in (0..n.min((desc[6] - 8) / 144)).map(|i| desc[7] + 8 + i * 144) {
+            let (name, data, len) = unsafe { (&*(e as *const [u8; 8]), *((e + 128) as *const u64), *((e + 136) as *const u64)) };
+            if name != b"Sandbox\0" || len < 0x50 || !inside(data, len) { continue; }
+            let c = unsafe { *((data + 0xc) as *const u32) } as u64;
+            if 0x50 + c <= len { d.container = unsafe { std::slice::from_raw_parts((data + 0x50) as *const u8, c as usize) }.to_vec(); }
+        }
+    }
     // persona_size 16 and up: a `posix_spawn_persona_info` (id, flags, uid, gid).
     if desc[10] >= 16 {
         if inside(desc[11], 16) {
@@ -53,7 +64,7 @@ fn desc_of(at: u64, inside: impl Fn(u64, u64) -> bool) -> Desc {
 /// memory that descriptor was ignored, so mount -P 2 forked apfs_boot_util as a new task instead
 /// of exec'ing it, kept running after execv returned, and exited 66.
 fn exec_desc() -> Desc {
-    Desc { flags: 0x40, sigmask: 0, file_actions: 0, port_actions: 0, persona: None }
+    Desc { flags: 0x40, sigmask: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] }
 }
 
 /// One file action, worked out before the fork (the child only makes system calls).
@@ -119,8 +130,9 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     }
     let setexec = flags & 0x40 != 0;
     if setexec { crate::ipc::exec_ports(&ports); }
-    let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or(35)? };
+    let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or_else(|| { log("androk: task table full: nothing more starts"); 35 })? };
     if let Some(p) = persona { crate::ipc::adopt_persona(task, p); }
+    if !d.container.is_empty() { crate::ipc::set_container(task, &d.container); }
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];
     for v in ["--shm".to_string(), crate::shm::fd().to_string(), "--task".into(), task.to_string()] { args.push(CString::new(v).unwrap()); }
@@ -206,10 +218,19 @@ mod tests {
         desc[3] = actions.as_ptr() as u64;
         desc[10] = 16;
         desc[11] = persona.as_ptr() as u64;
+        let (mut mac, mut sandbox) = (vec![0u8; 8 + 144], vec![0u8; 0x450]);
+        sandbox[0xc] = 4;
+        sandbox[0x50..0x54].copy_from_slice(b"/a/b");
+        mac[4] = 1;
+        mac[8..15].copy_from_slice(b"Sandbox");
+        mac[136..144].copy_from_slice(&(sandbox.as_ptr() as u64).to_le_bytes());
+        mac[144..152].copy_from_slice(&0x450u64.to_le_bytes());
+        (desc[6], desc[7]) = (mac.len() as u64, mac.as_ptr() as u64);
         let d = desc_of(desc.as_ptr() as u64, inside);
         assert_eq!((d.flags, d.sigmask), (0x1c0, 0x1234));
         assert_eq!(d.file_actions, actions.as_ptr() as u64);
         assert_eq!(d.port_actions, 0);
         assert_eq!(d.persona, Some([501, 0, 501, 20]));
+        assert_eq!(d.container, b"/a/b");
     }
 }

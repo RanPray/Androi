@@ -48,7 +48,7 @@ const PORT_SEND_ONCE: u32 = 18;
 enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport }
 
 const MAXP: usize = 1 << 17;
-pub const MAXT: usize = 256;
+pub const MAXT: usize = 512;
 const MAXN: usize = 8192;
 
 #[repr(C)]
@@ -59,8 +59,11 @@ struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watc
 /// one waiting longest in front: `tail` is the last of those, 0 while no port has any.
 #[repr(C)]
 struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
+/// `container`: the data container the sandbox knows it by (NUL-terminated, empty without one);
+/// `band`: the jetsam priority runningboardd gave it (memorystatus_control), 0 for idle; `suspended`: since
+/// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run).
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
@@ -303,6 +306,8 @@ fn new_task_locked() -> Option<usize> {
     task.pid = 0;
     task.exe[0] = 0;
     task.springboard_boot_until = 0;
+    (task.band, task.suspended) = (-1, 0);
+    task.container[0] = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
     task.names = [0; MAXN];
@@ -324,6 +329,7 @@ pub fn spawn_task(ports: &[(i32, u32)]) -> Option<i32> {
     k.tasks[t].registered = k.tasks[me()].registered;
     (k.tasks[t].uid, k.tasks[t].gid) = (k.tasks[me()].uid, k.tasks[me()].gid);
     k.tasks[t].persona = k.tasks[me()].persona;
+    k.tasks[t].container = k.tasks[me()].container;
     set_ports(t, ports);
     Some(t as i32)
 }
@@ -372,11 +378,73 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
 }
 
 /// The guest executable path of the process with host pid `pid`.
-pub fn exe_of(pid: i32) -> Option<String> {
-    let k = k();
-    let t = k.tasks.iter().find(|t| t.used != 0 && t.pid == pid)?;
+pub fn exe_of(pid: i32) -> Option<String> { exe(k().tasks.iter().find(|t| t.used != 0 && t.pid == pid)?) }
+fn exe(t: &TaskS) -> Option<String> {
     let n = t.exe.iter().position(|&c| c == 0)?;
     (n > 0).then(|| String::from_utf8_lossy(&t.exe[..n]).into_owned())
+}
+
+/// The data container of the process with host pid `pid`, as sandbox_container_path_for_pid tells it. Without it
+/// PlugInKit ends an extension as it starts (the Calendar widget and every intents extension among them).
+pub fn container_of(pid: i32) -> Option<String> {
+    let _g = lock();
+    let t = k().tasks.iter().find(|t| t.used != 0 && t.pid == pid)?;
+    let n = t.container.iter().position(|&c| c == 0)?;
+    (n > 0).then(|| String::from_utf8_lossy(&t.container[..n]).into_owned())
+}
+/// Gives task `t` the container `path` (empty: none).
+pub fn set_container(t: i32, path: &[u8]) {
+    let _g = lock();
+    let c = &mut k().tasks[t as usize].container;
+    let n = path.len().min(c.len() - 1);
+    c[..n].copy_from_slice(&path[..n]);
+    c[n] = 0;
+}
+pub fn task_of(pid: i32) -> Option<i32> { k().tasks.iter().position(|t| t.used != 0 && t.pid == pid).map(|t| t as i32) }
+
+/// memorystatus_control(SET_PRIORITY_PROPERTIES): the jetsam band runningboardd puts a process in.
+pub fn set_band(pid: i32, band: i32) {
+    let _g = lock();
+    if let Some(t) = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid) { t.band = band; }
+}
+
+/// pid_suspend and pid_resume, which runningboardd calls as nothing or something needs a process again.
+/// False: no such process. shortcut: the process runs on (it seldom has anything to do), and the suspended ones
+/// past `kept` end, as iOS's jetsam does when it wants their memory. With none ending, every
+/// widget and intents extension of a boot stayed until the task table was full: no app opened any more.
+pub fn suspend(pid: i32, on: bool) -> bool {
+    let kept = if memory_low() { 4 } else { 16 };
+    let _g = lock();
+    let now = monotonic_seconds().max(1);
+    let Some(t) = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid) else { return false };
+    if !on { t.suspended = 0; return true; }
+    if t.suspended != 0 { return true; }
+    t.suspended = now;
+    log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default()));
+    for (pid, since, path) in to_end(k().tasks.iter().filter(|t| t.used != 0 && t.pid > 0 && t.suspended != 0).map(|t| (t.pid, t.suspended, exe(t).unwrap_or_default())).collect(), now, kept) {
+        log(&format!("androk: jetsam: pid {pid}, suspended {} s ago, ends: {path}", now - since));
+        // With the lock held, so it does not end with a kernel table half changed; what runs of it
+        // stops within microseconds.
+        unsafe { libc::kill(pid, libc::SIGKILL); libc::usleep(100); }
+    }
+    true
+}
+
+/// Which of the suspended processes (pid, since when, executable) end so that `kept` stay: extensions before
+/// apps, the longest suspended first, and none within its first 10 s: its host may want it again at once.
+fn to_end(mut idle: Vec<(i32, u64, String)>, now: u64, kept: usize) -> Vec<(i32, u64, String)> {
+    let n = idle.len().saturating_sub(kept);
+    idle.retain(|p| now - p.1 >= 10);
+    idle.sort_by_key(|p| (!p.2.contains(".appex/"), p.1));
+    idle.truncate(n);
+    idle
+}
+
+/// Whether Android is short of memory: under 12 % of it available (iDroid's threshold).
+fn memory_low() -> bool {
+    let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
+    matches!((kb("MemTotal:"), kb("MemAvailable:")), (Some(total), Some(free)) if free * 100 < total * 12)
 }
 
 /// Every live task: host pid, user, group, guest executable path.
@@ -2670,6 +2738,14 @@ pub(crate) mod tests {
         // Other memory at the address since: not those pages any more.
         unsafe { libc::mmap(m.as_mut_ptr() as _, m.len(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
         assert_ne!(entry(m, 3).1.serial, a.serial);
+    }
+
+    #[test]
+    fn the_longest_suspended_extensions_end_first() {
+        let p = |pid, since, exe: &str| (pid, since, exe.to_string());
+        let idle = vec![p(1, 5, "/A.app/A"), p(2, 30, "/A.app/PlugIns/W.appex/W"), p(3, 20, "/B.appex/B"), p(4, 95, "/C.appex/C")];
+        let pids = |kept| to_end(idle.clone(), 100, kept).iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!((pids(4), pids(3), pids(1), pids(0)), (vec![], vec![3], vec![3, 2, 1], vec![3, 2, 1]));
     }
 
     #[test]

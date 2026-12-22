@@ -61,8 +61,34 @@ pub fn of(p: &std::path::Path) -> Sig {
     c.entry(p.to_path_buf()).or_insert_with(|| std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default()).clone()
 }
 
+impl Sig {
+    /// The first string at entitlement `key` (empty for one of another type); None without the key.
+    fn entitlement(&self, key: &str) -> Option<String> {
+        let x = String::from_utf8_lossy(self.ents.get(8..)?);
+        let x = x.split_once(&format!("<key>{key}</key>"))?.1;
+        let x = x.split("<key>").next()?;
+        Some(x.split_once("<string>").and_then(|x| x.1.split("</string>").next()).unwrap_or("").to_string())
+    }
+
+    /// Whether iOS puts the program in a sandbox as it starts: its signature names a profile, or it needs a
+    /// container. temporary-sandbox restricts nothing and does not count. After iDroid's proc.cpp.
+    pub fn sandboxed(&self) -> bool {
+        ["com.apple.private.sandbox.profile:embedded", "com.apple.private.sandbox.profile", "seatbelt-profiles",
+            "com.apple.private.security.container-required"].iter().any(|k| self.entitlement(k).is_some_and(|v| v != "temporary-sandbox"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_profile_in_the_entitlements_means_sandboxed() {
+        let s = |x: &str| super::Sig { ents: format!("\0\0\0\0\0\0\0\0<dict>{x}</dict>").into_bytes(), ..Default::default() }.sandboxed();
+        assert!(s("<key>com.apple.private.sandbox.profile:embedded</key>\n<string>blastdoor-messages</string>"));
+        assert!(s("<key>com.apple.private.security.container-required</key><true/><key>x</key><string>temporary-sandbox</string>"));
+        assert!(!s("<key>seatbelt-profiles</key><array><string>temporary-sandbox</string></array>") && !s("<key>x</key><true/>"));
+    }
+
+
     #[test]
     fn reads_identity() {
         // superblob with one CodeDirectory whose identifier is "com.x"
