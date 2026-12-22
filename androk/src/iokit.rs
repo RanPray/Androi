@@ -149,6 +149,9 @@ const FILLS: [(&str, &[u8]); 9] = [
     ("chip-id", &0x8020u32.to_le_bytes()), ("board-id", &0x0Cu32.to_le_bytes()), ("config-number", &[0; 16]),
 ];
 
+/// The network card's address, a locally administered one; Bluetooth and Ethernet have the next two.
+const MAC: [u8; 6] = [0x02, 0x41, 0x4e, 0x44, 0x52, 0x4f];
+
 struct Builder { nodes: Vec<Node>, next_id: u64 }
 impl Builder {
     fn add(&mut self, name: &str, cls: &str, chain: &[&str], planes: u8, props: V, parent: Option<usize>) -> usize {
@@ -192,6 +195,13 @@ impl Builder {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
                 props.set("display-scale", u32d(2)); // the XR draws at @2x
+                // iBoot puts them here. Without them libMobileGestalt waits without end for a card that has the address: mediaremoted
+                // hung so, and SpringBoard with it once Control Center or the volume asked it something.
+                for (i, k) in ["mac-address-wifi0", "mac-address-bluetooth0", "mac-address-ethernet0"].into_iter().enumerate() {
+                    let mut mac = MAC;
+                    mac[5] += i as u8;
+                    props.set(k, data(&mac));
+                }
                 // A demoted production device: the state in which the firmware skips activation.
                 for (k, v) in [("certificate-production-status", 1), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
                     ("effective-production-status-sep", 1), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
@@ -234,6 +244,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     b.service("AppleKeyStore", "AppleKeyStore", &[], pf);
     b.service("IOKitDiagnostics", "IOKitDiagnostics", &[], pf);
     b.service("IOUserServer", "IOUserServer", &[], pf);
+    // configd names no interface before this one is there, or 300 s have gone by; Settings and
+    // everything that lists the interfaces wait with it (iDroid's finding).
+    b.service("IONetworkStack", "IONetworkStack", &[], pf);
     storage(&mut b, pf);
     // The touch screen (fed by the app over the panel socket, hid.rs) and the buttons, as iDroid's registry.go.
     for (name, product, page, usage) in [("touchscreen", "Touchscreen", 0x0D, 0x04), ("buttons", "Buttons", 0x0C, 0x01)] {
@@ -250,15 +263,14 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
             ("ExternalConnected", V::Bool(false)), ("IsCharging", V::Bool(false)), ("FullyCharged", V::Bool(false)), ("CurrentCapacity", num(0)),
             ("MaxCapacity", num(100)), ("DesignCapacity", num(3279)), ("CycleCount", num(0)), ("Serial", st("ANDROIBATTERY001"))]), Some(pf));
     // The network card. libMobileGestalt waits without end for an IONetworkController when it wants the
-    // MAC address (mediaremoted then never answered SpringBoard, and no app opened). An ethernet one,
+    // MAC address, which it reads off a parent of it, and /chosen has none. An ethernet one,
     // as iDroid gives a phone without its Wi-Fi: a "wlan" node would start wifid.
-    let mac = [0x02, 0x41, 0x4e, 0x44, 0x52, 0x4f];
-    let bus = b.add("androi-net", "IOService", &BASE, 1, dict(&[("name", st("ethernet"))]), Some(pf));
+    let bus = b.add("androi-net", "IOService", &BASE, 1, dict(&[("name", st("ethernet")), ("local-mac-address", data(&MAC))]), Some(pf));
     let ctl = b.add("IOEthernetController", "IOEthernetController", &["IOEthernetController", "IONetworkController", "IOService", "IORegistryEntry", "OSObject"], 1,
-        dict(&[("IOClass", st("IOEthernetController")), ("IOProviderClass", st("IOService")), ("IOMACAddress", data(&mac)), ("IOBuiltin", V::Bool(true))]), Some(bus));
+        dict(&[("IOClass", st("IOEthernetController")), ("IOProviderClass", st("IOService")), ("IOMACAddress", data(&MAC)), ("IOBuiltin", V::Bool(true))]), Some(bus));
     b.add("en0", "IOEthernetInterface", &["IOEthernetInterface", "IONetworkInterface", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOClass", st("IOEthernetInterface")), ("IOProviderClass", st("IOEthernetController")), ("BSD Name", st("en0")), ("IOInterfaceNamePrefix", st("en")),
-            ("IOInterfaceUnit", num(0)), ("IOInterfaceType", num(6)), ("IOBuiltin", V::Bool(true)), ("IOPrimaryInterface", V::Bool(true)), ("IOMACAddress", data(&mac))]), Some(ctl));
+            ("IOInterfaceUnit", num(0)), ("IOInterfaceType", num(6)), ("IOBuiltin", V::Bool(true)), ("IOPrimaryInterface", V::Bool(true)), ("IOMACAddress", data(&MAC))]), Some(ctl));
     if !dt.is_empty() {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
@@ -534,7 +546,13 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             if id == 2833 || id == 2806 {
                 let opts = rd.u32();
                 let start = if id == 2806 { if b == 2 { dt_root() } else { Some(0) } } else { node };
-                if let Some(s) = start {
+                if let (Some(s), true) = (start, opts & 2 != 0) { // kIORegistryIterateParents
+                    let mut up = reg()[s].parent;
+                    while let Some(p) = up {
+                        if reg()[p].planes & b != 0 { v.push(p); }
+                        up = reg()[p].parent.filter(|_| opts & 1 != 0);
+                    }
+                } else if let Some(s) = start {
                     let mut q: std::collections::VecDeque<usize> = children_in(s, b).into();
                     while let Some(c) = q.pop_front() { v.push(c); if opts & 1 != 0 { q.extend(children_in(c, b)); } }
                 }
@@ -754,10 +772,16 @@ mod tests {
         assert_eq!(path_of(found[0], "IOService"), "IOService:/N841AP/AppleKeyStore");
         let bsd = match_all(&dict(&[("IOProviderClass", st("IOMedia")), ("BSD Name", st("disk0s1s2"))]));
         assert_eq!(bsd.len(), 1);
-        for (class, name) in [("IONetworkController", "IOEthernetController"), ("IOPMPowerSource", "AppleSmartBattery")] {
+        for (class, name) in [("IONetworkController", "IOEthernetController"), ("IOPMPowerSource", "AppleSmartBattery"), ("IONetworkStack", "IONetworkStack")] {
             let found = match_all(&dict(&[("IOProviderClass", st(class))]));
             assert_eq!(found.iter().map(|&i| reg()[i].name.as_str()).collect::<Vec<_>>(), [name]);
         }
+        // libMobileGestalt walks up from the card (create_iterator, recursively, parents) to its address.
+        let card = match_all(&dict(&[("IOProviderClass", st("IONetworkController"))]))[0];
+        let ask = Out::ok().cstr("IOService").u32(3).data;
+        let Obj::Iter(up) = &serve(1, Some(card), 0, &mut (vec![], 0), 2833, &ask, &|_| ()).ports[0] else { panic!("no iterator") };
+        assert_eq!(up.iter().find_map(|&i| reg()[i].props.get("local-mac-address")), Some(&data(&MAC)));
+        assert_eq!(up.last(), Some(&0));
     }
 
     #[test]
