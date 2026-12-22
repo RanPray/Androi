@@ -457,9 +457,8 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         25 => { ipc::destroy_receive(a[1] as u32); OK } // mach_port_destruct(task, name, srdelta, guard)
         41 => { ipc::set_ctx(a[1] as u32, a[2]); OK } // mach_port_guard(task, name, guard, strict)
         42 => { ipc::set_ctx(a[1] as u32, 0); OK }    // mach_port_unguard
-        18 => { // deallocate a send right, send-once, iterator, or memory-entry right
+        18 => { // deallocate a send right, send-once or iterator
             ipc::drop_send_once(a[1] as u32);
-            ipc::release_entry(a[1] as u32);
             ipc::release_iterator(a[1] as u32);
             ipc::release_send(a[1] as u32);
             OK

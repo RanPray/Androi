@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 
 /// Above the guest range, below 512 GiB (phones with a 39-bit address space).
 pub const BASE: u64 = 0x40_0000_0000;
-pub const SIZE: u64 = 4 << 30;
+/// Address space, not RAM: a page nobody wrote costs nothing.
+pub const SIZE: u64 = 16 << 30;
 pub const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
 
 static FD: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -152,9 +153,10 @@ impl Drop for Guard<'_> {
 }
 
 /// The arena's first page: the allocator. Blocks are powers of two from 32 bytes, with a 16-byte
-/// head holding their size class.
+/// head holding their size class. `runs`: whole pages (alloc_pages), a list per size as well.
 #[repr(C)]
-struct Head { lock: Lock, bump: AtomicU64, free: [AtomicU64; 40] }
+struct Head { lock: Lock, bump: AtomicU64, free: [AtomicU64; 40], runs: [AtomicU64; 40] }
+const _: () = assert!(std::mem::size_of::<Head>() <= 0x1000); // the kernel's tables follow
 /// Below START: the fixed tables (ipc).
 const START: u64 = BASE + (64 << 20);
 
@@ -164,7 +166,7 @@ fn head() -> &'static Head { unsafe { &*(BASE as *const Head) } }
 pub fn alloc(size: usize) -> Option<*mut u8> {
     let class = (size + 16).next_power_of_two().max(32).trailing_zeros() as usize;
     let h = head();
-    let _g = h.lock.lock();
+    let g = h.lock.lock();
     let top = h.free[class].load(Relaxed);
     let block = if top != 0 {
         h.free[class].store(unsafe { *((top + 16) as *const u64) }, Relaxed);
@@ -176,24 +178,46 @@ pub fn alloc(size: usize) -> Option<*mut u8> {
         h.bump.store(end, Relaxed);
         b
     };
+    drop(g); // the block is the caller's: zeroing megabytes need not stop every other alloc
     zero(block, 1 << class);
     unsafe { *(block as *mut u64) = class as u64 };
     Some((block + 16) as *mut u8)
 }
 
+/// The size of the run alloc_pages takes for `size` bytes, as a power of two.
+fn run_class(size: u64) -> usize { size.max(0x4000).next_power_of_two().trailing_zeros() as usize }
+
 /// Zeroed pages (16 KiB aligned) for a memory entry: their offset in the kernel memory file,
-/// which every process maps. shortcut: never given back; a page free list when entries churn.
+/// which every process maps. free_pages gives them back.
 pub fn alloc_pages(size: u64) -> Option<u64> {
-    let size = (size + 0x3fff) & !0x3fff;
+    let class = run_class(size);
     let h = head();
     let _g = h.lock.lock();
+    let top = h.runs.get(class)?.load(Relaxed);
+    if top != 0 { // zeroes but for its first word, the next run's address
+        h.runs[class].store(unsafe { *(top as *const u64) }, Relaxed);
+        unsafe { *(top as *mut u64) = 0 };
+        return Some(top - BASE);
+    }
     let b = (h.bump.load(Relaxed).max(START) + 0x3fff) & !0x3fff;
-    let end = b.checked_add(size)?;
+    let end = b + (1u64 << class);
     if end > BASE + SIZE { return None; }
     h.bump.store(end, Relaxed);
-    zero(b, size);
     Some(b - BASE)
 }
+
+/// Gives the run alloc_pages(size) handed out at `off` back, and its RAM to the system.
+pub fn free_pages(off: u64, size: u64) {
+    let (class, at) = (run_class(size), BASE + off);
+    zero(at, 1 << class);
+    let h = head();
+    let _g = h.lock.lock();
+    unsafe { *(at as *mut u64) = h.runs[class].load(Relaxed) };
+    h.runs[class].store(at, Relaxed);
+}
+
+/// How much of the arena was ever handed out.
+pub fn used() -> u64 { head().bump.load(Relaxed).max(START) - BASE }
 
 /// Zeroes [at, at + len) of the arena. Whole pages are punched out of the file instead of written,
 /// so memory nobody touches costs no RAM (a written zero page does).
@@ -213,6 +237,7 @@ pub fn free(p: *mut u8) {
     if p.is_null() { return; }
     let block = p as u64 - 16;
     let class = unsafe { *(block as *const u64) } as usize;
+    if class >= 20 { zero(p as u64, (1 << class) - 16); } // a megabyte or more: its RAM back now, not at the next use
     let h = head();
     let _g = h.lock.lock();
     unsafe { *((block + 16) as *mut u64) = h.free[class].load(Relaxed) };
@@ -234,6 +259,23 @@ mod tests {
         let b = super::alloc(39_000).unwrap();
         assert_eq!(a, b);
         assert_eq!(unsafe { *b }, 0);
+    }
+
+    #[test]
+    fn page_runs_come_back_zeroed_and_without_their_ram() {
+        super::init(None).unwrap();
+        // A size no other test uses (32 MiB runs).
+        let size = 20 << 20;
+        let a = super::alloc_pages(size).unwrap();
+        let p = (super::BASE + a) as *mut u8;
+        unsafe { std::ptr::write_bytes(p, 7, size as usize) };
+        super::free_pages(a, size);
+        let mut in_ram = vec![0u8; (size / 0x1000) as usize];
+        assert_eq!(unsafe { libc::mincore(p as _, size as usize, in_ram.as_mut_ptr()) }, 0);
+        assert!(in_ram.iter().filter(|&&b| b & 1 != 0).count() <= 4, "the pages kept their RAM");
+        assert_eq!(super::alloc_pages(size), Some(a));
+        assert!(unsafe { std::slice::from_raw_parts(p, size as usize) }.iter().all(|&b| b == 0));
+        assert_ne!(super::alloc_pages(size), Some(a));
     }
 
     #[test]

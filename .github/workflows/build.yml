@@ -330,6 +330,7 @@ jobs:
           path: |
             ui/*.png
             ui/*.txt
+            ui/*.gz
             ui/*.log
             ui/*.out
 

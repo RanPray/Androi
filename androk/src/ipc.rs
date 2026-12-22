@@ -63,7 +63,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], springboard_boot_until: u64 }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery }
 /// The last battery reading (none while `readings` is 0) and who is told of a new one.
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryClient; 64] }
@@ -73,12 +73,18 @@ struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryC
 #[derive(Clone, Copy)]
 struct BatteryClient { wake: u32, notifier: u32, data: u64, task: u32, pid: i32, refs: [u64; 8] }
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
-/// A memory entry: pages of the kernel memory file (offset, size), mapped shared by every task.
+/// A memory entry: [off, off + size) of the kernel memory file, inside the run of pages it came with
+/// (shm::alloc_pages), which other entries may stand for too. `serial`: the run's, never used
+/// twice (0: a free slot). `port`: its kernel port, 0 once nobody holds it; the run goes back when no
+/// process maps it either (collect). `snapshot`: a copy nobody may write in place, since several
+/// processes got it as their own. `maker`: the pid it was made for.
 #[repr(C)]
-#[derive(Clone, Copy)]
-/// `port`: its kernel port; `gone`: when a task first gave its right back (monotonic seconds), 0 while none did.
-struct Entry { off: u64, size: u64, port: u32, gone: u64 }
-const MAXE: usize = 4096;
+#[derive(Clone, Copy, Default)]
+struct Entry { off: u64, size: u64, run: u64, run_size: u64, serial: u64, port: u32, maker: i32, snapshot: bool }
+/// What the entries made since the last collection came to, and when the next may be.
+#[repr(C)]
+struct Made { bytes: u64, entries: u32, serial: u64, not_before: u64 }
+const MAXE: usize = 16384;
 #[repr(u8)]
 #[derive(Clone, Copy, Debug)]
 enum TraceKind { Request, Reply, Transfer }
@@ -172,11 +178,11 @@ fn sweep_ports() {
     let (mut used, mut freed) = (0, 0);
     for (id, p) in k.ports.iter_mut().enumerate().filter(|(_, p)| p.used != 0) {
         used += 1;
-        // Memory entries have reclaim_entries; a live receive right goes with its task.
+        // A live receive right goes with its task.
         let may = match p.kobj {
             Kobj::None | Kobj::Set => p.recv_task == DEAD,
             Kobj::Semaphore => p.count == 0, // no waiter
-            Kobj::Host | Kobj::HostPriv | Kobj::Clock | Kobj::IoMain | Kobj::MemEntry => false,
+            Kobj::Host | Kobj::HostPriv | Kobj::Clock | Kobj::IoMain => false,
             _ => true,
         };
         if !may || held[id] { p.idle = 0; }
@@ -185,6 +191,7 @@ fn sweep_ports() {
             p.used = 0;
             freed += 1;
             if p.kobj == Kobj::IoSurface { crate::iosurface::port_gone(p.kdata as u32); }
+            if p.kobj == Kobj::MemEntry { k.entries[p.kdata as usize].port = 0; } // collect takes its pages back
         }
     }
     log(&format!("androk: ports: {used} in use, {freed} freed"));
@@ -479,44 +486,64 @@ pub fn release_iterator(name: u32) {
     forget_right(name);
 }
 
-/// mach_port_deallocate of a memory entry port: its name and port are free and the entry's slot
-/// goes back (backboardd makes a new entry for every surface; never giving them back filled the
-/// 4096 slots and make_entry then answered KERN_RESOURCE_SHORTAGE — "unable to make mach memory
-/// entry. (00000006)" — while the boot waited for its first frame). After iDroid's memobj.cpp
-/// port_gone: a page a client still mapped stays mapped; the slot is reused for new entries.
-pub fn release_entry(name: u32) {
-    let _g = lock();
-    let i = (name >> 8) as usize;
-    if name & 0xff != 3 || i < 6 || i >= MAXN { return; }
-    let id = k().tasks[me()].names[i] as usize;
-    if id == 0 || k().ports[id].kobj != Kobj::MemEntry { return; }
-    // Only this task's name goes: other tasks may hold the entry (an XPC peer that maps it next,
-    // "failed to map in shared memory" in SpringBoard's audio buffers). The port and its slot are
-    // taken back once no task names it (reclaim_entries).
-    let e = k().ports[id].kdata as usize;
-    if e < MAXE && k().entries[e].gone == 0 { k().entries[e].gone = monotonic_seconds().max(1); }
-    k().tasks[me()].names[i] = 0;
-    k().tasks[me()].urefs[i] = 0;
-    forget_right(name);
+/// Gives the pages back that only entries without a port stand for and no process maps. lsd hands every
+/// process a copy of the LaunchServices store: with none given back the 4 GiB were full 140 s
+/// into a boot, and every message after that was dropped. After iDroid's memobj.cpp (GPL-3.0). It
+/// reads every process's maps, so it runs on a thread of its own, and without the lock.
+fn collect() {
+    { let _g = lock(); sweep_ports(); } // a port nobody holds goes at the second sweep
+    std::thread::sleep(std::time::Duration::from_millis(2200));
+    { let _g = lock(); sweep_ports(); }
+    give_back();
 }
 
-/// Frees the entries given back 5 s ago or more (time for a message carrying one to arrive) that
-/// no task names any longer. The lock is held. Returns how many.
-fn reclaim_entries() -> usize {
-    let k = k();
-    let now = monotonic_seconds();
-    let mut held = vec![false; MAXP];
-    for t in k.tasks.iter().filter(|t| t.used != 0 && t.pid > 0) {
-        for &id in t.names.iter() { if id != 0 { held[id as usize] = true; } }
+fn give_back() {
+    let (mut gone, pids) = {
+        let _g = lock();
+        let k = k();
+        (k.entries.iter().copied().enumerate().filter(|(_, e)| e.serial != 0 && e.port == 0).collect::<Vec<_>>(),
+         k.tasks.iter().filter(|t| t.used != 0 && t.pid > 0).map(|t| t.pid).collect::<Vec<_>>())
+    };
+    let mut mapped = vec![];
+    for pid in pids {
+        match std::fs::read_to_string(format!("/proc/{pid}/maps")) {
+            Ok(maps) => mapped.extend(arena_maps(&maps).map(|(_, len, off, _)| (off, off + len))),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {} // it ended
+            Err(e) => { log(&format!("androk: memory entries stay: maps of {pid}: {e}")); return; }
+        }
     }
-    let mut n = 0;
-    for e in k.entries.iter_mut() {
-        if e.size == 0 || e.gone == 0 || now < e.gone + 5 || held[e.port as usize] { continue; }
-        if k.ports[e.port as usize].kobj == Kobj::MemEntry { k.ports[e.port as usize].used = 0; }
-        *e = Entry { off: 0, size: 0, port: 0, gone: 0 };
-        n += 1;
-    }
-    n
+    gone.retain(|(_, e)| !mapped.iter().any(|&(lo, hi)| lo < e.run + e.run_size && e.run < hi));
+    let (runs, live, bytes, most) = {
+        let _g = lock();
+        let k = k();
+        let mut runs = std::collections::HashMap::new();
+        for (i, e) in gone {
+            // Another collection may have been quicker, and the slot be another entry's.
+            if k.entries[i].serial != e.serial || k.entries[i].port != 0 { continue; }
+            k.entries[i] = Entry::default();
+            runs.insert(e.serial, (e.run, e.run_size));
+        }
+        let mut live = std::collections::HashMap::new();
+        for e in k.entries.iter().filter(|e| e.serial != 0) { live.insert(e.serial, (e.maker, e.run_size)); runs.remove(&e.serial); }
+        let mut makers = std::collections::HashMap::<i32, u64>::new();
+        for &(maker, size) in live.values() { *makers.entry(maker).or_default() += size; }
+        (runs, live.len(), makers.values().sum::<u64>(), makers.into_iter().max_by_key(|m| m.1).unwrap_or_default())
+    };
+    for &(run, size) in runs.values() { shm::free_pages(run, size); }
+    log(&format!("androk: kernel memory: {} MiB ever used, memory entries keep {} MiB in {live} runs (most: {} MiB of pid {}), {} MiB in {} runs given back",
+        shm::used() >> 20, bytes >> 20, most.1 >> 20, most.0, runs.values().map(|r| r.1).sum::<u64>() >> 20, runs.len()));
+}
+
+/// The arena's pages a process maps besides the arena itself, from its maps: address, length,
+/// offset in the arena, whether shared.
+fn arena_maps(maps: &str) -> impl Iterator<Item = (u64, u64, u64, bool)> + '_ {
+    maps.lines().filter(|l| l.contains("androk-kernel")).filter_map(|l| {
+        let mut f = l.split_whitespace();
+        let ((lo, hi), perms, off) = (f.next()?.split_once('-')?, f.next()?, f.next()?);
+        let hex = |s| u64::from_str_radix(s, 16).ok();
+        let (lo, hi) = (hex(lo)?, hex(hi)?);
+        (lo < shm::BASE || lo >= shm::BASE + shm::SIZE).then_some((lo, hi - lo, hex(off)?, perms.ends_with('s')))
+    })
 }
 
 /// mach_port_deallocate / mod_refs(SEND, -1): one send right on `name` goes. The name is
@@ -1496,12 +1523,15 @@ fn receive(m: &Msg, id: u32) -> u64 {
     let (len, sender, trace) = unsafe { ((*first).len, (*first).sender, (*first).trace) };
     let tsize = [8u32, 12, 20, 52, 60, 68, 68, 68][((m.options >> 24) & 7) as usize];
     if len + tsize > m.rcv_size {
-        // MACH_RCV_LARGE: the message stays queued and msgh_size says the size to ask for (the
-        // header with the trailer). Without it the message is lost.
+        // MACH_RCV_LARGE: the message stays queued and msgh_size says how long it is (without the
+        // trailer); with MACH_RCV_LARGE_IDENTITY msgh_local_port names its port, which a receive on
+        // a set asks next (the compositor does: a commit past 16 KiB ended it on port 0).
+        // Without MACH_RCV_LARGE the message is lost.
         let msg = unsafe { std::slice::from_raw_parts_mut((first as *mut u8).add(MSG_HEADER), len as usize) };
         if m.options & 4 != 0 {
             trace_message(trace, "kept queued: receive buffer too small", id, msg);
-            if m.rcv_size >= 8 { unsafe { *((m.buf + 4) as *mut u32) = len + tsize } }
+            if m.rcv_size >= 8 { unsafe { *((m.buf + 4) as *mut u32) = len } }
+            if m.options & 8 != 0 && m.rcv_size >= 16 { unsafe { *((m.buf + 12) as *mut u32) = name_in_for(me(), id, false, false) } }
         } else {
             take_first(id);
             trace_message(trace, "discarded: receive buffer too small", id, msg);
@@ -1743,12 +1773,13 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
         (Kobj::Task, 4817 | 3825) => make_entry(kdata, msg), // _mach_make_memory_entry, mach_make_memory_entry_64
         // mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
-        (Kobj::Task, 4800) => vm_allocate(kdata, msg),
+        // These work on the caller's own memory: no need to stop every process's messages for it.
+        (Kobj::Task, 4800) => unlocked(|| vm_allocate(kdata, msg)),
         // mach_vm_protect(address, size, set_maximum, protection)
         (Kobj::Task, 4802) => {
             let d = data_of(msg);
             let (addr, size, max, prot) = (get64(d, 0), get64(d, 8), get32(d, 16), get32(d, 20));
-            if max == 0 && kdata == me() { unsafe { libc::mprotect((addr & !0x3fff) as _, ((size + (addr & 0x3fff) + 0x3fff) & !0x3fff) as usize, (prot & 7) as i32) }; }
+            if max == 0 && kdata == me() { unlocked(|| unsafe { libc::mprotect((addr & !0x3fff) as _, ((size + (addr & 0x3fff) + 0x3fff) & !0x3fff) as usize, (prot & 7) as i32) }); }
             Reply::simple(0, &[])
         }
         // mach_vm_deallocate(address, size): the range goes back to the allocator (lsd frees
@@ -1756,12 +1787,12 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 4801) if kdata == me() => {
             let d = data_of(msg);
             let (addr, size) = (get64(d, 0) & !0x3fff, (get64(d, 8) + 0x3fff) & !0x3fff);
-            if size != 0 { unsafe { VM_FREE(addr, size) }; }
+            if size != 0 { unlocked(|| unsafe { VM_FREE(addr, size) }); }
             Reply::simple(0, &[])
         }
         (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // inherit, behavior_set (and another task's deallocate)
         (Kobj::Task, 4815) => Reply::simple(1, &[]), // mach_vm_region_recurse: KERN_INVALID_ADDRESS, no regions told
-        (Kobj::Task, 4816) if kdata == me() => vm_region(msg),
+        (Kobj::Task, 4816) if kdata == me() => unlocked(|| vm_region(msg)),
         (Kobj::Task, 4816) => Reply::simple(1, &[]),
         (Kobj::Task, 3229) => { // mach_port_set_context(name, context)
             let id = id_of(kdata, arg(msg, 0));
@@ -1785,7 +1816,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let pid = k().tasks[kdata].pid;
             let (l, r) = (libc::iovec { iov_base: b.as_mut_ptr() as _, iov_len: b.len() }, libc::iovec { iov_base: at as _, iov_len: b.len() });
             // process_vm_readv: an unmapped address fails (KERN_INVALID_ADDRESS) instead of faulting androk.
-            if size == 0 || size > 64 << 20 || unsafe { libc::process_vm_readv(pid, &l, 1, &r, 1, 0) } != size as isize { Reply::simple(1, &[]) } else {
+            if size == 0 || size > 64 << 20 || unlocked(|| unsafe { libc::process_vm_readv(pid, &l, 1, &r, 1, 0) }) != size as isize { Reply::simple(1, &[]) } else {
             let addr = OOL.with(|k| { *k.borrow_mut() = b; k.borrow().as_ptr() as u64 });
             let mut body = 1u32.to_le_bytes().to_vec();
             body.extend(addr.to_le_bytes());
@@ -1796,11 +1827,11 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let d = data_of(msg);
             let (src, size, dst) = (get64(d, 0), get64(d, 8), get64(d, 16));
             if kdata != me() || src == 0 || dst == 0 { Reply::simple(1, &[]) } // KERN_INVALID_ADDRESS
-            else { unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, size as usize) }; Reply::simple(0, &[]) }
+            else { unlocked(|| unsafe { std::ptr::copy(src as *const u8, dst as *mut u8, size as usize) }); Reply::simple(0, &[]) }
         }
         // mach_port_extract_right(name, msgt_name): the right goes back in the reply, as a message would carry it (after iDroid)
         (Kobj::Task, 3215) if kdata == me() => Reply::ports(&[arg(msg, 0)], arg(msg, 1)),
-        (Kobj::Task, 4813) => vm_remap(kdata, msg),
+        (Kobj::Task, 4813) => unlocked(|| vm_remap(kdata, msg)),
         (Kobj::Task, 8000 | 8001) => Reply::simple(0, &[]), // task_restartable_ranges_register, _synchronize
         // kext_request: no kexts to load or list, as for a caller without the entitlement.
         (Kobj::Host | Kobj::HostPriv, 425) => Reply::simple(46, &[]), // KERN_NOT_SUPPORTED
@@ -1890,47 +1921,130 @@ fn get64(d: &[u8], o: usize) -> u64 { d.get(o..o + 8).map_or(0, |b| u64::from_le
 /// The name in a request's first port descriptor (0 for none).
 fn first_port(msg: &[u8]) -> u32 { if get32(msg, 0) & COMPLEX != 0 && get32(msg, 24) > 0 { get32(msg, 28) } else { 0 } }
 
-/// _mach_make_memory_entry(parent; size, offset, permission) -> entry, size. MAP_MEM_NAMED_CREATE
-/// makes new pages; otherwise the caller's range at `offset` moves into new shared pages (its
-/// contents copied, the range mapped over them), so the entry shares it as XNU's would.
-/// After iDroid's memobj.cpp (GPL-3.0), much reduced.
+/// _mach_make_memory_entry(task; size, offset, permission, parent) -> entry, size.
 fn make_entry(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (size, offset, perm) = (get64(d, 0), get64(d, 8), get32(d, 16));
-    // A range not on a page boundary: the entry covers the pages it touches (as XNU's).
-    let size = if perm & 0x20000 == 0 { ((offset + size + 0x3fff) & !0x3fff) - (offset & !0x3fff) } else { (size + 0x3fff) & !0x3fff };
-    if task != me() || size == 0 {
-        log(&format!("androk: make_memory_entry size {size:#x} offset {offset:#x} perm {perm:#x}: invalid"));
-        return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
-    }
-    let Some(off) = shm::alloc_pages(size) else { return Reply::simple(6, &[]) }; // KERN_RESOURCE_SHORTAGE
-    if size >= 16 << 20 { log(&format!("androk: big memory entry {size:#x} perm {perm:#x}")); }
-    if perm & 0x20000 == 0 {
-        let at = offset & !0x3fff;
-        unsafe {
-            copy_readable(at, shm::BASE + off, size, true);
-            // The owner keeps its own access: the entry's rights are for whoever maps it.
-            let p = libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64);
-            if p == libc::MAP_FAILED {
-                log(&format!("androk: make_memory_entry of {at:#x} size {size:#x} perm {perm:#x}: {}", std::io::Error::last_os_error()));
-                return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
-            }
-        }
-    }
-    // The lock is held already: serve() runs inside send().
-    let k = k();
-    let free = |k: &Kernel| (0..MAXE).find(|&i| k.entries[i].size == 0);
-    let Some(i) = free(k).or_else(|| { reclaim_entries(); free(k) }) else {
-        log("androk: memory entries full");
-        return Reply::simple(6, &[]);
+    let made = if task != me() { Err(KERN_INVALID_ARGUMENT) } else { entry_for(offset, size, perm, first_port(msg)) };
+    let (name, size) = match made {
+        Ok(v) => v,
+        Err(e) => { log(&format!("androk: make_memory_entry size {size:#x} offset {offset:#x} perm {perm:#x}: error {e}")); return Reply::simple(e, &[]); }
     };
-    k.entries[i] = Entry { off, size, port: 0, gone: 0 };
-    let name = kernel_port_with(Kobj::MemEntry, i as u64);
-    k.entries[i].port = id_of(me(), name);
     let mut r = Reply::port(name, PORT_SEND);
     r.body.extend(u32s(&[0, 1]));
     r.body.extend(size.to_le_bytes());
     r
+}
+
+const NAMED_CREATE: u32 = 0x20000;
+const VM_COPY: u32 = 0x200000;
+
+/// An entry of this task and its size: new pages (MAP_MEM_NAMED_CREATE), part of the entry `parent`, a
+/// copy of the range at `offset` (MAP_MEM_VM_COPY), or that range itself, whose bytes move into
+/// shared pages mapped in its place unless they are in some already. The lock is held, and let go
+/// while bytes are copied. After iDroid's memobj.cpp (GPL-3.0), much reduced.
+/// shortcut: what another thread writes to the range while its bytes move is lost; hold it as
+/// vm::make_shared does if a client is seen to.
+fn entry_for(offset: u64, size: u64, perm: u32, parent: u32) -> Result<(u32, u64), i32> {
+    let at = offset & !0x3fff;
+    // A range not on a page boundary: the entry covers the pages it touches (as XNU's).
+    let size = if perm & NAMED_CREATE == 0 { offset.checked_add(size).ok_or(KERN_INVALID_ARGUMENT)?.saturating_add(0x3fff) & !0x3fff } else { size.saturating_add(0x3fff) & !0x3fff };
+    let size = if perm & NAMED_CREATE == 0 { size - at } else { size };
+    if size == 0 || size > shm::SIZE { return Err(KERN_INVALID_ARGUMENT); }
+    let part = |e: &Entry, off: u64| Entry { off, size, ..*e };
+    let known = if parent != 0 {
+        let Some((Kobj::MemEntry, p)) = kobject(me(), parent) else { return Err(KERN_INVALID_ARGUMENT) };
+        let p = &k().entries[p];
+        if at + size > p.size { return Err(KERN_INVALID_ARGUMENT); }
+        Some(part(p, p.off + at))
+    } else if perm & NAMED_CREATE != 0 { None }
+    else if perm & VM_COPY != 0 { unlocked(|| same_snapshot(at, size)).filter(|s| k().entries.iter().any(|e| e.serial == s.serial)) }
+    else { unlocked(|| shared_range(at, size)).and_then(|off| k().entries.iter().find(|e| e.run <= off && off + size <= e.run + e.run_size).map(|e| part(e, off))) };
+    let entry = match known {
+        Some(e) => e,
+        None => {
+            let Some(off) = shm::alloc_pages(size) else { return Err(6) }; // KERN_RESOURCE_SHORTAGE
+            if size >= 16 << 20 { log(&format!("androk: big memory entry {size:#x} perm {perm:#x}")); }
+            let copied = perm & NAMED_CREATE != 0 || unlocked(|| {
+                copy_readable(at, shm::BASE + off, size, true);
+                // The owner keeps its own access: the entry's rights are for whoever maps it.
+                perm & VM_COPY != 0 || unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE | (perm & 4) as i32, libc::MAP_SHARED | libc::MAP_FIXED, shm::fd(), off as i64) } != libc::MAP_FAILED
+            });
+            if !copied { shm::free_pages(off, size); return Err(KERN_INVALID_ARGUMENT); }
+            let made = &mut k().made;
+            made.serial += 1;
+            made.bytes += size;
+            Entry { off, size, run: off, run_size: size, serial: made.serial, snapshot: perm & (VM_COPY | NAMED_CREATE) == VM_COPY, ..Entry::default() }
+        }
+    };
+    if known.is_none() {
+        if entry.snapshot { remember_snapshot(entry); } else if perm & NAMED_CREATE == 0 { note_shared(at, size); }
+    }
+    let k = k();
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let from = NEXT.load(Relaxed) as usize;
+    let Some(i) = (0..MAXE).map(|i| (from + i) % MAXE).find(|&i| k.entries[i].serial == 0) else {
+        log("androk: memory entries full"); // its pages, if new, stay: the caller's range may be them now
+        return Err(6);
+    };
+    NEXT.store(i as u32 + 1, Relaxed);
+    k.entries[i] = Entry { maker: k.tasks[me()].pid, ..entry };
+    let name = kernel_port_with(Kobj::MemEntry, i as u64);
+    k.entries[i].port = id_of(me(), name);
+    k.made.entries += 1;
+    let now = monotonic_seconds();
+    if (k.made.bytes >= 64 << 20 || k.made.entries as usize >= MAXE / 4) && now >= k.made.not_before {
+        (k.made.bytes, k.made.entries, k.made.not_before) = (0, 0, now + 30);
+        let _ = std::thread::Builder::new().spawn(collect);
+    }
+    Ok((name, size))
+}
+
+/// The last big copies this process handed out. lsd copies the LaunchServices store for every process that
+/// asks, and the store seldom changes in between: the same bytes need not be copied and kept again.
+static SNAPSHOTS: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+fn remember_snapshot(e: Entry) {
+    if e.size < 1 << 20 { return; }
+    let mut s = SNAPSHOTS.lock().unwrap();
+    if s.len() == 4 { s.remove(0); }
+    s.push(e);
+}
+/// One of them with the bytes of [at, at + size). Its pages may have gone back meanwhile: the caller
+/// looks, with the lock held, whether its run still has an entry.
+fn same_snapshot(at: u64, size: u64) -> Option<Entry> {
+    let known: Vec<Entry> = SNAPSHOTS.lock().unwrap().iter().filter(|e| e.size == size).copied().collect();
+    let mut buf = vec![0u8; if known.is_empty() { 0 } else { 256 << 10 }];
+    known.into_iter().rev().find(|e| (0..size).step_by(256 << 10).all(|o| {
+        let n = (size - o).min(256 << 10) as usize;
+        read_self(at + o, &mut buf[..n]) == n && buf[..n] == *unsafe { std::slice::from_raw_parts((shm::BASE + e.off + o) as *const u8, n) }
+    }))
+}
+
+/// Ranges of this process that were made shared pages of the arena, or mapped from an entry: address to length.
+static SHARED: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+fn note_shared(at: u64, size: u64) {
+    let mut s = SHARED.lock().unwrap();
+    let inside: Vec<u64> = s.range(at..at + size).map(|r| *r.0).collect(); // older mappings, gone now
+    for a in inside { s.remove(&a); }
+    s.insert(at, size);
+}
+/// Where in the arena [at, at + size) is, when it is shared pages of it already: a second entry for
+/// a range must stand for the same pages, or the holder of the first is cut off.
+fn shared_range(at: u64, size: u64) -> Option<u64> {
+    let known = |s: &std::collections::BTreeMap<u64, u64>| s.range(..=at).next_back().map(|(&a, &n)| (a, n)).filter(|(a, n)| at + size <= a + n);
+    let (from, _) = known(&SHARED.lock().unwrap())?;
+    // The list is a hint, so that most calls need not read the maps: the range may be other memory by now.
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let found = arena_maps(&maps).find(|&(a, n, _, shared)| shared && a <= at && at + size <= a + n).map(|(a, _, off, _)| off + at - a);
+    if found.is_none() { SHARED.lock().unwrap().remove(&from); }
+    found
+}
+
+/// Reads this process's memory at `from`: how much of it could be read.
+fn read_self(from: u64, to: &mut [u8]) -> usize {
+    let local = libc::iovec { iov_base: to.as_mut_ptr() as *mut libc::c_void, iov_len: to.len() };
+    let remote = libc::iovec { iov_base: from as *mut libc::c_void, iov_len: to.len() };
+    unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) }.max(0) as usize
 }
 
 /// Copies the pages of [from, from + size) that can be read: a file mapped past its end has pages
@@ -1940,15 +2054,13 @@ fn copy_readable(from: u64, to: u64, size: u64, shared: bool) {
     let mut buf = vec![0u8; 0x4000];
     for o in (0..size).step_by(0x4000) {
         let n = (size - o).min(0x4000) as usize;
-        let local = libc::iovec { iov_base: buf.as_mut_ptr() as *mut libc::c_void, iov_len: n };
-        let remote = libc::iovec { iov_base: (from + o) as *mut libc::c_void, iov_len: n };
-        let got = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
+        let got = read_self(from + o, &mut buf[..n]);
         // Zero (or unreadable) pages are punched out of the shared file instead of written:
         // big reservations nobody touched (biomed's) would otherwise fill RAM with zeroes.
-        if got <= 0 || buf[..got as usize].iter().all(|&b| b == 0) {
+        if buf[..got].iter().all(|&b| b == 0) {
             if shared { unsafe { libc::fallocate(shm::fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, (to + o - shm::BASE) as i64, n as i64) }; }
         } else {
-            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), (to + o) as *mut u8, got as usize) };
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), (to + o) as *mut u8, got) };
         }
     }
 }
@@ -1986,8 +2098,8 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
             log(&format!("androk: vm_map offset {offset:#x} size {size:#x} past its entry's {:#x} (flags {flags:#x})", e.size));
             return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
         }
-        let share = if copy != 0 { libc::MAP_PRIVATE } else { libc::MAP_SHARED };
-        unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, share | libc::MAP_FIXED, shm::fd(), (e.off + offset) as i64) }
+        let share = if copy != 0 || e.snapshot { libc::MAP_PRIVATE } else { note_shared(at, size); libc::MAP_SHARED };
+        unlocked(|| unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, share | libc::MAP_FIXED, shm::fd(), (e.off + offset) as i64) })
     };
     if p == libc::MAP_FAILED { log(&format!("androk: vm_map at {at:#x} size {size:#x}: {}", std::io::Error::last_os_error())); return Reply::simple(3, &[]); } // KERN_NO_SPACE
     Reply::simple(0, &at.to_le_bytes())
@@ -2126,6 +2238,12 @@ pub(crate) mod tests {
         buf[..7].copy_from_slice(&[19, 28, port, 0, 0, 78, 0xabcd]);
         assert_eq!(mach_msg([p, 1, 28, 0, 0, 0, 0, 0]), 0);
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 16, 4), (RCV_TOO_LARGE, 36, port));
+        // MACH_RCV_LARGE_IDENTITY, on a set: the length, and the port to receive it from.
+        let set = new_set();
+        assert_eq!(set_member(port, set, true, false), 0);
+        (out[1], out[3]) = (0, 0);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2 | 4 | 8, 0, 28, set as u64, 0, 0, 0]), RCV_TOO_LARGE);
+        assert_eq!((out[1], out[3]), (28, port));
         assert_eq!(receive_into(port, out.as_mut_ptr() as u64, 128, 4), (0, 36, port));
         assert_eq!(out[5], 78);
 
@@ -2467,29 +2585,91 @@ pub(crate) mod tests {
         assert_eq!((used(lost), used(named), used(queued), used(live)), (0, 1, 1, 1));
     }
 
+    fn anon(size: usize) -> &'static mut [u8] {
+        // 16 KiB aligned, as every guest range is.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), size + 0x4000, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) } as u64;
+        unsafe { std::slice::from_raw_parts_mut(((p + 0x3fff) & !0x3fff) as *mut u8, size) }
+    }
+    /// qemu-user has no process_vm_readv; arm64 CI and phones run these tests for real.
+    fn no_reads() -> bool { read_self(b"x".as_ptr() as u64, &mut [0]) == 0 }
+    fn entry_of(name: u32) -> Entry { let _g = lock(); let Some((Kobj::MemEntry, e)) = kobject(me(), name) else { panic!("no memory entry") }; k().entries[e] }
+    fn entry(at: &[u8], perm: u32) -> (u32, Entry) {
+        let name = { let _g = lock(); entry_for(at.as_ptr() as u64, at.len() as u64, perm, 0).unwrap().0 };
+        (name, entry_of(name))
+    }
+    /// What two sweeps 2 s apart do.
+    fn forget_ports() {
+        let _g = lock();
+        sweep_ports();
+        for p in k().ports.iter_mut() { if p.used != 0 && p.idle != 0 { p.idle = 1; } }
+        sweep_ports();
+    }
+    fn has(e: &Entry) -> bool { let _g = lock(); k().entries.iter().any(|x| x.serial == e.serial) }
+
     #[test]
     fn memory_entry_outlives_one_holders_release() {
         // SpringBoard's audio buffers: the server gave its entry back after sending it, androk
         // freed it for everyone, and the client's vm_map found no memory entry.
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         init(None);
-        let t = me();
-        let (e, id, a, b) = {
-            let _g = lock();
-            let e = (0..MAXE).find(|&i| k().entries[i].size == 0).unwrap();
-            let id = new_id(Kobj::MemEntry, e as u64, -1);
-            k().entries[e] = Entry { off: 0, size: 0x4000, port: id, gone: 0 };
-            (e, id, name_in_right(t, id, false), name_in_right(t, id, true))
-        };
-        release_entry(a);
-        let _g = lock();
-        k().entries[e].gone = 1; // long ago
-        reclaim_entries();
-        assert_eq!(k().entries[e].size, 0x4000, "freed while another name holds it");
-        assert!(matches!(kobject(t, b), Some((Kobj::MemEntry, x)) if x == e));
-        k().tasks[t].names[(b >> 8) as usize] = 0;
-        reclaim_entries();
-        assert_eq!((k().entries[e].size, k().ports[id as usize].used), (0, 0));
+        let (a, e) = entry(anon(0x4000), VM_COPY | 3);
+        let b = { let _g = lock(); name_in_right(me(), id_of(me(), a), true) };
+        release_send(a);
+        forget_ports();
+        give_back();
+        assert_eq!(entry_of(b).serial, e.serial, "freed while another name holds it");
+        { let _g = lock(); k().tasks[me()].names[(b >> 8) as usize] = 0; } // the client ended
+        forget_ports();
+        give_back();
+        assert!(!has(&e));
+    }
+
+    #[test]
+    fn the_same_copy_is_kept_once_and_its_pages_go_back_unmapped() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        if no_reads() { return; }
+        let m = anon(3 << 20);
+        (m[5], m[2 << 20]) = (7, 9);
+        let ((a, ea), (b, eb)) = (entry(m, VM_COPY | 3), entry(m, VM_COPY | 3));
+        assert_eq!((ea.off, ea.serial), (eb.off, eb.serial), "copied twice");
+        m[2 << 20] = 1; // the copies stay as they were, and the next is another
+        let (c, ec) = entry(m, VM_COPY | 3);
+        let at = |e: &Entry, o: usize| unsafe { *((shm::BASE + e.off) as *const u8).add(o) };
+        assert_eq!((at(&ea, 5), at(&ea, 2 << 20), at(&ec, 2 << 20)), (7, 9, 1));
+        // One name left, then none but a mapping, then nothing.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), 0x4000, libc::PROT_READ, libc::MAP_PRIVATE, shm::fd(), (ea.off + (1 << 20)) as i64) };
+        release_send(a);
+        release_send(c);
+        forget_ports();
+        give_back();
+        assert_eq!((has(&ea), has(&ec)), (true, false));
+        release_send(b);
+        forget_ports();
+        give_back();
+        assert!(has(&ea), "its pages went while they were mapped");
+        unsafe { libc::munmap(p, 0x4000) };
+        give_back();
+        assert!(!has(&ea));
+        assert_eq!(at(&ea, 5), 0);
+    }
+
+    #[test]
+    fn two_entries_of_a_shared_range_stand_for_the_same_pages() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        if no_reads() { return; }
+        let m = anon(0x10000);
+        m[1] = 3;
+        let (_, a) = entry(m, 3);
+        let (_, b) = entry(&m[0x4000..0x8000], 3);
+        assert_eq!((b.serial, b.off), (a.serial, a.off + 0x4000), "the second entry cut the first off");
+        assert_eq!(entry(m, 3).1.serial, a.serial);
+        m[0x4002] = 5;
+        assert_eq!(unsafe { *((shm::BASE + b.off + 2) as *const u8) }, 5);
+        // Other memory at the address since: not those pages any more.
+        unsafe { libc::mmap(m.as_mut_ptr() as _, m.len(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+        assert_ne!(entry(m, 3).1.serial, a.serial);
     }
 
     #[test]
