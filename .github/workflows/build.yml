@@ -204,8 +204,9 @@ jobs:
           # iDroid's bundle: a failure leaves it out, not the drivers above.
           (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
-  # iOS without a phone: boots to the Home Screen on the CPU renderer, touches it over the panel
-  # socket, keeps screenshots and delays (tools/ui_test.py, artifact ui-test). Nothing waits for it.
+  # iOS without a phone: boots to the Home Screen with the app's GPU host on lavapipe, touches it
+  # over the panel socket, keeps screenshots and delays (tools/ui_test.py, artifact ui-test).
+  # Nothing waits for it.
   ui:
     runs-on: ubuntu-24.04-arm
     if: github.ref == 'refs/heads/androk-dev'
@@ -222,12 +223,47 @@ jobs:
             androk
             rust
 
+      # The GPU path without a phone: the app's GPU host built for this machine, on lavapipe.
+      - name: Cached GPU host for Linux
+        id: gpu
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/gpu-linux/out
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+      - name: GPU host for Linux
+        if: steps.gpu.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q; sudo apt-get install -y -q libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev
+          git config --global user.name ci; git config --global user.email ci@localhost
+          tools/gpu-linux/build.sh
+          rm -rf androgpu/reims/work
+          ls -la tools/gpu-linux/out
+      - uses: actions/cache/save@v4
+        if: steps.gpu.outputs.cache-hit != 'true'
+        with:
+          path: tools/gpu-linux/out
+          key: ${{ steps.gpu.outputs.cache-primary-key }}
+      - id: drivers
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/bundle/**', 'androgpu/reims/gpu/sources.lock', 'androgpu/reims/gpu/env.sh', 'androgpu/reims/scripts/*') }}
+          enableCrossOsArchive: true
+
       - name: Build
         run: |
+          D=rust/ios-drivers
+          mkdir -p $D/System/Library/Extensions $D/Library/Audio/Plug-Ins/HAL
+          cp -R androaudio/out/AndroiAudio.driver $D/Library/Audio/Plug-Ins/HAL/
+          cp -R androgpu/reims/build/gpu/bundle/reims-graphics.bundle $D/System/Library/Extensions/
           (cd androk && cargo build --release) & a=$!
           (cd rust && cargo build --release --bin androi-ci --bin androi-desktop)
           wait $a
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get install -y -q mesa-vulkan-drivers
 
       # The androk job makes it.
       - name: Cached iOS files
@@ -268,7 +304,7 @@ jobs:
           rust/target/release/androi-ci ready iosroot
           free -m | sed -n 2p; df -h . | tail -1
           # Past the cap the kernel kills androk, not the runner.
-          timeout 900 sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          timeout 900 sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
           sudo dmesg | grep -i 'oom\|killed process' | tail -5
           ls -la ui; tail -c 30000000 ui/boot1.log > ui/t && mv ui/t ui/boot1.log
 

@@ -3,13 +3,16 @@
 
 ui_test.py <androk> <root> <out dir>
 
-Frames and touches go over androk's panel socket (androk/src/panel.rs), as in the app; iOS draws on
-the CPU. Each step gets a half-size PNG and a line in steps.txt: the delay from the finger's first
+Frames and touches go over androk's panel socket (androk/src/panel.rs), as in the app. With
+GPU_HOST=<gpu-host> (tools/gpu-linux) iOS draws through the app's GPU path on lavapipe, else on the
+CPU. Each step gets a half-size PNG and a line in steps.txt: the delay from the finger's first
 event to the first new picture, the pictures a second while things move, the longest standstill
-between two of them, and when the last one came. The CPU renderer is slow, so compare runs with
+between two of them, and when the last one came. Both renderers are slow, so compare runs with
 each other, not with a phone.
 """
+import glob
 import os
+import re
 import signal
 import socket
 import struct
@@ -91,8 +94,33 @@ def say(l):
         f.write(l + "\n")
 
 
-def boot(n):
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROK_TRACE_FOR="", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV="", ANDROI_BATTERY="",
+def gpu_host(n):
+    """Starts the GPU host: its process and socket, or None without one."""
+    exe = os.environ.get("GPU_HOST")
+    if not exe:
+        return None, ""
+    sock, log = os.path.abspath(os.path.join(OUT, "gpu.sock")), os.path.join(OUT, f"gpu-host{n}.log")
+    if os.path.exists(sock):
+        os.remove(sock)
+    f = open(log, "wb")
+    icd = glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")
+    p = subprocess.Popen([exe, "-v", sock], env=dict(os.environ, VK_DRIVER_FILES=icd[0] if icd else ""), stdout=f, stderr=f)
+    for _ in range(300):
+        if b"listening on " in open(log, "rb").read():
+            return p, sock
+        if p.poll() is not None:
+            break
+        time.sleep(0.1)
+    say("the GPU host is not up")
+    p.kill()
+    return None, ""
+
+
+def boot(n, gpu):
+    # What the app tells iOS's daemons with a GPU (rust/src/ios.rs).
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
+    gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR="", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=gpu_env if gpu else "", ANDROI_BATTERY="",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences"),
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "SpringBoard:120,backboardd:120"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
@@ -162,8 +190,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     for n in range(1, int(os.environ.get("BOOTS", "1")) + 1):
         say(f"== boot {n}")
+        host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
-        p = boot(n)
+        p = boot(n, gpu)
         try:
             if not wait_ui(scr, p, t0):
                 return 1
@@ -175,6 +204,9 @@ def main():
             step(scr, p, f"b{n}-page-1-again", 60, 450, 350, 450)
         finally:
             stop(p)
+            if host:
+                host.terminate()
+                host.wait()
     return 0
 
 
