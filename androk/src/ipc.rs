@@ -52,7 +52,7 @@ pub const MAXT: usize = 256;
 const MAXN: usize = 8192;
 
 #[repr(C)]
-struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watched: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32 }
+struct PortS { used: u8, kobj: Kobj, special_reply: bool, trace_move: bool, watched: bool, recv_task: i32, kdata: u64, head: u64, tail: u64, count: u32, seq: AtomicU32, limit: u32, links: u64, ctx: u64, pd: u32, trace_request: u32, boot_sync_dest: u32, idle: u32, sync_dest: u32, carrier: u32 }
 /// A port's place in a port set (Kobj::Set). As in XNU a port may be in many sets at once (CFRunLoop
 /// has one for each mode) and its messages stay on the port. `next`: the port's next link. A set's
 /// list (`before`, `after`; `head` its first) begins with the links whose ports hold messages, the
@@ -120,7 +120,7 @@ fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
         if p.used == 0 {
-            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.watched = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.idle = 0;
+            p.used = 1; p.kobj = kobj; p.special_reply = false; p.trace_move = false; p.watched = false; p.kdata = kdata; p.recv_task = recv; p.head = 0; p.tail = 0; p.count = 0; p.limit = 0; p.links = 0; p.pd = 0; p.trace_request = 0; p.boot_sync_dest = 0; p.sync_dest = 0; p.carrier = 0; p.idle = 0;
             return k.next_port;
         }
     }
@@ -148,7 +148,7 @@ fn sweep_ports() {
         t.names.iter().chain(&t.special).chain(&t.registered).for_each(|&id| hold(id));
     }
     for p in k.ports.iter().filter(|p| p.used != 0) {
-        for id in [p.pd, p.boot_sync_dest] { hold(id); }
+        for id in [p.pd, p.boot_sync_dest, p.sync_dest] { hold(id); }
         let mut at = if p.kobj == Kobj::Set { 0 } else { p.head };
         while at != 0 {
             let m = unsafe { &*(at as *const MsgS) };
@@ -1013,6 +1013,8 @@ pub fn mach_msg2(a: [u64; 8]) -> u64 {
 /// timeout_ms counts only with MACH_RCV_TIMEOUT (0x100) or MACH_SEND_TIMEOUT (0x10).
 struct Msg { options: u64, buf: u64, send_size: u32, rcv_size: u32, rcv_name: u32, header: [u32; 6], timeout_ms: u64 }
 
+const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn run(m: &Msg) -> u64 {
     if m.options & 1 != 0 {
         let r = { let _g = lock(); send(m) };
@@ -1024,6 +1026,8 @@ fn run(m: &Msg) -> u64 {
     let end = (m.options & MACH_RCV_TIMEOUT != 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(m.timeout_ms));
     let mut transit_end: Option<std::time::Instant> = None;
     let mut waiting = false;
+    // An answer that takes long is told once, with who owes it: what stands still waits for that.
+    let mut late = (m.options & MACH_RCV_SYNC_WAIT != 0).then(|| std::time::Instant::now() + LATE);
     loop {
         let (id, seq, trace_request, special_reply) = {
             let _g = lock();
@@ -1042,6 +1046,10 @@ fn run(m: &Msg) -> u64 {
                 if cancel_boot_transit_request(id) { return receive(m, id); }
             }
             let p = &k().ports[id as usize];
+            if late.is_some_and(|t| now >= t) {
+                late = None;
+                if p.sync_dest != 0 { log(&format!("androk: thread {} waits {LATE:?} already for an answer from {}", unsafe { libc::gettid() }, holder(p.sync_dest))); }
+            }
             (id, p.seq.load(Acquire), p.trace_request, p.special_reply)
         };
         let left = match end {
@@ -1065,6 +1073,7 @@ fn run(m: &Msg) -> u64 {
             log(&format!("androk: Mach trace {trace_request} Reply wait tid {tid} name {:#x} port {id} options {:#x}", m.rcv_name, m.options));
         }
         let left = transit_end.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now())).or(left);
+        let left = [left, late.map(|t| t.saturating_duration_since(std::time::Instant::now()))].into_iter().flatten().min();
         waiting = true;
         shm::wait(&k().ports[id as usize].seq, seq, left);
     }
@@ -1134,6 +1143,7 @@ fn send(m: &Msg) -> u64 {
         let port = &mut kernel.ports[reply as usize];
         if port.special_reply && port.recv_task == sender as i32 {
             port.boot_sync_dest = if eligible { dest } else { 0 };
+            port.sync_dest = dest;
         }
     }
     if rd == PORT_SEND_ONCE {
@@ -1283,12 +1293,24 @@ fn begin_receive_move(id: u32, sender: i32, carrier: u32, msg_id: u32) {
     leave_sets(id);
     let port = &mut k().ports[id as usize];
     port.recv_task = IN_TRANSIT;
+    port.carrier = carrier;
     port.trace_move = TRACE.load(Relaxed);
     port.seq.fetch_add(1, Release);
     shm::wake_all(&port.seq);
     if port.trace_move {
         log(&format!("androk: Mach receive right {id} left task {sender} in message {msg_id} to port {carrier}"));
     }
+}
+
+/// Who has the receive right of port `id`, for the log.
+fn holder(id: u32) -> String {
+    let p = &k().ports[id as usize];
+    let who = match usize::try_from(p.recv_task) {
+        Ok(t) => { let exe = &k().tasks[t].exe; String::from_utf8_lossy(&exe[..exe.iter().position(|&c| c == 0).unwrap_or(0)]).into_owned() }
+        Err(_) if p.recv_task == IN_TRANSIT && p.carrier != id => format!("nobody yet: it is in a message to {}", holder(p.carrier)),
+        Err(_) => "nobody".into(),
+    };
+    format!("port {id} ({} messages wait) of {who}", p.count)
 }
 
 fn finish_receive_move(id: u32, receiver: usize) {
@@ -1418,7 +1440,7 @@ fn cancel_boot_transit_request(reply: u32) -> bool {
             if port.tail == node { port.tail = previous; }
             port.count -= 1;
             trace_message(header.trace, "discarded: startup port still in transit", dest, msg);
-            log(&format!("androk: SpringBoard startup request to port {dest} expired in transit; notified reply {reply}"));
+            log(&format!("androk: SpringBoard startup request to port {dest} expired in transit; notified reply {reply}; {}", holder(dest)));
             shm::free(node as *mut u8);
             return true;
         }
@@ -1489,7 +1511,7 @@ fn receive(m: &Msg, id: u32) -> u64 {
         return RCV_TOO_LARGE;
     }
     take_first(id);
-    if p.special_reply { p.boot_sync_dest = 0; }
+    if p.special_reply { (p.boot_sync_dest, p.sync_dest) = (0, 0); }
     let mut msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) }.to_vec();
     shm::free(first as *mut u8);
     trace_message(trace, "delivered", id, &msg);

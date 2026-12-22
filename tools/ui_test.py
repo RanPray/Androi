@@ -135,7 +135,7 @@ def boot(n, gpu):
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR="", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=gpu_env if gpu else "", ANDROI_BATTERY="",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences"),
-               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "SpringBoard:120,backboardd:120"))
+               ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "mediaremoted:60"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
