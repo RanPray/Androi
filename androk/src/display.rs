@@ -53,6 +53,7 @@ static CHANGED: Condvar = Condvar::new();
 pub fn swap_end(id: u32, surface: u32, asked: u64) {
     if !iosurface::retain(surface) { return; }
     info().ask(id, asked);
+    note_rate(asked, now_ns());
     let mut q = QUEUE.lock().unwrap();
     if !q.started { q.started = true; std::thread::Builder::new().name("display-swap".into()).spawn(show_swaps).unwrap(); }
     // Past the time a picture may take (the host's own wait is 50 ms) the compositor goes on.
@@ -61,6 +62,24 @@ pub fn swap_end(id: u32, surface: u32, asked: u64) {
     drop(q);
     if let Some(s) = late { iosurface::release(s.surface); }
     CHANGED.notify_all();
+}
+
+/// Every 240 swaps the log tells how fast iOS drew them (pauses left out) and the least step between
+/// the times it drew them for: 8.33 ms at 120 Hz.
+fn note_rate(asked: u64, now: u64) {
+    static SEEN: Mutex<[u64; 5]> = Mutex::new([0; 5]);
+    let mut seen = SEEN.lock().unwrap();
+    let [n, moving, last, last_asked, step] = &mut *seen;
+    let since = now - std::mem::replace(last, now);
+    if since < 250_000_000 { *n += 1; *moving += since; }
+    if asked != 0 {
+        let d = asked.saturating_sub(std::mem::replace(last_asked, asked)) * 125 / 3;
+        if d > 1_000_000 && (*step == 0 || d < *step) { *step = d; }
+    }
+    if *n == 240 {
+        crate::ipc::log(&format!("androk: 240 swaps at {:.1} a second, for times {:.2} ms apart", 240e9 / *moving as f64, *step as f64 / 1e6));
+        (*n, *moving, *step) = (0, 0, 0);
+    }
 }
 
 fn show_swaps() {

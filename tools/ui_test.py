@@ -8,8 +8,10 @@ GPU_HOST=<gpu-host> (tools/gpu-linux) iOS draws through the app's GPU path on la
 CPU. Each step gets a half-size PNG and a line in steps.txt: the delay from the finger's first
 event to the first new picture, the pictures a second while things move, the longest standstill
 between two of them, and when the last one came. Both renderers are slow, so compare runs with
-each other, not with a phone.
+each other, not with a phone. PERF=<perf> also tells which code ran while the pages moved
+(perf-pages.txt). The end of steps.txt has the frame rates and crashes from androk's log.
 """
+import collections
 import glob
 import os
 import re
@@ -160,8 +162,8 @@ def settle(scr, quiet=3.0, limit=30.0, strip=None):
         time.sleep(0.1)
 
 
-def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
-    """A tap, or a swipe to (x1, y1) in `secs`; then the picture's answer to it."""
+def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0):
+    """A tap, or a swipe to (x1, y1) in `secs`; then the picture's answer to it, until it stood still for `quiet`."""
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
         return
@@ -176,7 +178,7 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
         x1, y1 = x0, y0
     scr.touch(2, x1, y1)
     strip = []
-    settle(scr, strip=strip)
+    settle(scr, quiet, strip=strip)
     c = scr.changes[n:]
     if c:
         gaps = [b - a for a, b in zip(c, c[1:])]
@@ -187,6 +189,48 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
         say(f"{name}: NO new picture")
     scr.shot(name)
     png(name + "-strip", [b"".join(r) for r in zip(*strip)])
+
+
+# Icons on the first page and in the dock.
+APPS = [("settings", 351, 627), ("notes", 159, 417), ("clock", 351, 417), ("photos", 252, 312), ("safari", 159, 831), ("messages", 252, 831)]
+
+
+def profile(name, secs):
+    """Samples what every CPU runs for `secs` seconds."""
+    perf = os.environ.get("PERF")
+    if not perf:
+        return None
+    data = os.path.join(OUT, f"{name}.perf")
+    return subprocess.Popen(["sudo", "-n", perf, "record", "-q", "-e", "cpu-clock", "-F", "299", "-a", "-o", data, "--", "sleep", str(secs)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def report(name):
+    data = os.path.join(OUT, f"{name}.perf")
+    if not os.path.exists(data):
+        return
+    with open(os.path.join(OUT, f"perf-{name}.txt"), "wb") as f:
+        for by in ("comm", "comm,dso", "comm,dso,sym"):
+            subprocess.run(["sudo", "-n", os.environ["PERF"], "report", "--stdio", "-q", "--percent-limit", "0.15", "--sort", by, "-i", data],
+                           stdout=f, stderr=subprocess.DEVNULL)
+    subprocess.run(["sudo", "-n", "rm", data])
+
+
+def told(n):
+    """The frame rates and the crashes in androk's log."""
+    exe, dead = {}, collections.Counter()
+    for l in open(os.path.join(OUT, f"boot{n}.log"), errors="replace"):
+        pid, _, t = l.rstrip().partition("] ")
+        if m := re.match(r"androk 1\.0\.0: (\S+)", t):
+            exe[pid] = os.path.basename(m[1])
+        elif " swaps at " in t:
+            say(f"{exe.get(pid)}: {t}")
+        elif m := re.match(r"androk: guest crashed: (signal \d+ at pc \S+)", t):
+            dead[f"{exe.get(pid)} {m[1]}"] += 1
+        elif "expired in transit" in t:
+            dead["a request of SpringBoard's that no one took in 20 s"] += 1
+    for what, times in dead.most_common(30):
+        say(f"{times} x {what}")
 
 
 def wait_ui(scr, p, t0):
@@ -213,15 +257,26 @@ def main():
                 return 1
             settle(scr, 5, 60)
             scr.shot(f"boot{n}")
-            step(scr, p, f"b{n}-swipe-up", 207, 890, 207, 300)
+            step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
+            perf = profile("pages", 12)
             step(scr, p, f"b{n}-page-2", 350, 450, 60, 450)
             step(scr, p, f"b{n}-page-1", 60, 450, 350, 450)
-            step(scr, p, f"b{n}-page-1-again", 60, 450, 350, 450)
+            if perf:
+                perf.wait()
+            for app, x, y in APPS:
+                step(scr, p, f"b{n}-{app}", x, y, quiet=6)
+                if app == "settings":
+                    step(scr, p, f"b{n}-scroll", 207, 700, 207, 200)
+                    step(scr, p, f"b{n}-scroll-back", 207, 250, 207, 750)
+                step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2)
+            step(scr, p, f"b{n}-control-center", 400, 2, 400, 500)
         finally:
             stop(p)
             if host:
                 host.terminate()
                 host.wait()
+        told(n)
+        report("pages")
     return 0
 
 
