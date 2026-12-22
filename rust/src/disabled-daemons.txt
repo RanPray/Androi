@@ -152,3 +152,7 @@ com.apple.remoteappintentsd
 com.apple.contacts.postersyncd
 com.apple.contacts.donation-agent
 com.apple.assetsd.nebulad
+# Androi's own: these end right after they start, and launchd restarts them for ever.
+# shortcut: duetexpertd needs data vaults (wallpaper gallery), spaceattributiond APFS fsctls (iPhone Storage); add them to androk, then remove these.
+com.apple.duetexpertd
+com.apple.spaceattributiond

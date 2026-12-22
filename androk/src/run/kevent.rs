@@ -183,6 +183,15 @@ fn redrive_request(list: &mut [Knote], kq: i64) {
     wake();
 }
 
+/// close(fd) takes the descriptor's knotes with it: a later file of the same number would wake them
+/// with a freed udata (mDNSResponder jumped through one).
+pub fn closed(fd: i32) {
+    if let Some(s) = state().as_mut() { drop_fd(s, fd); }
+}
+fn drop_fd(s: &mut State, fd: i32) {
+    for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE) && k.ev.ident == fd as u64)); }
+}
+
 /// Release any workloop ownership before its thread port name can be reused.
 pub fn thread_exited(port: u32) {
     let mut g = state();
@@ -658,6 +667,15 @@ mod proc_tests {
 #[cfg(test)]
 mod workloop_tests {
     use super::*;
+
+    #[test]
+    fn close_drops_the_descriptors_knotes_only() {
+        let mut s = State::default();
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None };
+        s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
+        drop_fd(&mut s, 5);
+        assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);
+    }
 
     #[test]
     fn request_with_owner_in_snapshot_stays_pending_until_live_unlock() {

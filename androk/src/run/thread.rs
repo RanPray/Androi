@@ -13,6 +13,7 @@ static TSD_OFFSET: AtomicU64 = AtomicU64::new(0);
 static PORT_OFFSET: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
+    static NICE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     /// This thread's port (the main thread keeps ipc::THREAD).
     static PORT: Cell<u32> = const { Cell::new(crate::ipc::THREAD) };
     /// A workqueue thread's memory base (0 for other threads): it parks there when it returns.
@@ -57,13 +58,37 @@ pub fn register(a: [u64; 8]) -> u64 {
     0x4000_00DF
 }
 
+/// A thread's QoS as Linux niceness, after iDroid's qos_nice.h (GPL-3.0): the screen's threads go
+/// before background work, which else shares the cores evenly with them.
+fn nice(qos: u32) {
+    // Going back up takes RLIMIT_NICE (Android gives every process 40); without it nothing changes.
+    static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*USABLE.get_or_init(|| unsafe { let mut l: libc::rlimit = std::mem::zeroed(); libc::getrlimit(libc::RLIMIT_NICE, &mut l) == 0 && l.rlim_cur >= 27 }) { return; }
+    let n = nice_of(qos);
+    if NICE.with(|c| c.replace(n)) != n { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, n) }; }
+}
+fn nice_of(qos: u32) -> i32 { match qos { 1 | 2 => 6, 3 => 2, 5 => -2, 6 => -4, _ => 0 } }
+/// The QoS class (1 to 6) in a pthread priority; 0: none.
+fn qos_of(pp: u64) -> u32 {
+    if pp & 0x2200_0000 != 0 { return 0; } // a scheduler priority, or the event manager
+    match (pp >> 8) & 0x3f { 0 => 0, b => b.trailing_zeros() + 1 }
+}
+/// bsdthread_ctl SET_SELF: flags 1 sets the QoS, 4 (fixed priority) opts out of it.
+pub fn set_self(pp: u64, flags: u64) {
+    if flags & 4 != 0 { nice(0); } else if flags & 1 != 0 && qos_of(pp) != 0 { nice(qos_of(pp)); }
+}
+pub fn background(on: bool) { nice(if on { 2 } else { 0 }); }
+/// A process starts at the normal niceness, whatever thread spawned it.
+pub fn nice_reset() { NICE.with(|c| c.set(i32::MIN)); nice(0); }
+
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
 pub fn create(a: [u64; 8]) -> Result<u64, i32> {
     if a[4] & 0x0100_0000 == 0 { return Err(22); } // PTHREAD_START_CUSTOM
     let port = crate::ipc::thread_port();
     let flags = (a[4] & !0x2000_0000) | 0x1000_0000; // not SUSPENDED; TSD_BASE_SET
     let r = Regs { x: [a[3], port as u64, a[0], a[1], a[2], flags], x18: a[3] + TSD_OFFSET.load(Relaxed), sp: a[2], pc: START.load(Relaxed) };
-    spawn(r, port, Box::new(|| {}))?;
+    let qos = if a[4] & 0x0800_0000 != 0 { qos_of(a[4] & 0xff_ffff) } else { 0 }; // PTHREAD_START_QOSCLASS
+    spawn(r, port, Box::new(move || nice(qos)))?;
     Ok(a[3])
 }
 
@@ -151,6 +176,9 @@ fn spawn(r: Regs, port: u32, init: Box<dyn FnOnce() + Send>) -> Result<(), i32> 
     let wq = r.pc == WQ_START.load(Relaxed);
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
+        // Linux passes the maker's niceness on.
+        NICE.with(|c| c.set(i32::MIN));
+        nice(if wq { (r.x[4] & 0xff) as u32 } else { 0 });
         if wq { BASE.with(|b| b.set(base)); }
         init();
         // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
@@ -180,6 +208,7 @@ fn park() -> ! {
             match rx.recv() { Ok(j) => j, Err(_) => exit_thread() } // handed out just now
         }
     };
+    nice((job.flags & 0xff) as u32);
     (job.init)();
     let me = pthread_of(base);
     let r = Regs { x: [me, port() as u64, base + vm::PAGE, job.list, job.flags | TSD_BASE_SET | REUSE, job.n], x18: me + TSD_OFFSET.load(Relaxed), sp: job.sp, pc: WQ_START.load(Relaxed) };
@@ -206,4 +235,13 @@ unsafe fn enter(r: &Regs) -> ! {
         in("x0") r.x[0], in("x1") r.x[1], in("x2") r.x[2], in("x3") r.x[3], in("x4") r.x[4], in("x5") r.x[5],
         options(noreturn)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn qos_to_nice() {
+        // user-interactive, background, none, the event manager
+        for (pp, n) in [(0x2000, -4), (0x200, 6), (0, 0), (0x0200_2000, 0)] { assert_eq!(super::nice_of(super::qos_of(pp)), n, "{pp:#x}"); }
+    }
 }

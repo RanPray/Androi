@@ -232,6 +232,8 @@ fn stage_system_apps(root: &std::path::Path) {
             && { let _ = std::fs::remove_dir_all(dir.join(&name)); std::fs::rename(&src, dir.join(&name)).is_ok() };
         if ok { moved += 1 } else { failed += 1 }
     }
+    // guest/lsrebuild.c: new apps, so LaunchServices scans again.
+    if moved > 0 { let _ = std::fs::remove_file(root.join("private/var/db/.androi-apps-registered")); }
     if moved + failed > 0 { prep_log(&format!("staged system apps: {moved} installed, {failed} not")); }
 }
 
@@ -298,7 +300,7 @@ fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
     n
 }
 
-/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices at each boot.
+/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices, once.
 /// launchd has no job of its own for it, so it takes peakpowermanagerd's place: a one-shot root
 /// job that runs at load and that Androi has no use for.
 const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));

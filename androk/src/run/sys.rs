@@ -76,19 +76,27 @@ type R = Result<(u64, u64), i32>;
 fn ok(v: u64) -> R { Ok((v, 0)) }
 fn host(r: i64) -> R { if r < 0 { Err(host_err()) } else { ok(r as u64) } }
 
-/// A change to a folder's entries, as root: iOS daemons run as root and ignore permission bits,
-/// androk runs as the app's user. On EACCES the parents get the owner's rwx, then one retry.
+/// A path call as root: iOS daemons run as root and ignore permission bits, androk runs as the
+/// app's user. On EACCES every folder above gets the owner's rwx, and the file its rw, then one retry.
 fn as_root(paths: &[&std::ffi::CStr], f: impl Fn() -> i64) -> R {
     let r = f();
     if r >= 0 || host_err() != 13 { return host(r); }
-    for p in paths {
-        let b = p.to_bytes();
-        let Some(i) = b.iter().rposition(|&c| c == b'/') else { continue };
-        let Ok(dir) = std::ffi::CString::new(&b[..i.max(1)]) else { continue };
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::stat(dir.as_ptr(), &mut st) } == 0 { unsafe { libc::chmod(dir.as_ptr(), (st.st_mode & 0o7777) | 0o700) }; }
+    for p in paths { unlock(std::path::Path::new(std::ffi::OsStr::from_bytes(p.to_bytes()))); }
+    let r = f();
+    if r < 0 { let e = host_err(); log(&format!("androk: error {e} on {paths:?}")); return Err(e); }
+    ok(r as u64)
+}
+fn unlock(p: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    // From the top: a folder without x hides the ones below it.
+    let mut all: Vec<_> = p.ancestors().collect();
+    all.reverse();
+    for q in all {
+        let Ok(m) = std::fs::symlink_metadata(q) else { continue };
+        let want = if m.is_dir() { 0o700 } else if m.is_file() { 0o600 } else { continue };
+        let mode = m.permissions().mode() & 0o7777;
+        if mode & want != want { let _ = std::fs::set_permissions(q, std::fs::Permissions::from_mode(mode | want)); }
     }
-    host(f())
 }
 
 fn cstr<'a>(a: u64) -> Result<&'a [u8], i32> {
@@ -519,6 +527,9 @@ fn hwcap(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP) } & bit !=
 const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("kern.ostype", || st("Darwin")), ("kern.osrelease", || st("24.6.0")), ("kern.osrevision", || i32v(199506)),
     ("kern.osversion", || st("22H124")), ("kern.osproductversion", || st("18.7.2")), ("kern.osproductversioncompat", || st("18.7.2")),
+    // Without a controller bluetoothd exits at chip boot and launchd restarts it for ever; in a VM it
+    // stays up, idle (after iDroid's bsd_sysctl.cpp).
+    ("kern.hv_vmm_present", || i32v(ipc::exe_of(std::process::id() as i32).is_some_and(|p| format!("{p:?}").contains("bluetoothd")) as i32)),
     ("kern.osreleasetype", || st("User")), ("kern.osbuildconfig", || st("user")), ("kern.hostname", || st("iPhone")),
     ("kern.hostid", || i32v(0)), ("kern.maxvnodes", || i32v(150000)), ("kern.maxproc", || i32v(2000)), ("kern.maxfiles", || i32v(150000)),
     ("kern.maxfilesperproc", || i32v(10240)), ("kern.maxprocperuid", || i32v(1000)), ("kern.argmax", || i32v(1048576)),
@@ -669,7 +680,13 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if a[2] != 0 && ns > 0 { std::thread::sleep(std::time::Duration::from_nanos(ns as u64)); }
             Err(60) // ETIMEDOUT
         }
-        478 => ok(0), // bsdthread_ctl: QoS overrides, nothing to do
+        478 => match a[0] { // bsdthread_ctl
+            0x100 => { super::thread::set_self(a[1], a[3]); ok(0) } // SET_SELF(priority, voucher, flags)
+            0x800 => ok(ncpu() as u64), // QOS_MAX_PARALLELISM: 0 made every dispatch_apply serial
+            _ => ok(0), // QoS overrides: nothing to do
+        },
+        // setpriority(PRIO_DARWIN_THREAD, 0, PRIO_DARWIN_BG or 0)
+        96 if a[0] == 3 && a[1] == 0 => { super::thread::background(a[2] & 0x1000 != 0); ok(0) }
         336 => proc_info(a),
         // fileport_makeport(fd, *name), fileport_makefd(name): a descriptor carried by a Mach right (xpc_fd_create).
         // The sender keeps a duplicate open (any number: F_DUPFD past RLIMIT_NOFILE is EINVAL); the receiver takes it with pidfd_getfd, or reopens /proc/pid/fd/N.
@@ -735,7 +752,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
         16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
         41 => host(unsafe { libc::dup(fd) } as i64),
-        90 => host(unsafe { libc::dup2(fd, a[1] as i32) } as i64),
+        90 => { if a[1] as i32 != fd { super::kevent::closed(a[1] as i32); } host(unsafe { libc::dup2(fd, a[1] as i32) } as i64) }
         42 => { let mut p = [0i32; 2]; if unsafe { libc::pipe(p.as_mut_ptr()) } < 0 { return Err(host_err()); } Ok((p[0] as u64, p[1] as u64)) }
         95 => host(unsafe { libc::fsync(fd) } as i64),
         200 => { let p = path(a[0], true)?; host(unsafe { libc::truncate(p.as_ptr(), a[1] as i64) } as i64) }
@@ -897,18 +914,18 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             if unsafe { super::OSLOG } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); return ok(a[2]); }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
-        216 => { let p = path(a[0], true)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
+        216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 if cstr(a[0])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
-        5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
+        5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
         463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
         522 => Err(ENOTSUP), // necp_session_open: no network policy sessions, as without the entitlement
-        218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }
+        218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
-            host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
+            as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
         }
-        6 | 399 => host(unsafe { libc::close(fd) } as i64),
+        6 | 399 => { super::kevent::closed(fd); host(unsafe { libc::close(fd) } as i64) }
         20 => ok(pid() as u64),
         39 => ok(ppid() as u64),
         242 | 245 => { // fsctl/ffsctl: reads answer zeroes (no snapshot or device status), after iDroid
@@ -936,7 +953,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let _ = std::fs::create_dir_all(&dir);
             let p = std::ffi::CString::new(dir.join(std::ffi::OsStr::from_bytes(&name)).as_os_str().as_bytes()).map_err(|_| EINVAL)?;
             if n == 267 { return as_root(&[&p], || unsafe { libc::unlink(p.as_ptr()) } as i64); }
-            host(unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[2] as u32) } as i64)
+            as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[2] as u32) } as i64)
         }
         24 | 25 => ok(crate::ipc::creds().0 as u64), // getuid, geteuid
         43 | 47 => ok(crate::ipc::creds().1 as u64), // getegid, getgid

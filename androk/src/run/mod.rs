@@ -275,6 +275,7 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
+    thread::nice_reset();
     // A spawned process's stderr is often /dev/null: a panic is told in the log as well.
     std::panic::set_hook(Box::new(|i| log(&format!("androk: panic: {i}"))));
     unsafe {
