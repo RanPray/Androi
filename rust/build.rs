@@ -1,6 +1,9 @@
 //! The iOS drivers that go into the root at each boot: `ios-drivers/`, a copy of the root's layout,
 //! with the Metal bundle (built on macOS) and AndroiAudio.driver (androaudio/build.sh, any Linux).
 //! Without them the app is built without, and iOS has no GPU driver or speaker.
+//! CameraUI.framework/ShutterLiquid.metallib stands in for Apple's, compiled for Apple's GPU: the
+//! Metal bundle refuses that file, and Camera crashes without an archive. It is an empty archive of
+//! the bundle's own format (RgfxBinaryArchiveFile.cpp), so Camera compiles its shutter itself.
 use std::path::Path;
 
 fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
