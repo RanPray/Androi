@@ -313,7 +313,7 @@ thread_local! {
     pub static WAIT: std::cell::Cell<Option<WaitDetails>> = const { std::cell::Cell::new(None) };
 }
 
-pub fn call(m: &mut libc::mcontext_t) {
+pub fn call(m: &mut super::fast::Regs) {
     WAIT.with(|c| c.set(None));
     LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
     let x = &mut m.regs;
@@ -1048,7 +1048,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let r = unsafe { libc::fstatat(libc::AT_FDCWD, p.as_ptr(), &mut st, if a[3] & 0x20 != 0 { libc::AT_SYMLINK_NOFOLLOW } else { 0 }) };
             stat_out(r, &st, a[2])
         }
-        366 => ok(super::thread::register(a)),
+        366 => {
+            // An app's main thread draws its frames, SpringBoard's too.
+            let exe = unsafe { (*std::ptr::addr_of!(EXE)).as_str() };
+            if exe.contains(".app/") && !exe.contains(".appex/") { crate::gpu::frame_thread(false); }
+            ok(super::thread::register(a))
+        }
         360 => ok(super::thread::create(a)?),
         361 => ok(super::thread::terminate(a)?),
         367 => ok(0), // workq_open

@@ -84,7 +84,33 @@ const CODE: [(u64, u32, u32); 16] = [
     (0x1_d3a3_5e74, 0x5400_0200, 0xd65f_03c0),
 ];
 
+/// The words of the cache at [addr, addr + size), from its files.
+fn words_at(dir: &Path, addr: u64, size: u64) -> Option<Vec<u32>> {
+    files(dir).iter().find_map(|p| {
+        let f = std::fs::File::open(p).ok()?;
+        let m = mappings(&f)?.1.into_iter().find(|m| addr >= m.addr && addr + size <= m.addr + m.size)?;
+        let mut b = vec![0u8; size as usize];
+        f.read_exact_at(&mut b, m.off + addr - m.addr).ok()?;
+        Some(b.chunks_exact(4).map(|c| le32(c, 0)).collect())
+    })
+}
+
 fn code_patches(dir: &Path) -> Result<(), String> {
+    apply(dir, &CODE, true)?;
+    // The thunks are whole before any site branches to them.
+    let plan = words_at(dir, super::fast::TEXT.0, super::fast::TEXT.1).and_then(|t| super::fast::cache_plan(&t));
+    let Some(plan) = plan else { log("androk: libsystem_kernel is not the one known here: its calls trap"); return Ok(()) };
+    let (sites, thunks): (Vec<_>, Vec<_>) = plan.into_iter().partition(|p| p.1 != 0);
+    if apply(dir, &thunks, false)?.1 != 0 { log("androk: no room for the call thunks: calls trap"); return Ok(()); }
+    let (n, _) = apply(dir, &sites, false)?;
+    if n != 0 { log(&format!("androk: {n} system calls go without a trap")); }
+    Ok(())
+}
+
+/// Puts words into the cache's files, each checked against the one expected there: how many it
+/// changed, and how many it left because another word was there.
+fn apply(dir: &Path, words: &[(u64, u32, u32)], tell: bool) -> Result<(usize, usize), String> {
+    let (mut done, mut other) = (0, 0);
     for p in files(dir) {
         let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else { continue };
         use std::io::{Read, Seek, SeekFrom, Write};
@@ -93,7 +119,7 @@ fn code_patches(dir: &Path) -> Result<(), String> {
         let (mo, mc) = (le32(&h, 0x10) as u64, le32(&h, 0x14) as u64);
         let mut m = vec![0u8; (mc * 32) as usize];
         f.seek(SeekFrom::Start(mo)).and_then(|_| f.read_exact(&mut m)).map_err(|e| e.to_string())?;
-        for &(addr, old, new) in &CODE {
+        for &(addr, old, new) in words {
             for i in 0..mc as usize {
                 let (a, size, foff) = (le64(&m, i * 32), le64(&m, i * 32 + 8), le64(&m, i * 32 + 16));
                 if addr < a || addr >= a + size { continue; }
@@ -101,14 +127,14 @@ fn code_patches(dir: &Path) -> Result<(), String> {
                 let mut w = [0u8; 4];
                 f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut w)).map_err(|e| e.to_string())?;
                 match u32::from_le_bytes(w) {
-                    x if x == old => { f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(&new.to_le_bytes())).map_err(|e| e.to_string())?; log(&format!("androk: shared cache patched at {addr:#x}")); }
+                    x if x == old => { f.seek(SeekFrom::Start(at)).and_then(|_| f.write_all(&new.to_le_bytes())).map_err(|e| e.to_string())?; done += 1; if tell { log(&format!("androk: shared cache patched at {addr:#x}")); } }
                     x if x == new => {}
-                    x => log(&format!("androk: shared cache word at {addr:#x} is {x:#x}, not patched")),
+                    x => { other += 1; log(&format!("androk: shared cache word at {addr:#x} is {x:#x}, not patched")); }
                 }
             }
         }
     }
-    Ok(())
+    Ok((done, other))
 }
 
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {

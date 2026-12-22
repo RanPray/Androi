@@ -207,6 +207,17 @@ pub fn present_surface(id: u32) -> bool {
     rp.result == 0
 }
 
+/// This thread carries the screen's frames (`compositor`: it gives the swaps): the host puts it under
+/// Android's performance hint, which keeps it on a fast core at a fast clock. After iDroid's gpu.cpp.
+pub fn frame_thread(compositor: bool) {
+    const FRAME_THREAD: u32 = 17;
+    let Some(fd) = device().and_then(|d| dial(&d.host)) else { return };
+    let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u64;
+    let r = exchange(fd, &request(FRAME_THREAD, 0, 0, 0, 2, 0, 0, 0, &[tid, compositor as u64]), &[]);
+    unsafe { libc::close(fd) };
+    log(&format!("androk: frame thread {tid} hinted: {:?}", r.map(|(rp, _)| rp.result)));
+}
+
 pub fn open(t: u32) -> i32 {
     if !present() { return UNSUPPORTED; }
     if t == RGFX { me().opens += 1; return 0; }

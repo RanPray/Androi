@@ -1,6 +1,6 @@
 //! Running a guest: map the program and dyld into guest memory, build the stack XNU would, install
 //! the seccomp filter and the SIGSYS handler, and jump in. Every `svc #0x80` the guest makes then
-//! comes back as SIGSYS and is answered by `sys`. The design follows iDroid's ikernel (GPL-3.0).
+//! comes back as SIGSYS (or, from libsystem_kernel, straight: fast.rs) and is answered by `sys`. The design follows iDroid's ikernel (GPL-3.0).
 
 pub mod commpage;
 mod sys;
@@ -9,6 +9,7 @@ mod kevent;
 mod rwlock;
 mod proc;
 mod cache;
+mod fast;
 
 mod vm;
 
@@ -164,7 +165,8 @@ fn seccomp() -> Result<(), String> {
 
 extern "C" fn on_sigsys(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let uc = unsafe { &mut *(ctx as *mut libc::ucontext_t) };
-    sys::call(&mut uc.uc_mcontext);
+    // regs, sp, pc, pstate: the part of the context a call may change.
+    sys::call(unsafe { &mut *(std::ptr::addr_of_mut!(uc.uc_mcontext.regs) as *mut fast::Regs) });
 }
 
 /// The guest's return addresses along its frame-pointer chain.
@@ -198,12 +200,18 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     }
 }
 
+thread_local! {
+    /// The top of this thread's signal stack, for fast.rs.
+    static ALTSTACK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Each host thread answers its guest's system calls on a stack of its own.
 pub fn altstack() {
     unsafe {
         let size = 256 << 10;
         let st = libc::stack_t { ss_sp: libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0), ss_flags: 0, ss_size: size };
         libc::sigaltstack(&st, std::ptr::null_mut());
+        ALTSTACK.with(|c| c.set(st.ss_sp as u64 + size as u64));
     }
 }
 

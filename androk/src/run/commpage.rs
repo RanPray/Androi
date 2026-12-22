@@ -14,6 +14,8 @@ pub fn absolute_time() -> u64 {
 /// Where the commpage keeps scale()'s factors for the patched mach_absolute_time (cache.rs): a
 /// place XNU leaves empty.
 const SCALE: usize = 0xF80;
+/// Where it keeps this process's entry for system calls that do not trap (fast.rs).
+pub const COMM_ENTRY: u64 = vm::COMMPAGE + SCALE as u64 + 16;
 const RATE: &str = "ANDROK_CNTFRQ";
 
 fn counter() -> u64 {
@@ -85,6 +87,7 @@ pub fn install(lse: bool) -> Result<(), String> {
         let (int, frac) = scale(rate());
         put(SCALE, &int.to_le_bytes());
         put(SCALE + 8, &frac.to_le_bytes());
+        put(SCALE + 16, &super::fast::entry().to_le_bytes());
         let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) };
         let wall_us = now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1000;

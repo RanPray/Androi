@@ -336,6 +336,25 @@ fn path_of(i: usize, plane: &str) -> String {
     format!("{plane}:/{}", comps.join("/"))
 }
 
+/// Logs how fast frames came while they came without a pause, and this thread's CPU time for one.
+fn frame_stats() {
+    use std::time::{Duration, Instant};
+    static S: Mutex<Option<(Instant, Instant, u32, Duration)>> = Mutex::new(None); // since, last, frames, CPU then
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    let (now, cpu) = (Instant::now(), Duration::new(t.tv_sec as u64, t.tv_nsec as u32));
+    let mut s = S.lock().unwrap();
+    if let Some((since, last, n, was)) = s.as_mut() {
+        if last.elapsed() < Duration::from_millis(150) {
+            (*last, *n) = (now, *n + 1);
+            if since.elapsed() < Duration::from_secs(1) { return; }
+        }
+        let time = *last - *since;
+        if *n >= 5 { crate::ipc::log(&format!("androk: {n} frames in {} ms, {} fps, {} us of CPU each", time.as_millis(), (*n as f64 / time.as_secs_f64()) as u32, cpu.saturating_sub(*was).as_micros() / *n as u128)); }
+    }
+    *s = Some((now, now, 0, cpu));
+}
+
 /// A swapped surface to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
 fn show(id: u32, swap: u32) {
     if let Some((p, px)) = crate::iosurface::pixels(id) {
@@ -659,7 +678,11 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }
         ("IOMobileFramebufferShim", 29) => { obytes.extend((1792.0f32 / 326.0).to_le_bytes()); obytes.extend((828.0f32 / 326.0).to_le_bytes()); }
         ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
-        ("IOMobileFramebufferShim", 4) => { static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
+        ("IOMobileFramebufferShim", 4) => {
+            thread_local!(static HINTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+            if !HINTED.with(|h| h.replace(true)) { crate::ipc::unlocked(|| crate::gpu::frame_thread(true)); }
+            frame_stats();
+            static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
         // SwapEnd: the swap id at 0x98, then each of 4 layers' surface id (iDroid's layout).
         // shortcut: logged (the first frames, then every 60th), shown nowhere until the app reads them
         ("IOMobileFramebufferShim", 5 | 6) => {
@@ -669,7 +692,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             // The bottom layer goes to the app's screen. shortcut: one layer, 32-bit pixels only; blend the others when iOS uses them
             if let Some(id) = (1..=4).map(|l| w(0x98 + 4 * l)).find(|&id| id != 0) {
                 // With the GPU the host draws the picture into the app's layer itself, no copy.
-                if !(crate::gpu::present() && crate::gpu::present_surface(id)) {
+                // The host may wait for the picture: without the kernel lock, or every task waits with it.
+                if !(crate::gpu::present() && crate::ipc::unlocked(|| crate::gpu::present_surface(id))) {
                     show(id, swap);
                     if crate::gpu::present() { reshow(id, swap); }
                 }
