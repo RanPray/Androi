@@ -254,10 +254,8 @@ fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, init: Box<dyn FnOnce(
 
 /// bsdthread_terminate(stack, size, port, sem) and the end of a workqueue thread.
 pub fn terminate(a: [u64; 8]) -> Result<u64, i32> {
+    // For a worker too this is all of its memory, guard page included (_pthread_wqthread_setup's freeaddr).
     if a[0] != 0 && a[1] != 0 { vm::release(a[0], vm::round(a[1])); }
-    // The guard page below a worker's stack is not in what libpthread gives back.
-    let base = BASE.with(|b| b.get());
-    if base != 0 { vm::release(base, vm::PAGE); }
     exit_thread()
 }
 
@@ -292,8 +290,7 @@ fn exit_thread() -> ! {
     }
     THREADS.lock().unwrap().remove(&port());
     super::kevent::thread_exited(port());
-    // shortcut: the guest stack stays (libpthread keeps the pthread_t on it in its thread list) and so
-    // do the host thread's stack and thread-locals; park workers when churn costs too much.
+    // shortcut: the host thread's stack and thread-locals stay; free them when churn costs too much.
     unsafe { libc::syscall(libc::SYS_exit, 0) };
     unreachable!()
 }
