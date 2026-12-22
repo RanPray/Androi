@@ -279,6 +279,8 @@ pub fn frame_thread(compositor: bool) {
     let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u64;
     let r = plain(FRAME_THREAD, &[tid, compositor as u64], 0);
     log(&format!("androk: frame thread {tid} hinted: {:?}", r.map(|(rp, _)| rp.result)));
+    #[cfg(target_arch = "aarch64")]
+    crate::run::thread::frame();
 }
 
 /// IOServiceOpen on the accelerator with this connect type: an IOReturn.

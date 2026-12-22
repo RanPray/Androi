@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn set_mod_time_and_mode() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let f = std::env::temp_dir().join("androk-setattr-test");
+        let f = std::env::temp_dir().join(format!("androk-setattr-test-{}", std::process::id()));
         std::fs::write(&f, b"x").unwrap();
         // common MODTIME (16 bytes) | ACCESSMASK (4)
         let al = [5u32, 0x400 | 0x20000, 0, 0, 0, 0];
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn name_type_and_size() {
-        let dir = std::env::temp_dir().join("androk-attr-test");
+        let dir = std::env::temp_dir().join(format!("androk-attr-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("file.txt");
         std::fs::write(&f, b"hello").unwrap();

@@ -1259,9 +1259,9 @@ software: one frame of a big blur takes 1 to 2 s there, so gaps of about a secon
 | cfprefsd 10 s late, each time | fseventsd without `/dev/fsevents` sleeps and never says it is ready | 8ec1966 |
 | Widgets stay grey | our own fallback failed nine of SpringBoard's requests to chronod | a401ea1 |
 | No time in the status bar | SpringBoard hides it until lockdownState is "activated" | 06c414e |
-| Screen threads wait behind daemons | every thread ran at the same niceness; now it follows QoS, scheduling policy and process type | 47e32a4 |
+| Screen threads wait behind daemons | every thread ran at the same niceness; now it follows QoS, scheduling policy and process type | 47e32a4; threads that draw frames keep -8 since the commit after 90d2f13 |
 | Image caches refused (`_dirhelper_relative`, errno 19) | getattrlist told no mount flags, so the volume was not a local one | 94266ba |
-| Timers never fire; PosterBoard killed once a minute | libdispatch's manager came once per process: its event stayed "out with a thread" because it was looked for in queue -2, not -1. `dispatch_after` and timers on global queues never ran again. Broken since 24d6efb | the commit after 94266ba |
+| Timers never fire; PosterBoard killed once a minute | libdispatch's manager came once per process: its event stayed "out with a thread" because it was looked for in queue -2, not -1. `dispatch_after` and timers on global queues never ran again. Broken since 24d6efb | 90d2f13 |
 
 **Refresh rate**: Settings, Display (file `data/refresh`, 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
 iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for twice that rate, at most 120.

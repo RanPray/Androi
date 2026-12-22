@@ -14,6 +14,8 @@ static PORT_OFFSET: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static NICE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// Whether it draws the screen's frames.
+    static FRAME: Cell<bool> = const { Cell::new(false) };
     /// This thread's port (the main thread keeps ipc::THREAD).
     static PORT: Cell<u32> = const { Cell::new(crate::ipc::THREAD) };
     /// A workqueue thread's memory base (0 for other threads): it parks there when it returns.
@@ -73,8 +75,16 @@ fn set_nice(n: i32) {
     // Going back up takes RLIMIT_NICE (Android gives every process 40); without it nothing changes.
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*USABLE.get_or_init(|| unsafe { let mut l: libc::rlimit = std::mem::zeroed(); libc::getrlimit(libc::RLIMIT_NICE, &mut l) == 0 && l.rlim_cur >= 27 }) { return; }
-    let n = n + NICE_BASE.load(Relaxed);
+    let n = if FRAME.with(|f| f.get()) { FRAME_NICE } else { n + NICE_BASE.load(Relaxed) };
     if NICE.with(|c| c.replace(n)) != n { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, n) }; }
+}
+/// What the GPU host gives its own threads and those that carry the screen's frames.
+const FRAME_NICE: i32 = -8;
+/// This thread draws the screen's frames: it stays there, whatever iOS asks for it later.
+pub fn frame() {
+    FRAME.with(|f| f.set(true));
+    THREADS.lock().unwrap().entry(port()).or_insert((unsafe { libc::gettid() }, None)).1 = Some(FRAME_NICE);
+    set_nice(FRAME_NICE);
 }
 fn nice_of(qos: u32) -> i32 { match qos { 1 | 2 => 6, 3 => 2, 5 => -2, 6 => -4, _ => 0 } }
 /// A scheduler priority as niceness. An app's main thread has 47, the compositor's threads 54 and 55.
@@ -95,6 +105,7 @@ pub fn set_policy(id: u32, name: u32, a: [i32; 3]) {
     let Some(n) = policy(id, a) else { return };
     if name == port() { return set_nice(n); }
     if let Some(t) = THREADS.lock().unwrap().get_mut(&name) {
+        if t.1 == Some(FRAME_NICE) { return; }
         t.1 = Some(n);
         if t.0 != 0 { unsafe { libc::setpriority(libc::PRIO_PROCESS, t.0 as libc::id_t, n + NICE_BASE.load(Relaxed)) }; }
     }
@@ -104,9 +115,10 @@ fn qos_of(pp: u64) -> u32 {
     if pp & 0x2200_0000 != 0 { return 0; } // a scheduler priority, or the event manager
     match (pp >> 8) & 0x3f { 0 => 0, b => b.trailing_zeros() + 1 }
 }
-/// bsdthread_ctl SET_SELF: flags 1 sets the QoS, 4 (fixed priority) opts out of it.
+/// bsdthread_ctl SET_SELF: flags 1 sets the QoS. 4 (fixed priority) only stops it from decaying in
+/// XNU: the priority stays what it is.
 pub fn set_self(pp: u64, flags: u64) {
-    if flags & 4 != 0 { nice(0); } else if flags & 1 != 0 && qos_of(pp) != 0 { nice(qos_of(pp)); }
+    if flags & 1 != 0 && qos_of(pp) != 0 { nice(qos_of(pp)); }
 }
 pub fn background(on: bool) { nice(if on { 2 } else { 0 }); }
 /// Added to every thread's niceness: an app extension (widgets, the dozens Settings indexes at its
