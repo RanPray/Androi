@@ -1020,6 +1020,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 if cstr(a[0])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
+        // The file system's event log. Without it fseventsd sleeps for good, and every process that asks
+        // it to watch a folder (cfprefsd, configd, UserEventAgent) waits 10 s, one after the other.
+        5 | 398 if cstr(a[0])? == b"/dev/fsevents" => host(unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) } as i64),
         5 | 398 => { let p = path(a[0], a[1] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]), a[2] as u32) } as i64) }
         463 | 464 if cstr(a[1])? == crate::audio::DEVICE => host(crate::audio::open()? as i64),
         // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
@@ -1066,6 +1069,18 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         // FIONBIO, FIONREAD: the same requests on the host; FIOASYNC, FIOCLEX, FIONCLEX: accepted.
         54 if a[1] == 0x8004_667e || a[1] == 0x4004_667f => host(unsafe { libc::ioctl(a[0] as i32, if a[1] == 0x8004_667e { libc::FIONBIO } else { libc::FIONREAD } as _, a[2] as *mut i32) } as i64),
         54 if a[1] == 0x8004_667d || a[1] == 0x2000_6601 || a[1] == 0x2000_6602 => ok(0),
+        // /dev/fsevents: FSEVENTS_CLONE {events, count, depth, int *fd} hands out the descriptor events are
+        // read from, WANT_COMPACT_EVENTS, WANT_EXTENDED_INFO and GET_CURRENT_ID are asked of that one.
+        // shortcut: no event is ever written to it, as in iDroid; send some when an app misses changes.
+        54 if a[1] == 0x8018_7301 => {
+            let to: [u8; 8] = bytes(a[2], 24)[16..].try_into().unwrap();
+            let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+            if fd < 0 { return Err(host_err()); }
+            put(u64::from_le_bytes(to), fd)?;
+            ok(0)
+        }
+        54 if a[1] == 0x2000_7365 || a[1] == 0x2000_7366 => ok(0),
+        54 if a[1] == 0x4008_7367 => { put(a[2], 0u64)?; ok(0) }
         54 => Err(ENOTTY),
         58 => {
             let p = fs().host(cstr(a[0])?, false)?;
@@ -1734,7 +1749,20 @@ mod xattr_tests {
 }
 
 #[cfg(test)]
-mod mmap_tests {
+mod call_tests {
+    #[test]
+    fn the_file_event_log_opens_and_stays_silent() {
+        let log = super::bsd(5, [c"/dev/fsevents".as_ptr() as u64, 0, 0, 0, 0, 0, 0, 0]).unwrap().0;
+        let mut fd = -1i32;
+        let clone = [0u64, 4096 << 32 | 13, &mut fd as *mut i32 as u64];
+        super::bsd(54, [log, 0x8018_7301, clone.as_ptr() as u64, 0, 0, 0, 0, 0]).unwrap();
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        assert!(fd > 2 && unsafe { libc::poll(&mut p, 1, 0) } == 0);
+        let mut last = 7u64;
+        super::bsd(54, [fd as u64, 0x4008_7367, &mut last as *mut u64 as u64, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(last, 0);
+    }
+
     #[test]
     fn a_file_ends_in_zeroes_and_jit_memory_is_shared() {
         use std::os::fd::AsRawFd;
