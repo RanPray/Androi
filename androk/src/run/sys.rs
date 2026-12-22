@@ -431,8 +431,16 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         11 => { if a[3] != 0 { unsafe { *(a[3] as *mut i32) = 0 } }; OK }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
         14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
-        // construct's options: {flags, limits}; MPO_INSERT_SEND_RIGHT (0x10) adds a send right.
-        16 | 24 => { let p = if n == 24 { crate::ipc::new_port_ctx(a[2]) as u64 } else { new_port() }; unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p as u32 }; if n == 24 && a[1] != 0 && unsafe { *(a[1] as *const u32) } & 0x10 != 0 { ipc::add_send_refs(p as u32, 1); } OK } // port allocate, construct(context)
+        16 | 24 => { // port allocate(task, right, *name), construct(task, options, context, *name)
+            let p = if n == 24 { ipc::new_port_ctx(a[2]) } else if a[1] == 3 { ipc::new_set() } else { ipc::new_port() };
+            unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p };
+            if n == 24 && a[1] != 0 {
+                let [flags, limit] = unsafe { *(a[1] as *const [u32; 2]) };
+                if flags & 0x10 != 0 { ipc::add_send_refs(p, 1); } // MPO_INSERT_SEND_RIGHT
+                if flags & 2 != 0 { ipc::set_limit(p, limit); } // MPO_QLIMIT
+            }
+            OK
+        }
         19 => { // mod_refs(task, name, right, delta): drop or add send rights, destroy receive right
             let delta = a[3] as i32;
             match (a[2], delta) {
@@ -483,12 +491,12 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             timer_arm(a[0] as u32, if n == 95 { a[2] } else { a[1] });
             OK
         }
-        22 | 23 => if ipc::set_member(a[1] as u32, a[2] as u32, n == 22) { OK } else { 15 }, // insert_member, extract_member
+        22 | 23 => ipc::set_member(a[1] as u32, a[2] as u32, n == 22, false), // insert_member, extract_member
         20 => { // move_member(task, member, after): 0 = out of every set
-            let r = ipc::set_member(a[1] as u32, a[2] as u32, a[2] != 0);
+            let r = ipc::set_member(a[1] as u32, a[2] as u32, true, true);
             // launchd is not syscall-traced; without this, a failed move_member is invisible.
-            log(&format!("androk: move_member member {:#x} after {:#x} -> {}", a[1], a[2], if r { "ok" } else { "failed" }));
-            if r { OK } else { 15 }
+            if r != 0 { log(&format!("androk: move_member member {:#x} after {:#x} -> {r}", a[1], a[2])); }
+            r
         }
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }

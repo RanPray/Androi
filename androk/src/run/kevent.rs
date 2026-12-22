@@ -524,7 +524,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
         let Some(mut e) = ready(&list[i], now) else { i += 1; continue };
         if e.filter == MACHPORT && e.fflags & 0x2 != 0 { // MACH_RCV_MSG
             let (at, cap) = if e.ext[0] != 0 { (e.ext[0], e.ext[1]) } else { (*buf, *left) };
-            let (r, used) = crate::ipc::receive_into(e.ident as u32, at, cap.min(u32::MAX as u64) as u32, e.fflags as u64);
+            let (r, used, on) = crate::ipc::receive_into(e.ident as u32, at, cap.min(u32::MAX as u64) as u32, e.fflags as u64);
             if r == 0x1000_4003 { i += 1; continue; } // taken by someone else meanwhile
             if r != 0 && r != 0x1000_4004 { log(&format!("androk: kevent receive on {:#x}: {r:#x}", e.ident)); }
             // As XNU: ext[1] is the message's own size; libdispatch finds the trailer right after it.
@@ -533,7 +533,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
             e.ext[0] = if r == 0 { at } else { 0 };
             e.ext[1] = size as u64;
             e.fflags = r as u32;
-            e.data = if r == 0x1000_4004 { e.ident as i64 } else { 0 };
+            e.data = if r == 0x1000_4004 { on as i64 } else { 0 };
             if r == 0 && at == *buf { let u = (used as u64 + 15) & !15; *buf += u; *left = left.saturating_sub(u); }
         } else if e.filter == MACHPORT {
             e.fflags = 0; // no receive asked (a peek): fflags is the receive's result, so none

@@ -136,6 +136,11 @@ fn touches(mut c: UnixStream) {
             1 => moves += 1,
             _ => {}
         }
+        if v(2) != 1 {
+            let t = crate::ipc::monotonic();
+            crate::ipc::log(&format!("androk: finger {} {} at {:.2} {:.3}, frame {}, {}.{:03} s", v(1), ["down", "", "up", "cancelled"][v(2).min(3) as usize],
+                f32::from_bits(v(3)), f32::from_bits(v(4)), SWAPS.load(std::sync::atomic::Ordering::Relaxed), t.as_secs(), t.subsec_millis()));
+        }
         crate::hid::touch(v(1), v(2), f32::from_bits(v(3)), f32::from_bits(v(4)));
         if v(2) == 2 && moves > 5 { watch(swaps); }
     }

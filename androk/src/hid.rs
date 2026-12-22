@@ -22,8 +22,12 @@ pub fn map_queue(bytes: usize) -> Option<usize> {
 struct Svc { node: usize, queue: usize, port: u32, time: u64 }
 static SVC: Mutex<Vec<Svc>> = Mutex::new(Vec::new());
 #[derive(Clone, Copy, Default)]
-struct Finger { down: bool, x: f32, y: f32 }
-static FINGERS: Mutex<[Finger; 5]> = Mutex::new([Finger { down: false, x: 0.0, y: 0.0 }; 5]);
+struct Finger { down: bool, edge: bool, x: f32, y: f32 }
+static FINGERS: Mutex<[Finger; 5]> = Mutex::new([Finger { down: false, edge: false, x: 0.0, y: 0.0 }; 5]);
+/// 2 mm of the XR's panel (326 ppi, 828 x 1792) as parts of its width and height: a finger that lands
+/// there came in over the edge. The sensor says so in each report of that finger, and UIKit takes only
+/// such a finger for an edge swipe (unlock, Home, Control Center, back).
+const RIM: [f32; 2] = [2.0 / 25.4 * 326.0 / 828.0, 2.0 / 25.4 * 326.0 / 1792.0];
 
 fn svc<'a>(v: &'a mut Vec<Svc>, node: usize) -> &'a mut Svc {
     if let Some(i) = v.iter().position(|s| s.node == node) { return &mut v[i]; }
@@ -63,6 +67,8 @@ pub fn put(queue: usize, room: u32, data: &[u8]) -> bool {
         } else { return false } // full: the event is lost
     } else if head - tail > entry { write(tail); tail + entry } else { return false };
     q[2].store(new_tail, Release);
+    // As XNU: either the reader's next look sees this entry, or this one sees that it emptied the queue.
+    std::sync::atomic::fence(SeqCst);
     tail == q[1].load(Acquire)
 }
 
@@ -88,6 +94,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     if (phase == 0) == f.down { return; } // a second down, or a move or up with no contact
     (f.x, f.y, f.down) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), phase < 2);
     let (fx, fy) = (f.x, f.y);
+    if phase == 0 { f.edge = [(fx, RIM[0]), (fy, RIM[1])].iter().any(|&(at, rim)| at < rim || at > 1.0 - rim); }
     // kIOHIDDigitizerEvent*: range, touch, position, cancel.
     let change = if phase == 1 { 4 } else { 1 | 2 } | if phase == 3 { 1 << 7 } else { 0 };
     const OPT_RANGE: u32 = 1 << 16; const OPT_TOUCH: u32 = 1 << 17; const OPT_DISPLAY: u32 = 1 << 19; const ABSOLUTE: u32 = 1;
@@ -119,7 +126,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
         let changed = k == finger as usize;
         if !g.down && !changed { continue; }
         if g.down { active += 1; }
-        let mask = if changed { change } else { 0 };
+        let mask = if changed { change | if g.edge { 1 << 11 } else { 0 } } else { 0 }; // kIOHIDDigitizerEventFromEdgeTip
         child |= mask;
         let opt = ABSOLUTE | if g.down { OPT_RANGE | OPT_TOUCH } else { 0 };
         fingers.push((opt, digitizer(opt, 1, g.x as f64, g.y as f64, k as u32 + 1, 2, k as u32 + 2, mask, 0)));

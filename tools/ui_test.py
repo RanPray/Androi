@@ -70,22 +70,32 @@ class Screen:
             except OSError:
                 pass
 
-    def shot(self, name):
+    def rows(self, every):
+        """The picture now, as RGB rows of every so many pixels."""
         with self.lock:
             if self.frame is None:
-                return
+                return []
             w, h, px = self.frame
-        rows = bytearray()
-        for y in range(0, h, 2):
+        out = []
+        for y in range(0, h - every + 1, every):
             r = px[y * w * 4:(y + 1) * w * 4]
-            line = bytearray(w // 2 * 3)
+            line = bytearray(w // every * 3)
             for c in range(3):
-                line[c::3] = r[c::8][:w // 2]
-            rows += b"\0" + line
-        chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
-        with open(os.path.join(OUT, name + ".png"), "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", w // 2, h // 2, 8, 2, 0, 0, 0))
-                    + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+                line[c::3] = r[c::4 * every][:w // every]
+            out.append(line)
+        return out
+
+    def shot(self, name):
+        png(name, self.rows(2))
+
+
+def png(name, rows):
+    if not rows:
+        return
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    with open(os.path.join(OUT, name + ".png"), "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", len(rows[0]) // 3, len(rows), 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows), 6)) + chunk(b"IEND", b""))
 
 
 def say(l):
@@ -137,13 +147,16 @@ def stop(p):
     p.wait()
 
 
-def settle(scr, quiet=3.0, limit=30.0):
-    """Waits until the picture stood still for `quiet` seconds."""
+def settle(scr, quiet=3.0, limit=30.0, strip=None):
+    """Waits until the picture stood still for `quiet` seconds; `strip` gets a small one each 0.3 s."""
     t = time.monotonic()
     while time.monotonic() - t < limit:
         last = scr.changes[-1] if scr.changes else 0
         if time.monotonic() - max(last, t) > quiet:
             return
+        if strip is not None and len(strip) < 10:
+            strip.append(scr.rows(6))
+            time.sleep(0.2)
         time.sleep(0.1)
 
 
@@ -162,7 +175,8 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
         time.sleep(0.08)
         x1, y1 = x0, y0
     scr.touch(2, x1, y1)
-    settle(scr)
+    strip = []
+    settle(scr, strip=strip)
     c = scr.changes[n:]
     if c:
         gaps = [b - a for a, b in zip(c, c[1:])]
@@ -172,6 +186,7 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25):
     else:
         say(f"{name}: NO new picture")
     scr.shot(name)
+    png(name + "-strip", [b"".join(r) for r in zip(*strip)])
 
 
 def wait_ui(scr, p, t0):
