@@ -480,7 +480,6 @@ fn set_ports(t: usize, ports: &[(i32, u32)]) {
 }
 
 const SPRINGBOARD_EXE: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
-const CHRONOD_EXE: &str = "/System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod";
 const SPRINGBOARD_BOOT_SECS: u64 = 300;
 const BOOT_TRANSIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const MACH_SEND_TIMEOUT: u64 = 0x10;
@@ -1269,7 +1268,6 @@ fn run(m: &Msg) -> u64 {
                 if waiting { stay_if_ending(); }
                 return if waiting { RCV_PORT_CHANGED } else { RCV_INVALID_NAME };
             };
-            while skip_chrono_boot_request(source(id)) {}
             let from = source(id);
             if from != 0 { return receive(m, from); }
             let now = std::time::Instant::now();
@@ -1709,44 +1707,6 @@ fn cancel_boot_transit_request(reply: u32) -> bool {
     false
 }
 
-/// Fail the observed ChronoServices RPC during the startup window so a retry cannot keep boot waiting.
-fn skip_chrono_boot_request(id: u32) -> bool {
-    const BOOT_REQUEST_LEN: u32 = 456;
-    const SYNC_REQUEST_KEY: &[u8] = b"bsxpc_CIDr\0";
-    let receiver = me();
-    let executable_is = |task: usize, expected: &[u8]| {
-        let exe = &k().tasks[task].exe;
-        exe.starts_with(expected) && exe[expected.len()] == 0
-    };
-    if !executable_is(receiver, CHRONOD_EXE.as_bytes()) { return false; }
-
-    let first = k().ports[id as usize].head as *mut MsgS;
-    if first.is_null() { return false; }
-    let (sender, len, trace) = unsafe { ((*first).sender, (*first).len, (*first).trace) };
-    if sender < 0 || len != BOOT_REQUEST_LEN { return false; }
-    let sender = sender as usize;
-    let until = k().tasks[sender].springboard_boot_until;
-    if until == 0 || monotonic_seconds() >= until { return false; }
-
-    let msg = unsafe { std::slice::from_raw_parts((first as *const u8).add(MSG_HEADER), len as usize) };
-    if u32_at(msg, 20) != XPC_SYNC_REQUEST || u32_at(msg, 0) & (COMPLEX | 0x1f) != PORT_SEND_ONCE {
-        return false;
-    }
-    let prefix = &msg[24..128];
-    if !prefix.starts_with(b"CPX@") || !prefix.windows(SYNC_REQUEST_KEY.len()).any(|b| b == SYNC_REQUEST_KEY) {
-        return false;
-    }
-    let reply = u32_at(msg, 8);
-    let p = &k().ports[reply as usize];
-    if !p.special_reply || p.recv_task != sender as i32 || !notify_send_once(reply) { return false; }
-
-    // The server never receives the abandoned reply right, so there can be no late reply.
-    take_first(id);
-    trace_message(trace, "discarded: ChronoServices boot fallback", id, msg);
-    log(&format!("androk: ChronoServices boot fallback sent notification to reply port {reply}"));
-    put_reply_away(first);
-    true
-}
 /// Discards a message whose reply port has been told already.
 fn put_reply_away(m: *mut MsgS) {
     unsafe { *((m as *mut u8).add(MSG_HEADER + 8) as *mut u32) = 0 };
@@ -1850,7 +1810,6 @@ pub fn pending(name: u32) -> bool {
 pub fn receive_into(name: u32, buf: u64, size: u32, options: u64) -> (u64, u32, u32) {
     let _g = lock();
     let Some(id) = receive_id(name) else { return (RCV_TIMED_OUT, 0, 0) };
-    while skip_chrono_boot_request(source(id)) {}
     let id = source(id);
     if id == 0 { return (RCV_TIMED_OUT, 0, 0); }
     let on = name_in_for(me(), id, false, false);
@@ -2586,55 +2545,6 @@ pub(crate) mod tests {
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, reply as u64, 0, 0, 0]), 0);
         TRACE.store(was_tracing, Relaxed);
         assert_eq!(k().ports[id_of(me(), reply) as usize].trace_request, 0);
-
-        // A retry of the recorded RPC fails during startup. The same request is
-        // delivered after the temporary fallback expires.
-        let (server, startup_reply) = (new_port(), new_special_reply_port());
-        let (server_id, startup_reply_id, client, previous_exe) = {
-            let _g = lock();
-            let server_id = id_of(me(), server);
-            let startup_reply_id = id_of(me(), startup_reply);
-            let client = new_task_locked().unwrap();
-            k().tasks[client].springboard_boot_until = monotonic_seconds() + SPRINGBOARD_BOOT_SECS;
-            let previous_exe = k().tasks[me()].exe;
-            k().tasks[me()].exe = [0; 256];
-            k().tasks[me()].exe[..CHRONOD_EXE.len()].copy_from_slice(CHRONOD_EXE.as_bytes());
-            k().ports[startup_reply_id as usize].recv_task = client as i32;
-            (server_id, startup_reply_id, client, previous_exe)
-        };
-        let payload = b"CPX@bsxpc_CIDr\0";
-        let mut request = bytemuck(&[PORT_SEND_ONCE | PORT_SEND << 8, 456, startup_reply_id, server_id, 0, 0x4000_0000]).to_vec();
-        request.extend_from_slice(payload);
-        request.resize(456, 0);
-        let mut chrono_out = [0u32; 128];
-        for _ in 0..2 {
-            {
-                let _g = lock();
-                k().ports[startup_reply_id as usize].recv_task = client as i32;
-                assert!(enqueue_from(server_id, request.clone(), client as i32));
-            }
-            assert_eq!(receive_into(server, chrono_out.as_mut_ptr() as u64, 512, 0).0, RCV_TIMED_OUT);
-            assert!(!pending(server));
-            {
-                let _g = lock();
-                k().ports[startup_reply_id as usize].recv_task = me() as i32;
-            }
-            assert_eq!(receive_into(startup_reply, out.as_mut_ptr() as u64, 128, 0).0, 0);
-            assert_eq!(out[5], 71);
-            assert!(!pending(startup_reply));
-        }
-        {
-            let _g = lock();
-            k().tasks[client].springboard_boot_until = monotonic_seconds();
-            k().ports[startup_reply_id as usize].recv_task = client as i32;
-            assert!(enqueue_from(server_id, request, client as i32));
-        }
-        assert_eq!(receive_into(server, chrono_out.as_mut_ptr() as u64, 512, 0).0, 0);
-        assert_eq!(chrono_out[5], 0x4000_0000);
-        {
-            let _g = lock();
-            k().tasks[me()].exe = previous_exe;
-        }
 
         // A stalled transit request is removed without dropping its neighbors. Once the
         // receive right is installed the pending request must be left to the real server.
