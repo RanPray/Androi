@@ -144,7 +144,7 @@ def boot(n, gpu):
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA="0", ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
-               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer"),
+               ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR", "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd"),
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR", "PosterBoard.app:20"))
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
@@ -173,12 +173,18 @@ def settle(scr, quiet=3.0, limit=30.0, strip=None):
         time.sleep(0.1)
 
 
+def same(a, b):
+    """Whether two pictures are alike: a touch that led nowhere (a dialog in the way) has good times too."""
+    return len(a) == len(b) and sum(abs(x - y) for x, y in zip(a, b)) < 2 * len(a)
+
+
 def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0, hold=0.0, key=0):
     """A tap, or a swipe to (x1, y1) in `secs` that rests there for `hold`, or the button `key`; then the picture's
     answer to it, until it stood still for `quiet`."""
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
         return
+    was = b"".join(scr.rows(6))
     n, t0 = len(scr.changes), time.monotonic()
     if key:
         scr.key(key, 1)
@@ -203,7 +209,7 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
         gaps = [b - a for a, b in zip(c, c[1:])]
         time_all = c[-1] - c[0]
         say(f"{name} at {t0:.3f}: first picture after {(c[0] - t0) * 1000:.0f} ms, {len(c)} pictures, {len(gaps) / time_all if time_all else 0:.1f} a second, "
-            f"longest gap {max(gaps, default=0) * 1000:.0f} ms, last after {c[-1] - t0:.1f} s")
+            f"longest gap {max(gaps, default=0) * 1000:.0f} ms, last after {c[-1] - t0:.1f} s" + (", ENDS AS IT BEGAN" if same(was, b"".join(scr.rows(6))) else ""))
     else:
         say(f"{name}: NO new picture")
     scr.shot(name)
