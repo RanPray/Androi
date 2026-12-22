@@ -695,6 +695,7 @@ fn poller() {
                 thread::free_stack(stack);
             } else {
                 for (i, (e, _)) in got.iter().enumerate() { write(374, list + i as u64 * 72, e); }
+                if unsafe { super::TRACE } { log(&format!("  thread for kq {kq:#x}: {:x?}", got.iter().map(|(e, _)| (e.ident, e.filter)).collect::<Vec<_>>())); }
                 let ids: Vec<(i64, u64)> = got.iter().map(|(_, id)| (kq, *id)).collect();
                 let n = got.len() as u64;
                 let mut flags = 0x0008_0000; // KEVENT
@@ -738,6 +739,11 @@ pub fn dump_ownership() {
     let Ok(g) = STATE.try_lock() else { return log("androk: workloop state is locked") };
     let Some(s) = g.as_ref() else { return };
     log(&format!("androk: workloop owners {:x?}, servicers {:x?}", s.owners, s.serving));
+    let now = Instant::now();
+    for (kq, k) in s.kqs.iter().flat_map(|(q, l)| l.iter().map(move |k| (q, k))).filter(|(_, k)| matches!(k.ev.filter, TIMER | USER)) {
+        let due = k.deadline.map(|d| d.saturating_duration_since(now).as_millis() as i64 - now.saturating_duration_since(d).as_millis() as i64);
+        log(&format!("androk:   kq {kq:#x} filter {} ident {:#x} flags {:#x} qos {:#x} due in {due:?} ms, enabled {} out {} triggered {}", k.ev.filter, k.ev.ident, k.ev.flags, k.ev.qos, k.enabled, k.inflight, k.triggered));
+    }
 }
 
 /// The timeout dump: every knote, and for Mach ports what their queue holds.
