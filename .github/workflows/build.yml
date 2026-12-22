@@ -223,6 +223,17 @@ jobs:
             androk
             rust
 
+      # Ahead of the GPU host's build, which adds files that would change this key.
+      - id: drivers
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            androgpu/bundle/out
+            androaudio/out
+            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
+          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/bundle/**', 'androgpu/reims/gpu/sources.lock', 'androgpu/reims/gpu/env.sh', 'androgpu/reims/scripts/*') }}
+          enableCrossOsArchive: true
+
       # The GPU path without a phone: the app's GPU host built for this machine, on lavapipe.
       - name: Cached GPU host for Linux
         id: gpu
@@ -243,16 +254,6 @@ jobs:
         with:
           path: tools/gpu-linux/out
           key: ${{ steps.gpu.outputs.cache-primary-key }}
-      - id: drivers
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            androgpu/bundle/out
-            androaudio/out
-            androgpu/reims/build/gpu/bundle/reims-graphics.bundle
-          key: ios-drivers-x27-${{ hashFiles('androgpu/bundle/*', 'androaudio/*', 'androgpu/reims/gpu/bundle/**', 'androgpu/reims/gpu/sources.lock', 'androgpu/reims/gpu/env.sh', 'androgpu/reims/scripts/*') }}
-          enableCrossOsArchive: true
-
       - name: Build
         run: |
           D=rust/ios-drivers

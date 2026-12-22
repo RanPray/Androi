@@ -1,7 +1,9 @@
 //! The display link's app end (androgpu/reims/kernel/display_link.h): the GPU host draws each
 //! iOS frame into an AHardwareBuffer and sends its handle here; the buffer goes straight onto a
-//! SurfaceControl layer over the window, with no copy through the CPU. Port of iDroid's
-//! app/jni/display.c, without its pacing, glass times and cursor.
+//! SurfaceControl layer over the window, with no copy through the CPU. A frame that comes with a
+//! time is not shown before it, and the host hears when each was on the glass: iOS keeps its beat
+//! by that. Port of iDroid's app/jni/display.c, without its touch pacing, performance hint and
+//! cursor.
 
 use std::ffi::{c_void, CString};
 use std::sync::Mutex;
@@ -12,14 +14,25 @@ const FRAME: u32 = 0x5246_4449; // 'IDFR'
 const RELEASED: u32 = 0x4c52_4449; // 'IDRL'
 const SHOWING: u32 = 0x4853_4449; // 'IDSH'
 const FRAME_TIME: u32 = 0x4d54_4449; // 'IDTM'
+const ON_GLASS: u32 = 0x5450_4449; // 'IDPT'
+const SLACK: u32 = 0x4c53_4449; // 'IDSL'
+// A frame's flags.
 const ACQUIRE_FENCE: u32 = 1;
+const GLASS_TIME: u32 = 1 << 2;
+const MEASURE: u32 = 1 << 4;
 const VERSION: u32 = 1;
+// 'IDSH's last word: no surface on purpose; tells glass times; keeps frames to their times.
 const SHOWING_HIDDEN: u32 = 1;
+const TELLS: u32 = 1 << 1 | 1 << 2;
+/// The rate asked of the screen: twice the 60 pictures a second of iOS, so a late one waits half as long.
+const RATE: f32 = 120.0;
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct ARect { l: i32, t: i32, r: i32, b: i32 }
 
 type Release = extern "C" fn(*mut c_void, i32);
+type Complete = extern "C" fn(*mut c_void, *mut c_void);
 
 struct Api {
     from_window: extern "C" fn(*mut c_void, *const std::ffi::c_char) -> *mut c_void,
@@ -31,6 +44,13 @@ struct Api {
     visibility: extern "C" fn(*mut c_void, *mut c_void, i8),
     geometry: extern "C" fn(*mut c_void, *mut c_void, *const ARect, *const ARect, i32),
     buffer: extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i32, *mut c_void, Release),
+    transparency: extern "C" fn(*mut c_void, *mut c_void, i8),
+    data_space: extern "C" fn(*mut c_void, *mut c_void, i32),
+    present_at: extern "C" fn(*mut c_void, i64),
+    on_complete: extern "C" fn(*mut c_void, *mut c_void, Complete),
+    latch_time: extern "C" fn(*mut c_void) -> i64,
+    present_fence: extern "C" fn(*mut c_void) -> i32,
+    rate: extern "C" fn(*mut c_void, *mut c_void, f32, i8, i8),
     recv: extern "C" fn(i32, *mut *mut c_void) -> i32,
     hb_release: extern "C" fn(*mut c_void),
 }
@@ -52,26 +72,44 @@ fn api() -> Option<&'static Api> {
             visibility: std::mem::transmute(f("ASurfaceTransaction_setVisibility")?),
             geometry: std::mem::transmute(f("ASurfaceTransaction_setGeometry")?),
             buffer: std::mem::transmute(f("ASurfaceTransaction_setBufferWithRelease")?),
+            transparency: std::mem::transmute(f("ASurfaceTransaction_setBufferTransparency")?),
+            data_space: std::mem::transmute(f("ASurfaceTransaction_setBufferDataSpace")?),
+            present_at: std::mem::transmute(f("ASurfaceTransaction_setDesiredPresentTime")?),
+            on_complete: std::mem::transmute(f("ASurfaceTransaction_setOnComplete")?),
+            latch_time: std::mem::transmute(f("ASurfaceTransactionStats_getLatchTime")?),
+            present_fence: std::mem::transmute(f("ASurfaceTransactionStats_getPresentFenceFd")?),
+            rate: std::mem::transmute(f("ASurfaceTransaction_setFrameRateWithChangeStrategy")?),
             recv: std::mem::transmute(f("AHardwareBuffer_recvHandleFromUnixSocket")?),
             hb_release: std::mem::transmute(f("AHardwareBuffer_release")?),
         })
     }).as_ref()
 }
 
-struct Layer { parent: *mut c_void, control: *mut c_void, w: i32, h: i32 }
+/// `told`: what SurfaceFlinger was last told of it apart from its buffers: whether it shows, and
+/// the size of its buffers.
+struct Layer { parent: *mut c_void, control: *mut c_void, w: i32, h: i32, told: Option<(bool, Option<(i32, i32)>)> }
 struct State {
     layer: Option<Layer>,
     visible: bool,
-    client: i32,
-    generation: u32,
     buffers: Vec<(u64, *mut c_void, i32, i32)>,
     on_screen: Option<(i32, i32)>, // the size of the buffer on the layer
 }
 unsafe impl Send for State {}
 
-static ST: Mutex<State> = Mutex::new(State { layer: None, visible: false, client: -1, generation: 0, buffers: Vec::new(), on_screen: None });
+static ST: Mutex<State> = Mutex::new(State { layer: None, visible: false, buffers: Vec::new(), on_screen: None });
+
+/// The host's connection (-1: none) and its number. Its own lock, taken after ST: SurfaceFlinger's
+/// callbacks take this one alone, and one may come while a transaction is made.
+struct Client { fd: i32, generation: u32 }
+static CLIENT: Mutex<Client> = Mutex::new(Client { fd: -1, generation: 0 });
 
 fn log(s: &str) { log::info!("display link: {s}"); }
+
+fn mono_ns() -> i64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
+}
 
 fn packet(fd: i32, w: [u32; 5], fence: i32) -> bool {
     let mut iov = libc::iovec { iov_base: w.as_ptr() as *mut c_void, iov_len: 20 };
@@ -90,21 +128,22 @@ fn packet(fd: i32, w: [u32; 5], fence: i32) -> bool {
             std::ptr::copy_nonoverlapping(&fence as *const i32 as *const u8, libc::CMSG_DATA(c), 4);
         }
     }
-    unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) == 20 }
+    // A frame's release must not be lost, or the host is a buffer short for good: that one can wait.
+    let wait = if w[0] == RELEASED { 0 } else { libc::MSG_DONTWAIT };
+    unsafe { libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL | wait) == 20 }
 }
 
 fn send_showing(s: &State) {
-    if s.client < 0 { return; }
+    let c = CLIENT.lock().unwrap();
+    if c.fd < 0 { return; }
     let shows = s.layer.is_some() && s.visible;
-    packet(s.client, [SHOWING, shows as u32, 1, VERSION, if shows { 0 } else { SHOWING_HIDDEN }], -1);
+    packet(c.fd, [SHOWING, shows as u32, 1, VERSION, TELLS | if shows { 0 } else { SHOWING_HIDDEN }], -1);
 }
 
 /// The frame of `seq` is off the screen: the host may draw into its buffer again.
 fn released(generation: u32, seq: u32, fence: i32) {
-    let s = ST.lock().unwrap();
-    if s.generation == generation && s.client >= 0 {
-        packet(s.client, [RELEASED, seq, (fence >= 0) as u32, 0, 0], fence);
-    }
+    let c = CLIENT.lock().unwrap();
+    if c.generation == generation && c.fd >= 0 { packet(c.fd, [RELEASED, seq, (fence >= 0) as u32, 0, 0], fence); }
     if fence >= 0 { unsafe { libc::close(fence) }; }
 }
 
@@ -113,18 +152,102 @@ extern "C" fn on_release(ctx: *mut c_void, fence: i32) {
     released(generation, seq, fence);
 }
 
-fn apply(s: &mut State, buffer: Option<(*mut c_void, i32, i32, i32, u32)>) {
-    let (Some(a), Some(l)) = (api(), &s.layer) else { return };
+/// A frame the host asks the glass time of. Where it also asks how long the picture took to be
+/// ready: when its transaction was made (`sent`, 0: not asked) and the fence of the GPU's work on
+/// it (`drawn`, owned; -1: it was done).
+struct Timed { generation: u32, seq: u32, sent: i64, drawn: i32 }
+
+/// SurfaceFlinger took the frame (its latch), and the panel shows it once the present fence
+/// signals: a thread waits for that, as other frames' callbacks stand behind this one.
+extern "C" fn on_complete(ctx: *mut c_void, stats: *mut c_void) {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<(Timed, i64, i32)>> = std::sync::OnceLock::new();
+    let t = *unsafe { Box::from_raw(ctx as *mut Timed) };
+    let Some(a) = api() else { return };
+    let (latch, fence) = ((a.latch_time)(stats), (a.present_fence)(stats));
+    if latch <= 0 { // a later frame replaced it first: it was never on the glass
+        for f in [t.drawn, fence] { if f >= 0 { unsafe { libc::close(f) }; } }
+        return;
+    }
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || for (t, latch, fence) in rx { tell_glass(t, latch, fence); });
+        tx
+    });
+    let _ = tx.send((t, latch, fence));
+}
+
+fn tell_glass(t: Timed, latch: i64, fence: i32) {
+    let mut glass = 0;
+    if fence >= 0 {
+        let mut p = libc::pollfd { fd: fence, events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut p, 1, 100) } > 0 { glass = fence_time(fence); }
+        unsafe { libc::close(fence) };
+    }
+    let mut ready = t.sent;
+    if t.drawn >= 0 {
+        let at = fence_time(t.drawn);
+        ready = if at == 0 { 0 } else { ready.max(at) };
+        unsafe { libc::close(t.drawn) };
+    }
+    let lead = if glass > latch && glass - latch <= 100_000_000 { glass - latch } else { 0 };
+    let c = CLIENT.lock().unwrap();
+    if c.generation != t.generation || c.fd < 0 { return; }
+    if ready != 0 && glass > ready && glass - ready <= u32::MAX as i64 { packet(c.fd, [SLACK, t.seq, 0, 0, (glass - ready) as u32], -1); }
+    packet(c.fd, [ON_GLASS, t.seq, glass as u32, (glass >> 32) as u32, lead as u32], -1);
+}
+
+/// When a fence signalled (CLOCK_MONOTONIC ns): 0 where it has not, or does not say.
+fn fence_time(fd: i32) -> i64 {
+    #[repr(C)]
+    struct FileInfo { name: [u8; 32], status: i32, flags: u32, num: u32, pad: u32, fences: u64 }
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    struct FenceInfo { names: [u8; 64], status: i32, flags: u32, time: u64 }
+    const FILE_INFO: u32 = 0xC038_3E04; // SYNC_IOC_FILE_INFO
+    let mut i: FileInfo = unsafe { std::mem::zeroed() };
+    if unsafe { libc::ioctl(fd, FILE_INFO as _, &mut i) } != 0 || i.status != 1 || !(1..=8).contains(&i.num) { return 0; }
+    let mut f: [FenceInfo; 8] = unsafe { std::mem::zeroed() };
+    i.fences = f.as_mut_ptr() as u64;
+    if unsafe { libc::ioctl(fd, FILE_INFO as _, &mut i) } != 0 { return 0; }
+    f[..i.num.min(8) as usize].iter().map(|f| f.time as i64).max().unwrap_or(0)
+}
+
+/// A frame for the layer: its buffer and size, the fence of the GPU's work on it, its sequence and
+/// flags, and the time (ns, 0: none) the screen is not to show it before.
+struct Frame { buffer: *mut c_void, size: (i32, i32), fence: i32, seq: u32, flags: u32, not_before: i64 }
+
+fn apply(s: &mut State, frame: Option<Frame>) {
+    let Some(a) = api() else { return };
+    if frame.as_ref().is_some_and(|f| s.on_screen != Some(f.size)) { s.on_screen = frame.as_ref().map(|f| f.size); }
+    let look = (s.visible && s.on_screen.is_some(), s.on_screen);
+    let Some(l) = s.layer.as_mut() else { return };
     let t = (a.tx_create)();
-    if let Some((hb, w, h, fence, seq)) = buffer {
-        let ctx = Box::into_raw(Box::new((s.generation, seq))) as *mut c_void;
-        (a.buffer)(t, l.control, hb, fence, ctx, on_release);
-        s.on_screen = Some((w, h));
+    if let Some(f) = frame {
+        let generation = CLIENT.lock().unwrap().generation;
+        if f.not_before != 0 { (a.present_at)(t, f.not_before); }
+        if f.flags & GLASS_TIME != 0 {
+            // setBuffer takes the fence: a descriptor of our own is read once the frame was shown.
+            let drawn = if f.flags & MEASURE != 0 && f.fence >= 0 { unsafe { libc::fcntl(f.fence, libc::F_DUPFD_CLOEXEC, 0) } } else { -1 };
+            let sent = if f.flags & MEASURE != 0 && (f.fence < 0 || drawn >= 0) { mono_ns() } else { 0 };
+            (a.on_complete)(t, Box::into_raw(Box::new(Timed { generation, seq: f.seq, sent, drawn })) as *mut c_void, on_complete);
+        }
+        (a.buffer)(t, l.control, f.buffer, f.fence, Box::into_raw(Box::new((generation, f.seq))) as *mut c_void, on_release);
     }
-    if let Some((w, h)) = s.on_screen {
-        (a.geometry)(t, l.control, &ARect { l: 0, t: 0, r: w, b: h }, &ARect { l: 0, t: 0, r: l.w, b: l.h }, 0);
+    // The layer's look goes only where it changed. A transaction of nothing but one layer's buffer
+    // is the kind SurfaceFlinger takes while the GPU still works on the picture; any other waits
+    // for that, and so for a refresh more.
+    if l.told != Some(look) {
+        if l.told.is_none() { (a.rate)(t, l.control, RATE, 0, 1); }
+        if let Some((w, h)) = look.1 {
+            const OPAQUE: i8 = 2;
+            const SRGB: i32 = 142_671_872;
+            (a.transparency)(t, l.control, OPAQUE);
+            (a.data_space)(t, l.control, SRGB);
+            (a.geometry)(t, l.control, &ARect { l: 0, t: 0, r: w, b: h }, &ARect { l: 0, t: 0, r: l.w, b: l.h }, 0);
+        }
+        (a.visibility)(t, l.control, look.0 as i8);
+        l.told = Some(look);
     }
-    (a.visibility)(t, l.control, (s.visible && s.on_screen.is_some()) as i8);
     (a.tx_apply)(t);
     (a.tx_delete)(t);
 }
@@ -138,7 +261,7 @@ pub fn set_window(window: *mut c_void, w: i32, h: i32) {
     if !window.is_null() {
         let parent = (a.from_window)(window, c"Androi iOS host".as_ptr());
         let control = if parent.is_null() { std::ptr::null_mut() } else { (a.create)(parent, c"Androi iOS".as_ptr()) };
-        if !control.is_null() { s.layer = Some(Layer { parent, control, w, h }); } else if !parent.is_null() { (a.release)(parent); }
+        if !control.is_null() { s.layer = Some(Layer { parent, control, w, h, told: None }); } else if !parent.is_null() { (a.release)(parent); }
     }
     send_showing(&s);
     static LISTEN: std::sync::Once = std::sync::Once::new();
@@ -155,10 +278,11 @@ pub fn set_visible(v: bool) {
 }
 
 /// Whether the host's frames reach the screen this way now.
-pub fn linked() -> bool { let s = ST.lock().unwrap(); s.client >= 0 && s.on_screen.is_some() }
+pub fn linked() -> bool { let shown = ST.lock().unwrap().on_screen.is_some(); shown && CLIENT.lock().unwrap().fd >= 0 }
 
 fn listen() {
     unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, -8); // this thread: a frame waits for it
         let ls = libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0);
         let mut sa: libc::sockaddr_un = std::mem::zeroed();
         sa.sun_family = libc::AF_UNIX as _;
@@ -178,12 +302,12 @@ fn listen() {
 fn serve(fd: i32) {
     let Some(a) = api() else { return };
     {
-        let mut s = ST.lock().unwrap();
-        s.client = fd;
-        s.generation += 1;
+        let s = ST.lock().unwrap();
+        { let mut c = CLIENT.lock().unwrap(); c.fd = fd; c.generation += 1; }
         send_showing(&s);
     }
     log("the host is here");
+    let mut timed = (0, 0i64); // the time sent ahead of the frame of a sequence
     loop {
         let mut p = [0u32; 5];
         let mut iov = libc::iovec { iov_base: p.as_mut_ptr() as *mut c_void, iov_len: 20 };
@@ -232,24 +356,26 @@ fn serve(fd: i32) {
                 if fds != (p[4] & ACQUIRE_FENCE != 0) as usize { close_fence(fence); break; }
                 let mut s = ST.lock().unwrap();
                 let b = s.buffers.iter().find(|b| b.0 == id).map(|b| (b.1, b.2, b.3));
+                // A time long past or far off is no refresh's.
+                let at = std::mem::take(&mut timed);
+                let not_before = if at.0 == p[3] && (-1_000_000_000..=250_000_000).contains(&(at.1 - mono_ns())) { at.1 } else { 0 };
                 match b {
-                    Some((hb, w, h)) if id != 0 && s.layer.is_some() => apply(&mut s, Some((hb, w, h, fence, p[3]))),
+                    Some((buffer, w, h)) if id != 0 && s.layer.is_some() => apply(&mut s, Some(Frame { buffer, size: (w, h), fence, seq: p[3], flags: p[4], not_before })),
                     _ => {
                         // No layer (the app is in the background), or the host hides the layer.
-                        let generation = s.generation;
+                        let generation = CLIENT.lock().unwrap().generation;
                         if id == 0 { s.on_screen = None; apply(&mut s, None); }
                         drop(s);
                         released(generation, p[3], fence);
                     }
                 }
             }
-            FRAME_TIME => close_fence(fence),
+            FRAME_TIME => { close_fence(fence); timed = (p[1], ((p[3] as u64) << 32 | p[2] as u64) as i64); }
             _ => { close_fence(fence); break; }
         }
     }
     let mut s = ST.lock().unwrap();
-    s.client = -1;
-    s.generation += 1;
+    { let mut c = CLIENT.lock().unwrap(); c.fd = -1; c.generation += 1; }
     s.on_screen = None;
     apply(&mut s, None);
     for b in s.buffers.drain(..) { (a.hb_release)(b.1); }

@@ -108,7 +108,7 @@ pub fn task() -> i32 { ME.load(Relaxed) }
 fn new_id(kobj: Kobj, kdata: u64, recv: i32) -> u32 {
     let k = k();
     k.since_sweep += 1;
-    if k.since_sweep as usize >= MAXP / 16 { k.since_sweep = 0; sweep_ports(); }
+    if k.since_sweep as usize >= MAXP / 8 { k.since_sweep = 0; sweep_ports(); }
     for _ in 1..MAXP {
         k.next_port = (k.next_port % (MAXP as u32 - 1)) + 1;
         let p = &mut k.ports[k.next_port as usize];
@@ -559,8 +559,8 @@ pub fn surface_port(id: u32) -> u32 { kernel_port_with(Kobj::IoSurface, id as u6
 /// The surface a port of this task stands for. The caller holds the lock (serve).
 pub fn surface_of_port(name: u32) -> Option<u32> { match kobject(me(), name) { Some((Kobj::IoSurface, id)) => Some(id as u32), _ => None } }
 /// The registry node and type of a user client's port (iokit_user_client_trap).
+/// Without the lock, as every IOSurface call asks it: this task's name holds the port.
 pub fn connection(name: u32) -> Option<(usize, u32)> {
-    let _g = lock();
     match kobject(me(), name) { Some((Kobj::IoConnect, d)) => Some((d & 0xffff_ffff, (d >> 32) as u32)), _ => None }
 }
 fn kernel_port(kind: Kobj) -> u32 { let id = new_id(kind, me() as u64, -1); name_in(me(), id) }
