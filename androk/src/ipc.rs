@@ -1905,6 +1905,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_battery_reading_reaches_its_client() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         init(None);
         let wake = new_port();
         let _g = lock();
