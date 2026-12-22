@@ -336,7 +336,7 @@ pub fn call(m: &mut libc::mcontext_t) {
         return;
     }
     let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
-    if n == 521 || n == 520 { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
+    if n == 521 || n == 520 || (n == 328 && x[1] == 6) { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
     if unsafe { TRACE } && matches!(n, 111 | 410 | 363 | 369 | 374 | 375 | 515 | 544 | 334 | 423) { log(&format!("{}({:#x}, {:#x}, {:#x}): may wait", crate::names::bsd(n), a[0], a[1], a[2])); }
     if unsafe { TRACE } && n == 375 {
         let tid = unsafe { libc::gettid() };

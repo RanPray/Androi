@@ -82,18 +82,21 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     s.time = (t.tv_sec as u64 * 24_000_000 + t.tv_nsec as u64 * 3 / 125).max(s.time);
     let sender = crate::iokit::reg()[s.node].id;
     // An IOHIDSystemQueueElement header (u64 timestamp, u64 sender, u32 options, u32 attribute
-    // length, u32 event count), then the IOHIDDigitizerEventData (160 bytes each).
+    // length, u32 event count), then the IOHIDDigitizerEventData (104 bytes each). iOS 18 reads
+    // kernel event data as IOFixed (IOHIDEventData.h, IOHIDAXISEVENT_BASE); iDroid's iOS 27 doubles
+    // put y's high half where iOS 18 reads the path index ("1071731675 >= MAX_PATH_COUNT").
+    const SIZE: usize = 104;
+    let fixed = |v: f64| (v * 65536.0).round() as i32 as u32;
     let digitizer = |options: u32, depth: u8, x: f64, y: f64, index: u32, ttype: u32, identity: u32, mask: u32, child: u32| {
-        let mut b = [0u8; 160];
-        let w32 = |b: &mut [u8; 160], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-        let wf = |b: &mut [u8; 160], o: usize, v: f64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
-        w32(&mut b, 0, 160); w32(&mut b, 4, 11); w32(&mut b, 8, options); b[12] = depth;
-        wf(&mut b, 16, x); wf(&mut b, 24, y);
-        w32(&mut b, 40, index); w32(&mut b, 44, ttype); w32(&mut b, 48, identity); w32(&mut b, 52, mask); w32(&mut b, 56, child);
+        let mut b = [0u8; SIZE];
+        let w32 = |b: &mut [u8; SIZE], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        w32(&mut b, 0, SIZE as u32); w32(&mut b, 4, 11); w32(&mut b, 8, options); b[12] = depth;
+        w32(&mut b, 16, fixed(x)); w32(&mut b, 20, fixed(y));
+        w32(&mut b, 28, index); w32(&mut b, 32, ttype); w32(&mut b, 36, identity); w32(&mut b, 40, mask); w32(&mut b, 44, child);
         if ttype == 2 {
-            w32(&mut b, 88, 2); // orientation quality: what the firmware gives a finger
-            for o in [96, 104, 112] { wf(&mut b, o, 1.0) } // quality, density, irregularity
-            for o in [120, 128] { wf(&mut b, o, 5.0) } // major, minor radius
+            w32(&mut b, 64, 2); // orientation quality: what the firmware gives a finger
+            for o in [68, 72, 76] { w32(&mut b, o, fixed(1.0)) } // quality, density, irregularity
+            for o in [80, 84] { w32(&mut b, o, fixed(5.0)) } // major, minor radius
         }
         b
     };
@@ -114,7 +117,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     // iOS 18's IOHIDEventCreateWithBytes: one header for the entry, then the events back to back,
     // the hand first. (iDroid's iOS 27 layout, a header before each event, made iOS 18 read the
     // second header's timestamp as an event size: "eventDataMaxSize: 188 < eventDataSize".)
-    let mut out = Vec::with_capacity(28 + n as usize * 160);
+    let mut out = Vec::with_capacity(28 + n as usize * SIZE);
     out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
     out.extend(head_opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
     out.extend(hand);

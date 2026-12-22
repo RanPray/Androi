@@ -655,7 +655,16 @@ pub fn port_type(name: u32) -> Option<u32> {
 pub fn mach_msg(a: [u64; 8]) -> u64 {
     let h = unsafe { *(a[0] as *const [u32; 6]) };
     let m = Msg { options: a[1], buf: a[0], send_size: a[2] as u32, rcv_size: a[3] as u32, rcv_name: a[4] as u32, header: h, timeout_ms: a[5] };
-    run(&m)
+    note_error(&m, run(&m))
+}
+
+/// Logs the rare mach_msg errors (CoreAnimation aborts on one without saying which).
+fn note_error(m: &Msg, r: u64) -> u64 {
+    static N: AtomicU32 = AtomicU32::new(0);
+    if !matches!(r, 0 | RCV_TIMED_OUT | SEND_INVALID_DEST) && N.fetch_add(1, Relaxed) < 300 {
+        log(&format!("androk: mach_msg {:#x} options {:#x} dest {:#x} rcv {:#x}", r, m.options, m.header[2], m.rcv_name));
+    }
+    r
 }
 
 /// mach_msg2_trap: the header in registers, the rest in the buffer (iDroid mach.cpp, mach_msg2).
@@ -673,11 +682,11 @@ pub fn mach_msg2(a: [u64; 8]) -> u64 {
             return run(&rcv);
         }
         let m = Msg { options, buf: v[0], send_size: v[2] as u32, rcv_size: (v[2] >> 32) as u32, rcv_name: (a[5] >> 32) as u32, header, timeout_ms: 0 };
-        return run(&m);
+        return note_error(&m, run(&m));
     }
     let header = [a[2] as u32, (a[2] >> 32) as u32, a[3] as u32, (a[3] >> 32) as u32, a[4] as u32, (a[4] >> 32) as u32];
     let m = Msg { options, buf: a[0], send_size: (a[2] >> 32) as u32, rcv_size: a[6] as u32, rcv_name: (a[5] >> 32) as u32, header, timeout_ms: 0 };
-    run(&m)
+    note_error(&m, run(&m))
 }
 
 /// timeout_ms counts only with MACH_RCV_TIMEOUT (0x100).
