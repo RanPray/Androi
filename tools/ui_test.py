@@ -368,6 +368,15 @@ def imported(scr, p, n):
     step(scr, p, f"b{n}-ipa-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
+def time_zone(name):
+    """The phone's zone, as the app sets it before every boot (ios.rs, reset_timezone): the clock must show it."""
+    d = f"{ROOT}/private/var/db/timezone"
+    os.chmod(d, 0o755)
+    if os.path.lexists(f"{d}/localtime"):
+        os.remove(f"{d}/localtime")
+    os.symlink(f"/usr/share/zoneinfo/{name}", f"{d}/localtime")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -375,6 +384,7 @@ def main():
         say(f"== boot {n}")
         if n > 1:  # as the app does before every boot
             subprocess.run(["rust/target/release/androi-ci", "ready", ROOT])
+        time_zone("Asia/Jakarta")
         host, gpu = gpu_host(n)
         scr, t0 = Screen(), time.monotonic()
         p = boot(n, gpu)

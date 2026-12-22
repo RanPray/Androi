@@ -1118,7 +1118,7 @@ mod tests {
         let (out, cut) = control_to_guest(p[1], &h, 64);
         assert_eq!((out.len(), &out[..12], cut), (16, &guest[..12], false));
         let new = i32::from_le_bytes(out[12..].try_into().unwrap());
-        assert!(new > p[1]);
+        assert!(new != p[0] && new != p[1] && unsafe { libc::fcntl(new, libc::F_GETFD) } >= 0);
         for f in [p[0], p[1], new] { unsafe { libc::close(f) }; }
     }
 }
