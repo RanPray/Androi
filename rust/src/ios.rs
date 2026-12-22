@@ -126,7 +126,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_CAMERA", if std::fs::read_to_string(crate::data_dir().join("settings")).is_ok_and(|s| s.lines().any(|l| l == "camera=1")) { "1" } else { "0" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -367,6 +367,11 @@ fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
 /// The user chose the CPU renderer in Settings (file data/renderer): no GPU host, no notice.
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
+
+/// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen.
+pub fn refresh() -> u32 { std::fs::read_to_string(crate::data_dir().join("refresh")).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
+pub fn set_refresh(hz: u32) { let _ = std::fs::write(crate::data_dir().join("refresh"), hz.to_string()); }
+pub const REFRESH: [u32; 3] = [30, 60, 120];
 
 /// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
 pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 4).unwrap_or(0) }

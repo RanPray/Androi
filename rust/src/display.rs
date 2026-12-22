@@ -24,8 +24,6 @@ const VERSION: u32 = 1;
 // 'IDSH's last word: no surface on purpose; tells glass times; keeps frames to their times.
 const SHOWING_HIDDEN: u32 = 1;
 const TELLS: u32 = 1 << 1 | 1 << 2;
-/// The rate asked of the screen: twice the 60 pictures a second of iOS, so a late one waits half as long.
-const RATE: f32 = 120.0;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -237,7 +235,8 @@ fn apply(s: &mut State, frame: Option<Frame>) {
     // is the kind SurfaceFlinger takes while the GPU still works on the picture; any other waits
     // for that, and so for a refresh more.
     if l.told != Some(look) {
-        if l.told.is_none() { (a.rate)(t, l.control, RATE, 0, 1); }
+        // Twice iOS's rate where phones have it: a late picture waits half as long.
+        if l.told.is_none() { (a.rate)(t, l.control, (crate::ios::refresh() * 2).min(120) as f32, 0, 1); }
         if let Some((w, h)) = look.1 {
             const OPAQUE: i8 = 2;
             const SRGB: i32 = 142_671_872;

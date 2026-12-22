@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -668,6 +668,11 @@ impl Ui {
                 let next = if crate::ios::running() { " from the next start" } else { "" };
                 self.toast(&if cpu { format!("CPU renderer{next}: slower, GPU is recommended") } else { format!("GPU renderer{next}") });
             },
+            Action::Refresh(hz) => if hz != crate::ios::refresh() {
+                crate::ios::set_refresh(hz);
+                let next = if crate::ios::running() { " from the next start" } else { "" };
+                self.toast(&format!("iOS at {hz} Hz{next}{}", match hz { 30 => ": for slow phones", 120 => ": for fast phones", _ => "" }));
+            },
             Action::DriverMode => {
                 // Auto, System, Turnip, then Imported once a driver was imported.
                 let n = if crate::ios::driver().is_some() { 4 } else { 3 };
@@ -826,7 +831,7 @@ impl Ui {
         y += h + 26.0;
         let gpu = self.gpu_rows();
         y = self.group(d, x, y, w, "GPU", &gpu);
-        let toggles: Vec<Row> = TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))).collect();
+        let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
@@ -1292,7 +1297,7 @@ impl Ui {
             Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
             Row::Value("package", "Serial number", serial, Action::Serial),
         ]);
-        let toggles: Vec<Row> = TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))).collect();
+        let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
         let gpu = self.gpu_rows();
         y = self.group(d, x, y, w, "GPU", &gpu);
@@ -1309,9 +1314,16 @@ impl Ui {
         self.end_page(2, y + 30.0 + sy);
     }
 
+    fn display_rows(&self) -> Vec<Row> {
+        let hz = crate::ios::refresh();
+        let mut rows = vec![Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        rows.extend(TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
+        rows
+    }
+
     fn gpu_rows(&self) -> Vec<Row> {
         let cpu = crate::ios::cpu_chosen();
-        let mut gpu = vec![Row::Choice("monitor-smartphone", "Renderer", cpu)];
+        let mut gpu = vec![Row::Choice("monitor-smartphone", "Renderer", vec![("GPU".into(), !cpu, Action::Renderer(false)), ("CPU".into(), cpu, Action::Renderer(true))])];
         if !cpu {
             gpu.push(Row::Value("cpu", "Driver", crate::ios::DRIVER_MODES[crate::ios::driver_mode() as usize].into(), Action::DriverMode));
             gpu.push(Row::Value("download", "Import driver", crate::ios::driver().map_or("None".into(), |d| d.0), Action::ImportDriver));
@@ -1347,18 +1359,19 @@ impl Ui {
                     d.text(Layer::Over, vx - vw, ry + 16.0, 15.0, FontW::Medium, rgba(MUTED, 1.0), &val);
                     if chev { d.icon(Layer::Over, "chevron-right", x + w - 34.0, ry + 16.0, 18.0, rgba(MUTED, 0.8)); self.hit(x, ry, w, rh, a); }
                 }
-                Row::Choice(ic, t, cpu) => {
+                Row::Choice(ic, t, sides) => {
                     d.icon(Layer::Over, ic, x + 18.0, ry + 15.0, 20.0, rgba(INK, 0.95));
                     d.text(Layer::Over, x + 52.0, ry + 15.0, 16.0, FontW::Medium, rgba(INK, 1.0), t);
-                    // iOS segmented control: 2 x 64 dp, the chosen side on a raised pill.
-                    let (sw, sx, sy) = (128.0, x + w - 18.0 - 128.0, ry + 10.0);
+                    // iOS segmented control: 128 dp wide (a third side: 144), the chosen side on a raised pill.
+                    let sw = if sides.len() > 2 { 144.0 } else { 128.0 };
+                    let (sx, sy, one) = (x + w - 18.0 - sw, ry + 10.0, sw / sides.len() as f32);
                     d.rect(Layer::Over, sx, sy, sw, 32.0, 9.0, rgba(0x767680, 0.24));
-                    for (j, (lab, is_cpu)) in [("GPU", false), ("CPU", true)].into_iter().enumerate() {
-                        let px = sx + j as f32 * 64.0;
-                        if *cpu == is_cpu { d.rect(Layer::Over, px + 2.0, sy + 2.0, 60.0, 28.0, 7.0, rgba(0x636366, 1.0)); }
+                    for (j, (lab, on, a)) in sides.iter().enumerate() {
+                        let px = sx + j as f32 * one;
+                        if *on { d.rect(Layer::Over, px + 2.0, sy + 2.0, one - 4.0, 28.0, 7.0, rgba(0x636366, 1.0)); }
                         let lw = d.measure(14.0, FontW::Bold, lab);
-                        d.text(Layer::Over, px + (64.0 - lw) / 2.0, sy + 7.0, 14.0, FontW::Bold, rgba(INK, if *cpu == is_cpu { 1.0 } else { 0.6 }), lab);
-                        self.hit(px, ry, 64.0, rh, Action::Renderer(is_cpu));
+                        d.text(Layer::Over, px + (one - lw) / 2.0, sy + 7.0, 14.0, FontW::Bold, rgba(INK, if *on { 1.0 } else { 0.6 }), lab);
+                        self.hit(px, ry, one, rh, *a);
                     }
                 }
                 Row::Toggle(t, s, on, a) => {
@@ -1496,8 +1509,8 @@ impl Ui {
     }
 }
 
-/// Choice: the renderer, GPU or CPU (true).
-enum Row { Choice(&'static str, &'static str, bool), Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
+/// Choice: a segmented control of (label, chosen, action).
+enum Row { Choice(&'static str, &'static str, Vec<(String, bool, Action)>), Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
 
 fn dt_ok(t: f32) -> bool { t > 0.0 }
 

@@ -267,7 +267,13 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     if let Some(d) = b.nodes.iter().position(|n| n.name == "disp0" && n.planes & 2 != 0) {
         b.add("disp0", "IOMobileFramebufferShim", &["IOMobileFramebufferShim", "IOMobileFramebuffer", "IOService", "IORegistryEntry", "OSObject"], 1,
             dict(&[("IOClass", st("IOMobileFramebufferShim")), ("IOProviderClass", st("AppleARMIODevice")), ("IOUserClientClass", st("IOMobileFramebufferUserClient")),
-                ("IOMFBDisplayExternal", V::Bool(false)), ("IOMFBNumLayers", num(1))]), Some(d));
+                ("IOMFBDisplayExternal", V::Bool(false)), ("IOMFBNumLayers", num(1)),
+                // The refresh CoreAnimation keeps, after iDroid's sync_display_timing: one fixed
+                // rate, in 32.32 seconds and in mach ticks.
+                ("IOMFBDisplayRefresh", { let hz = crate::display::hz(); dict(&[
+                    ("displayMinRefreshInterval", num((1 << 32) / hz)), ("displayMaxRefreshInterval", num((1 << 32) / hz)),
+                    ("displayMinRefreshIntervalMachTime", num(24_000_000 / hz)), ("displayMaxRefreshIntervalMachTime", num(24_000_000 / hz)),
+                    ("displayRefreshStep", num(0)), ("displayRefreshStepMachTime", num(0))]) })]), Some(d));
     }
     // The GPU: Metal finds its driver bundle (androgpu) by these keys on an IOAcceleratorES service.
     // shortcut: no user client yet; the trace shows what Metal asks of it next.

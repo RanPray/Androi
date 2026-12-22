@@ -22,8 +22,12 @@ use crate::run::commpage::absolute_time as mach_now;
 #[cfg(not(target_arch = "aarch64"))]
 fn mach_now() -> u64 { now_ns() * 3 / 125 } // no guest runs here
 
-/// The XR's refresh, which iOS draws for.
-const PERIOD: u64 = 1_000_000_000 / 60;
+/// iOS's refreshes a second: 30, 60 (the XR's own) or 120, as chosen in the app's Settings.
+pub fn hz() -> u64 {
+    static HZ: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| std::env::var("ANDROI_HZ").ok().and_then(|v| v.parse().ok()).filter(|h| [30, 60, 120].contains(h)).unwrap_or(60))
+}
+fn period() -> u64 { 1_000_000_000 / hz() }
 /// The client type of the frame info: its notification port's and its memory's.
 pub const INFO_TYPE: u32 = 3;
 const QUEUE_BYTES: usize = 0x4000;
@@ -69,7 +73,7 @@ fn show_swaps() {
             q.next.take().unwrap()
         };
         let not_before = info().not_before(&s);
-        let shown = if gpu::present() { gpu::present_surface(s.surface, s.given, PERIOD, s.id, not_before) } else { None };
+        let shown = if gpu::present() { gpu::present_surface(s.surface, s.given, period(), s.id, not_before) } else { None };
         match shown {
             Some(copied) => {
                 on_host = true;
@@ -153,14 +157,15 @@ impl Info {
     /// Before when (ns) the screen is not to show this swap's picture, so that one ready early does
     /// not take the refresh of the one before it. 0: no such time.
     fn not_before(&mut self, s: &Swap) -> u64 {
+        let period = period();
         if !self.on || s.asked == 0 || self.lead == 0 || self.glass == 0 { return 0; }
         // The refresh the compositor drew it for: the time asked for plus the lead that was taken
         // off the times told, at the nearest refresh by the last one told within half a second.
         let mut at = ns_of(s.asked) + self.lead;
-        if now_ns() < self.glass + 500_000_000 && at + PERIOD / 2 > self.glass { at = self.glass + (at + PERIOD / 2 - self.glass) / PERIOD * PERIOD; }
+        if now_ns() < self.glass + 500_000_000 && at + period / 2 > self.glass { at = self.glass + (at + period / 2 - self.glass) / period * period; }
         // A time far from the swap's own is no refresh it was drawn for.
-        if at + 2 * PERIOD < s.given || at > s.given + 8 * PERIOD + self.lead { return 0; }
-        self.pace.not_before(s.id, at, s.given, self.lead, PERIOD)
+        if at + 2 * period < s.given || at > s.given + 8 * period + self.lead { return 0; }
+        self.pace.not_before(s.id, at, s.given, self.lead, period)
     }
 
     /// Puts the swap's report on the queue: the port to tell, 0 for none.
@@ -175,13 +180,13 @@ impl Info {
                 let mut l = self.leads[..self.n_leads.min(15)].to_vec();
                 l.sort_unstable();
                 let median = l[l.len() / 2];
-                if self.n_leads <= 15 || median.abs_diff(self.lead) > PERIOD / 16 { self.lead = median; }
+                if self.n_leads <= 15 || median.abs_diff(self.lead) > period() / 16 { self.lead = median; }
             }
             self.pace.shown(&s);
             mach_of(s.glass.saturating_sub(self.lead)).min(now) // QuartzCore drops a time yet to come
         } else {
             // The last beat of the clock the reports so far have kept.
-            let beat = 24_000_000 / 60;
+            let beat = 24_000_000 / hz();
             self.told + now.saturating_sub(self.told) / beat * beat
         };
         self.told = when.max(self.told);
@@ -212,7 +217,7 @@ impl Pace {
 
     /// The most refreshes kept: two of 60 Hz in all.
     fn most(period: u64) -> u32 {
-        let whole = (2 * PERIOD + period / 8) / period;
+        let whole = (1_000_000_000 / 30 + period / 8) / period;
         if whole < 2 { 0 } else { (whole - 1).min(7) as u32 }
     }
     fn clear_votes(&mut self) { (self.votes, self.spare) = (0, 0); }
@@ -282,14 +287,14 @@ mod tests {
     fn run(p: &mut Pace, first: u32, n: u32, work: u64) -> Vec<i64> {
         const LEAD: u64 = 10_000_000;
         (first..first + n).map(|i| {
-            let beat = 1_000_000_000 + i as u64 * PERIOD;
-            let asked = beat + PERIOD + LEAD; // a refresh after the frame's beat, on the glass
-            let after = p.not_before(i, asked, beat, LEAD, PERIOD);
+            let beat = 1_000_000_000 + i as u64 * period();
+            let asked = beat + period() + LEAD; // a refresh after the frame's beat, on the glass
+            let after = p.not_before(i, asked, beat, LEAD, period());
             let ready = beat + work;
             let mut glass = asked;
-            while glass < after || glass < ready + LEAD { glass += PERIOD; }
+            while glass < after || glass < ready + LEAD { glass += period(); }
             p.shown(&Shown { swap: i, glass, lead: LEAD, age: glass - beat, transit: work });
-            (glass - asked) as i64 / PERIOD as i64
+            (glass - asked) as i64 / period() as i64
         }).collect()
     }
 
