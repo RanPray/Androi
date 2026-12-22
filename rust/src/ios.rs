@@ -72,6 +72,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     disable_daemons(root);
     if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
     first_boot_done(root);
+    network_service(root);
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
     reset_timezone(root)
@@ -130,7 +131,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -172,6 +173,35 @@ fn stop_reason(log: &std::path::Path) -> Option<String> {
 }
 
 include!(concat!(env!("OUT_DIR"), "/drivers.rs"));
+
+/// Puts the network service that androk tells configd of (its config.rs) first in iOS's list, as its Wi-Fi.
+/// wifid writes that list on the first boot with a service of its own, whose DHCP nobody answers.
+fn network_service(root: &std::path::Path) -> Option<()> {
+    use plist::{Dictionary, Value};
+    const ID: &str = "416E6472-6F69-4E65-7477-6F726B303031";
+    fn dict<'a>(d: &'a mut Dictionary, k: &str) -> &'a mut Dictionary {
+        if d.get(k).and_then(Value::as_dictionary).is_none() { d.insert(k.into(), Value::Dictionary(Dictionary::new())); }
+        d.get_mut(k).unwrap().as_dictionary_mut().unwrap()
+    }
+    let p = root.join("private/var/preferences/SystemConfiguration/preferences.plist");
+    let mut d = Value::from_file(&p).ok()?.into_dictionary()?;
+    let was = d.clone();
+    let set = d.get("CurrentSet")?.as_string()?.strip_prefix("/Sets/")?.to_owned();
+    let service = dict(dict(&mut d, "NetworkServices"), ID);
+    service.insert("UserDefinedName".into(), Value::String("Wi-Fi".into()));
+    for (k, v) in [("DeviceName", "en0"), ("Hardware", "AirPort"), ("Type", "Ethernet"), ("UserDefinedName", "Wi-Fi")] {
+        dict(service, "Interface").insert(k.into(), Value::String(v.into()));
+    }
+    let network = dict(dict(dict(&mut d, "Sets"), &set), "Network");
+    dict(dict(network, "Service"), ID).insert("__LINK__".into(), Value::String(format!("/NetworkServices/{ID}")));
+    let v4 = dict(dict(network, "Global"), "IPv4");
+    let mut order = v4.get("ServiceOrder").and_then(Value::as_array).cloned().unwrap_or_default();
+    order.retain(|s| s.as_string() != Some(ID));
+    order.insert(0, Value::String(ID.into()));
+    v4.insert("ServiceOrder".into(), Value::Array(order));
+    if d != was { Value::Dictionary(d).to_file_binary(&p).ok()?; }
+    Some(())
+}
 
 /// Puts the iOS drivers this app carries into the root, as on a phone that has them.
 /// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
@@ -644,6 +674,27 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn our_network_service_comes_first() {
+        let root = std::env::temp_dir().join(format!("androi-net-{}", std::process::id()));
+        let dir = root.join("private/var/preferences/SystemConfiguration");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("preferences.plist");
+        assert!(super::network_service(&root).is_none() && !p.exists()); // before the first boot
+        std::fs::write(&p, r#"<plist version="1.0"><dict><key>CurrentSet</key><string>/Sets/S</string><key>NetworkServices</key><dict><key>W</key><dict/></dict>
+            <key>Sets</key><dict><key>S</key><dict><key>Network</key><dict><key>Global</key><dict><key>IPv4</key><dict><key>ServiceOrder</key><array><string>W</string></array></dict></dict></dict></dict></dict></dict></plist>"#).unwrap();
+        for _ in 0..2 {
+            super::network_service(&root).unwrap();
+            let d = plist::Value::from_file(&p).unwrap().into_dictionary().unwrap();
+            let net = d["Sets"].as_dictionary().unwrap()["S"].as_dictionary().unwrap()["Network"].as_dictionary().unwrap();
+            let order = net["Global"].as_dictionary().unwrap()["IPv4"].as_dictionary().unwrap()["ServiceOrder"].as_array().unwrap();
+            assert_eq!(order.iter().map(|s| s.as_string().unwrap()).collect::<Vec<_>>(), ["416E6472-6F69-4E65-7477-6F726B303031", "W"]);
+            assert_eq!(d["NetworkServices"].as_dictionary().unwrap().len(), 2);
+            assert_eq!(net["Service"].as_dictionary().unwrap().len(), 1);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn the_phone_tells_its_network_and_rate() {
         let w = super::network_words("5 1 10.20.30.40/29 10.20.30.41 0 0 0 by.U Telkomsel").unwrap();

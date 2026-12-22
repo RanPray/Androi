@@ -195,6 +195,9 @@ Parts and works Androi includes or builds on:
 | Turnip, the Vulkan driver for Adreno GPUs | fetched when the app is built | MIT, [Mesa](https://gitlab.freedesktop.org/mesa/mesa) |
 | The loader of Vulkan drivers | fetched when the app is built | BSD-2-Clause, [libadrenotools](https://github.com/bylaws/libadrenotools) by Billy Laws |
 | The sound driver, its records and the volume link | `androaudio/`, `androk/src/audio.rs`, `rust/src/sound.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/audio/`, `kernel/hostlink.cpp`, `VolumeLink` |
+| The network iOS sees (NECP answers, interface and route calls, DNS through Android, the lease for configd) and the Wi-Fi card for wifid | `androk/src/net.rs`, `config.rs`, `wifi.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/bsd_net.cpp`, `bsd_if.cpp`, `wifi.cpp`, `tools/fwprep/wifi.go` |
+| IPA import: what an app needs to be registered with iOS | `rust/src/ipa.rs`, `rust/guest/lsrebuild.c` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `Installer`, `IpaPayload`, `guest/installer/` |
+| The camera: iOS's camera plug-in, the capture profile, the phone's lenses | `androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/camera/`, `tools/fwprep/camera.go`, `CameraLink` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 

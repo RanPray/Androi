@@ -129,6 +129,13 @@ fn as_root(paths: &[&std::ffi::CStr], f: impl Fn() -> i64) -> R {
     if r < 0 { let e = host_err(); log(&format!("androk: error {e} on {paths:?}")); return Err(e); }
     ok(r as u64)
 }
+/// A new file `to` with the content of `from`.
+fn copy(from: &std::ffi::CStr, to: &std::ffi::CStr) -> R {
+    let (from, to) = (std::path::Path::new(std::ffi::OsStr::from_bytes(from.to_bytes())), std::path::Path::new(std::ffi::OsStr::from_bytes(to.to_bytes())));
+    if to.symlink_metadata().is_ok() { return Err(17); } // EEXIST
+    std::fs::copy(from, to).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(5)))?;
+    ok(0)
+}
 fn unlock(p: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     // From the top: a folder without x hides the ones below it.
@@ -1404,7 +1411,6 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         486 => bsd(154, [a[0], a[2], a[3], a[4], 0, 0, 0, 0]),  // guarded_pwrite_np
         487 => bsd(121, [a[0], a[2], a[3], 0, 0, 0, 0, 0]),     // guarded_writev_np
         444 => ok(0), // change_fdguard_np
-        471 => { let (f, t) = (at(a[0], a[1], a[4] & 0x40 != 0)?, at(a[2], a[3], false)?); host(unsafe { libc::link(f.as_ptr(), t.as_ptr()) } as i64) }
         467 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::chmod(p.as_ptr(), a[2] as u32) } as i64) }
         466 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::access(p.as_ptr(), a[2] as i32 & 7) } as i64) }
         468 | 34 | 35 => ok(0), // fchownat, chflags, fchflags: owners and flags are not kept
@@ -1418,10 +1424,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let (from, to) = if n == 462 { (at(a[0], a[1], a[4] & 1 == 0)?, at(a[2], a[3], false)?) }
                 // By the descriptor: Biome clones a file it has already unlinked.
                 else { (std::ffi::CString::new(format!("/proc/self/fd/{fd}")).unwrap(), at(a[1], a[2], false)?) };
-            let (from, to) = (std::path::Path::new(std::ffi::OsStr::from_bytes(from.as_bytes())), std::path::Path::new(std::ffi::OsStr::from_bytes(to.as_bytes())));
-            if to.exists() { return Err(17); } // EEXIST
-            std::fs::copy(from, to).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(5)))?;
-            ok(0)
+            copy(&from, &to)
+        }
+        9 | 471 => { // link, linkat (AT_SYMLINK_FOLLOW is 0x40): a copy where Android refuses hard links
+            let (from, to) = if n == 9 { (path(a[0], true)?, path(a[1], false)?) } else { (at(a[0], a[1], a[4] & 0x40 != 0)?, at(a[2], a[3], false)?) };
+            if unsafe { libc::link(from.as_ptr(), to.as_ptr()) } == 0 { return ok(0); }
+            match host_err() { 1 | 13 => copy(&from, &to), e => Err(e) }
         }
         236 | 237 => { // setxattr, fsetxattr(.., value, size, position, options): into the side directory
             let p = if n == 236 { fs().host(cstr(a[0])?, a[5] & 1 == 0)? } else { fd_path(fd)? };
