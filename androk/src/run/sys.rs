@@ -321,6 +321,7 @@ fn destination(fd: i32, a: u64, len: u64) -> Result<Vec<u8>, i32> {
 }
 
 fn connect(fd: i32, a: u64, len: u64) -> R {
+    if crate::net::is_system(fd) { return ok(0); } // to a kernel control
     let s = destination(fd, a, len)?;
     if crate::net::refused(fd, &s) { return Err(51); } // ENETUNREACH
     let r = host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64);

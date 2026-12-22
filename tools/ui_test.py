@@ -460,6 +460,8 @@ def main():
             step(scr, p, f"b{n}-shutter", 207, 760, limit=12)
             lenses.asked(f"b{n}-shutter")
             step(scr, p, f"b{n}-camera-home", 207, 892, 207, 450, 0.2, limit=8)
+            step(scr, p, f"b{n}-music", 345, 831, quiet=5, limit=25)
+            step(scr, p, f"b{n}-music-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-volume", 0, 0, key=0xE9, limit=8)
             speaker.heard(f"b{n}-volume")
             # The phone's volume goes to iOS: a quarter, then a press makes it 0.313.

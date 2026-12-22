@@ -1292,5 +1292,40 @@ Android's media volume and tells iOS when the phone's changes (`rust/src/sound.r
 about ten minutes. `steps.txt` also tells the seconds of sound, their peak and the volumes iOS sent. The test's GPU
 has no ASTC, so app snapshots, and whole frames that use them, are missing there; the phone has them.
 
-**Open**: iOS believes it is offline (`necp_client_action` copies no results: port iDroid's `bsd_net.cpp`); Camera has
-no picture (iDroid's `guest/camera`, a big part of its own).
+### Internet, Wi-Fi, IPA import (Dec 22, evening)
+
+**Network** (`androk/src/net.rs`, `config.rs`): iOS sees lo0 and en0. en0 stands for whatever network Android uses, with
+its address; IPv4 only. The app sends Android's network over the panel socket (`IDNT` and 17 words, from
+`MainActivity.network()`) when it changes; CI's test has `ANDROI_NET` or what the machine has. NECP clients get en0
+as their path and an eventfd wakes them on a change. DNS goes to an address on lo0 where a helper in each process asks Android
+(`/dev/socket/dnsproxyd`) or `/etc/resolv.conf`. configd is told of the lease over its own MIG calls. UDP port 443
+is refused, so Safari uses TCP.
+
+**Wi-Fi** (`androk/src/wifi.rs`): wifid finds the card through the "wlan" node and asks it with SIOCGA80211 and
+SIOCSA80211; the one network in range is Android's. Android tells its name only to apps with the location permission. (Settings, "Wi-Fi name in iOS"). While wifid crashes, everything that looks for its Mach service waits: mDNSResponder
+first, so no app resolves a name and Safari's page stays white. It crashed because it could not register a network
+agent: `com.apple.net.netagent` has to exist as a kernel control (`net.rs::ioctl`, CTLIOCGINFO).
+
+**Safari's "WebKit encountered an internal error"** had three causes, each on its own enough: no network at all; the
+network process ended by jetsam while the page waited (it is kept now); and the lesson below.
+
+**A worker's memory is released once.** `_pthread_wqthread_setup` makes the guard page part of `freeaddr`, so what
+libpthread gives to `bsdthread_terminate` is all of a worker's memory. Releasing the guard page a second time took the
+first page of whatever another thread had just mapped there: signal 11 at page boundaries in SpringBoard, WebKit,
+searchd, cfprefsd, at random. Read what a library frees before freeing for it, and look for `guest crashed` in
+every boot log of CI before an APK goes out.
+
+**IPA import** (`rust/src/ipa.rs`, `rust/guest/lsrebuild.c`): the app unpacks the IPA into
+`private/var/db/androi-inbox/<bundle id>` and writes the record; the guest's tool (it runs as `peakpowermanagerd`,
+polls once a second) registers it with `registerApplicationDictionary:` and answers in `<bundle id>.said`. Without
+entitlements in the signature androk makes the identity (`codesign::of`, `.androi-id`). Only decrypted IPAs run.
+
+**FPS line** (Settings, Display; off by default): `ios.rs::meter` counts frames and `MainActivity.overlay` shows them with
+the driver's name.
+
+**Camera** (`androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs`): CMCapture looks for the IOKit
+classes AppleH16CamIn, H13, H10, H9, H6 and loads the plug-in of the first one that exists. `H10ISP.mediacapture` is in
+the shared cache, so androk publishes AppleH16CamIn and `H16ISP.mediacapture` is ours. It reads the capture profile (the
+app rewrites Apple's for the phone's lenses at every start) and opens `/dev/androi-camera`, a connection to the app, for
+each lens iOS runs. After a change in `androcam/`: `./build.sh && cp out/H16ISP.mediacapture
+../rust/ios-drivers/System/Library/MediaCapture/`, then `git add -f`.

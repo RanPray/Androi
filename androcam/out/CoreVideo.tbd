@@ -1,8 +1,0 @@
---- !tapi-tbd
-tbd-version:     4
-targets:         [ arm64-ios ]
-install-name:    '/System/Library/Frameworks/CoreVideo.framework/CoreVideo'
-exports:
-  - targets:         [ arm64-ios ]
-    symbols:         [ _CVBufferCopyAttachment, _CVBufferSetAttachment, _CVPixelBufferGetBaseAddress, _CVPixelBufferGetBaseAddressOfPlane, _CVPixelBufferGetBytesPerRow, _CVPixelBufferGetBytesPerRowOfPlane, _CVPixelBufferGetHeight, _CVPixelBufferGetHeightOfPlane, _CVPixelBufferGetPixelFormatType, _CVPixelBufferGetPlaneCount, _CVPixelBufferGetWidth, _CVPixelBufferGetWidthOfPlane, _CVPixelBufferLockBaseAddress, _CVPixelBufferPoolCreate, _CVPixelBufferPoolCreatePixelBuffer, _CVPixelBufferPoolCreatePixelBufferWithAuxAttributes, _CVPixelBufferUnlockBaseAddress, _kCVImageBufferYCbCrMatrixKey, _kCVImageBufferYCbCrMatrix_ITU_R_601_4, _kCVImageBufferYCbCrMatrix_ITU_R_709_2, _kCVPixelBufferHeightKey, _kCVPixelBufferIOSurfacePropertiesKey, _kCVPixelBufferPixelFormatTypeKey, _kCVPixelBufferPoolAllocationThresholdKey, _kCVPixelBufferWidthKey ]
-...

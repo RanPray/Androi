@@ -61,6 +61,15 @@ public class MainActivity extends NativeActivity {
         if (focus && !bars.isEmpty()) getWindow().getDecorView().postDelayed(rehide, 2000);
     }
 
+    /** Not null once Android tells the name of its Wi-Fi. */
+    public String wifiNamed() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ? "" : null;
+    }
+
+    public void askWifiName(String unused) {
+        runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, 10));
+    }
+
     /** Not null once iOS may use the camera. */
     public String cameraAllowed() {
         return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ? "" : null;

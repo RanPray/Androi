@@ -134,6 +134,8 @@ pub fn closed(fd: i32) {
 pub fn idle(fd: i32) -> bool { known(fd, |m| m.idle).unwrap_or(false) }
 /// connect or listen: from now on the socket has events.
 pub fn started(fd: i32) { known(fd, |m| m.idle = false); }
+/// A PF_SYSTEM socket.
+pub fn is_system(fd: i32) -> bool { known(fd, |m| m.events.is_some()).unwrap_or(false) }
 pub fn is_route(fd: i32) -> bool { known(fd, |m| m.route).unwrap_or(false) }
 
 fn int_option(fd: i32, level: i32, opt: i32) -> Option<i32> {
@@ -545,6 +547,13 @@ pub fn link_sysctl(l: &Link, mib: &[i32]) -> Option<Vec<u8>> {
 /// The interface ioctls ('i') and SIOCGCONNINFO64. None: not one of them.
 pub fn ioctl(fd: i32, cmd: u32, at: u64) -> Option<Result<u64, i32>> {
     if cmd == 0xc040_7398 { return Some(connection_info(fd, at)); }
+    if cmd == 0xc064_4e03 { // CTLIOCGINFO: the id of a kernel control, by its name
+        // Network agents register there with setsockopt and hear nothing back. wifid crashes without them.
+        let info = guest(at, 100);
+        if !info[4..].starts_with(b"com.apple.net.netagent\0") { return Some(Err(2)); } // ENOENT
+        info[..4].copy_from_slice(&1u32.to_le_bytes());
+        return Some(Ok(0));
+    }
     if cmd >> 8 & 0xff != b'i' as u32 { return None; }
     let l = now().1;
     let arg = guest(at, (cmd >> 16 & 0x1fff) as usize);

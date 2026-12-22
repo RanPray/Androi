@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -674,6 +674,12 @@ impl Ui {
                 #[cfg(target_os = "android")]
                 crate::android::pick_ipa();
             }
+            // Android tells the name only to apps that may know where the phone is.
+            Action::WifiName => if wifi_named() { self.toast("iOS shows your Wi-Fi's own name"); } else {
+                self.toast("Android gives the name with the location permission");
+                #[cfg(target_os = "android")]
+                crate::android::ask_wifi_name();
+            },
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
             Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
             Action::Renderer(cpu) => if cpu != crate::ios::cpu_chosen() {
@@ -1311,6 +1317,7 @@ impl Ui {
             Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
             Row::Value("package", "Serial number", serial, Action::Serial),
             Row::Value("package-plus", "Import IPA", String::new(), Action::ImportIpa),
+            Row::Value("wifi", "Wi-Fi name in iOS", if wifi_named() { "Real" } else { "Hidden" }.into(), Action::WifiName),
         ]);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
@@ -1528,6 +1535,14 @@ impl Ui {
 enum Row { Choice(&'static str, &'static str, Vec<(String, bool, Action)>), Value(&'static str, &'static str, String, Action), Danger(&'static str, &'static str, Action), Toggle(&'static str, &'static str, bool, Action) }
 
 fn dt_ok(t: f32) -> bool { t > 0.0 }
+
+/// iOS is told the name of the phone's Wi-Fi, not "Android Wi-Fi".
+fn wifi_named() -> bool {
+    #[cfg(target_os = "android")]
+    return crate::android::wifi_named();
+    #[cfg(not(target_os = "android"))]
+    false
+}
 
 fn step_label(s: crate::prep::Step) -> &'static str {
     match s {

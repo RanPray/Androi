@@ -96,6 +96,8 @@ pub fn pick_ipa() { call_s(jni_str!("pickIpa"), ""); }
 pub fn picked_ipa() -> Option<String> { get_s(jni_str!("pickedIpa")) }
 /// The driver imported since the last call: its name, "" when the zip held none.
 pub fn picked_driver() -> Option<String> { get_s(jni_str!("pickedDriver")) }
+pub fn wifi_named() -> bool { get_s(jni_str!("wifiNamed")).is_some() }
+pub fn ask_wifi_name() { call_s(jni_str!("askWifiName"), ""); }
 /// Whether iOS may use the camera. `ask`: the user is asked when it may not.
 pub fn camera_allowed(ask: bool) -> bool {
     let yes = get_s(jni_str!("cameraAllowed")).is_some();

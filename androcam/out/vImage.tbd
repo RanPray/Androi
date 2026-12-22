@@ -1,8 +1,0 @@
---- !tapi-tbd
-tbd-version:     4
-targets:         [ arm64-ios ]
-install-name:    '/System/Library/Frameworks/Accelerate.framework/Frameworks/vImage.framework/vImage'
-exports:
-  - targets:         [ arm64-ios ]
-    symbols:         [ _kvImage_YpCbCrToARGBMatrix_ITU_R_601_4, _kvImage_YpCbCrToARGBMatrix_ITU_R_709_2, _vImageConvert_420Yp8_CbCr8ToARGB8888, _vImageConvert_YpCbCrToARGB_GenerateConversion, _vImageScale_CbCr8, _vImageScale_Planar8 ]
-...

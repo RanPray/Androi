@@ -11,6 +11,7 @@ androk/target/
 androgpu/bundle/out/
 rust/ios-drivers/
 androaudio/out/
+androcam/out/
 androgpu/reims/work/
 androgpu/reims/build/
 tools/gpu-linux/out/
