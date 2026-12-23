@@ -100,6 +100,13 @@ fn words_at(dir: &Path, addr: u64, size: u64) -> Option<Vec<u32>> {
     })
 }
 
+/// libsystem_kernel's code as the cache's file has it, for a process in which a tweak has changed it.
+#[allow(static_mut_refs)]
+pub fn kernel_text() -> Option<&'static [u32]> {
+    static WORDS: std::sync::OnceLock<Option<Vec<u32>>> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| words_at(&unsafe { super::proc::SPAWN.as_ref() }?.root.join(DIR), super::fast::TEXT.0, super::fast::TEXT.1)).as_deref()
+}
+
 fn code_patches(dir: &Path) -> Result<(), String> {
     apply(dir, &CODE, true)?;
     // The thunks are whole before any site branches to them.

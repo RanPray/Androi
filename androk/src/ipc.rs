@@ -1217,7 +1217,7 @@ pub fn create_voucher(recipes: &[u8]) -> Result<u32, u32> {
                 _ if bank && cmd == 10 => return Err(0x14), // KERN_INVALID_CAPABILITY: nothing to redeem
                 _ => {}
             }
-        } else if bank && cmd == 610 { persona = NO_PERSONA; have = true; } // BANK_CREATE: this task's (none)
+        } else if bank && cmd == 610 { persona = k().tasks[me()].persona; have = true; } // BANK_CREATE: this task's
         else if bank && cmd == 611 && size >= 4 { persona = u32_at(recipes, off + 16); have = true; } // modify persona
         else if (bank || key == ALL) && cmd == 2 { have = false; } // remove
         off += 16 + size;
@@ -1406,6 +1406,9 @@ fn send(m: &Msg) -> u64 {
         log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
         return SEND_INVALID_DEST;
     }
+    // A voucher is no more than its persona here (create_voucher), and travels as that number: `receive`.
+    let how = (bits >> 16 & 0x1f) as u8;
+    let persona = match kobject(me(), m.header[4]) { Some((Kobj::Voucher, p)) if how != 0 && p as u32 != NO_PERSONA => p as u32, _ => 0 };
     let p = &k().ports[dest as usize];
     if p.kobj == Kobj::Set || p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
     // A port that wakes a run loop holds one message (its limit), and a sender that will not wait is
@@ -1424,9 +1427,8 @@ fn send(m: &Msg) -> u64 {
     // Received header: remote = the sender's reply port, local = this port.
     let (rd, ld) = (bits & 0x1f, (bits >> 8) & 0x1f);
     let as_rcv = |d: u32| match d { 18 | 21 => PORT_SEND_ONCE, 0 => 0, _ => PORT_SEND };
-    // No voucher travels with the message, so its disposition bits go too.
     // Received remote is the sender's reply port, so it takes the reply's right; local the destination's.
-    let h = [(bits & !0x1f1f1f) | as_rcv(ld) | (as_rcv(rd) << 8), size, local, remote, 0, id];
+    let h = [(bits & !0x1f1f1f) | as_rcv(ld) | (as_rcv(rd) << 8), size, local, remote, persona, id];
     msg[..24].copy_from_slice(bytemuck(&h));
     let sender = me();
     let reply = id_of(sender, local);
@@ -1445,6 +1447,7 @@ fn send(m: &Msg) -> u64 {
     if rd == PORT_SEND_ONCE && !queued { return SEND_NO_BUFFER; }
     leave(local, ld as u8);
     leave(remote, rd as u8);
+    if how != 0 { leave(m.header[4], how); }
     0
 }
 
@@ -1815,6 +1818,12 @@ fn receive(m: &Msg, id: u32) -> u64 {
     let sent = rights(&mut msg);
     localize(&mut msg, me());
     for (id, kind) in sent { if kind as u32 == PORT_SEND { drop_send(id); } } // the names have them now
+    // Its voucher, for one that asks for it (MACH_RCV_VOUCHER) and is not of that persona itself: what a
+    // daemon does for an app it does as the user (the photo picker's fileproviderd turned it away).
+    let persona = u32_at(&msg, 16);
+    let told = persona != 0 && m.options & 0x800 != 0 && persona != k().tasks[me()].persona;
+    put32(&mut msg, 16, if told { kernel_port_with(Kobj::Voucher, persona as u64) } else { 0 });
+    if told { let b = u32_at(&msg, 0) | PORT_SEND << 16; put32(&mut msg, 0, b); }
     if let Some(b) = before {
         // Each port right as sent (global port id) and as received (this task's name).
         log(&format!("recv id {} on port {id} from task {sender}: rights {b:?} as {:?}", u32_at(&msg, 20), port_descs(&mut msg.clone())));
@@ -2058,7 +2067,8 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             Reply::simple(0, &[])
         }
         (Kobj::Task, 4801 | 4803 | 4810) => Reply::simple(0, &[]), // inherit, behavior_set (and another task's deallocate)
-        (Kobj::Task, 4815) => Reply::simple(1, &[]), // mach_vm_region_recurse: KERN_INVALID_ADDRESS, no regions told
+        (Kobj::Task, 4815) if kdata == me() => unlocked(|| vm_region_recurse(msg)),
+        (Kobj::Task, 4815) => Reply::simple(1, &[]), // of another task: KERN_INVALID_ADDRESS, no regions told
         (Kobj::Task, 4816) if kdata == me() => unlocked(|| vm_region(msg)),
         (Kobj::Task, 4816) => Reply::simple(1, &[]),
         (Kobj::Task, 3229) => { // mach_port_set_context(name, context)
@@ -2091,6 +2101,16 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
+        #[cfg(target_arch = "aarch64")]
+        (Kobj::Task, 3402) if kdata == me() => { // task_threads: send rights, out of line (ElleKit stops them to change code)
+            let names = unlocked(crate::run::thread::ports);
+            let n = names.len() as u32;
+            let addr = OOL.with(|k| { *k.borrow_mut() = u32s(&names); k.borrow().as_ptr() as u64 });
+            let mut body = 1u32.to_le_bytes().to_vec();
+            body.extend(addr.to_le_bytes());
+            body.extend(u32s(&[2 << 24 | 19 << 16 | 1 << 8, n, 0, 1, n])); // OOL ports as copies, NDR, act_listCnt
+            Reply { body, complex: true }
+        }
         (Kobj::Task, 4804) => { // mach_vm_read(address, size): the bytes out of line (backboardd reads its clients)
             let d = data_of(msg);
             let (at, size) = (get64(d, 0), get64(d, 8) as usize);
@@ -2418,6 +2438,26 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     })
 }
 
+const GUEST_END: u64 = 0x10_0000_0000; // vm::HI: above it is androk's own memory
+
+/// mach_vm_region_recurse(address, depth, count) -> address, size, depth, info: ElleKit asks it for the
+/// protection of code before it changes it, and leaves it when told nothing.
+fn vm_region_recurse(msg: &[u8]) -> Reply {
+    let d = data_of(msg);
+    // vm_region_submap_short_info_64 (12 words), or vm_region_submap_info_64 with four counts of pages more.
+    let words = match get32(d, 12) { 12..=15 => 12, 16 => 16, 17..=18 => 17, n if n >= 19 => 19, _ => return Reply::simple(KERN_INVALID_ARGUMENT, &[]) };
+    let Some((lo, hi, prot)) = region_at(get64(d, 0)).filter(|r| r.0 < GUEST_END) else { return Reply::simple(1, &[]) }; // KERN_INVALID_ADDRESS
+    let mut out = lo.to_le_bytes().to_vec();
+    out.extend((hi - lo).to_le_bytes());
+    // Depth 0, count; protection, max_protection, inheritance (copy), offset (2), tag; no pages told.
+    out.extend(u32s(&[0, words, prot as u32, 7, 1]));
+    let mut rest = vec![0u32; words as usize - 3];
+    let refs = if words == 12 { 3 } else { 7 };
+    (rest[refs], rest[refs + 1]) = (1, 2 << 24); // one user; share_mode: SM_PRIVATE
+    out.extend(u32s(&rest));
+    Reply::simple(0, &out)
+}
+
 /// mach_vm_region(address, flavor, count) -> object name (null), address, size, info: the Metal
 /// driver asks it before it takes memory in place (newBufferWithBytesNoCopy), and gives no buffer
 /// when told nothing. After iDroid's mig.cpp.
@@ -2427,7 +2467,6 @@ fn vm_region(msg: &[u8]) -> Reply {
     // VM_REGION_BASIC_INFO_64: an offset of 64 bits; VM_REGION_BASIC_INFO: of 32.
     let words = match flavor { 9 => 9, 10 => 8, _ => 0 };
     if words == 0 || cap < words { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    const GUEST_END: u64 = 0x10_0000_0000; // vm::HI: above it is androk's own memory
     let Some((lo, hi, prot)) = region_at(want).filter(|r| r.0 < GUEST_END) else { return Reply::simple(1, &[]) }; // KERN_INVALID_ADDRESS
     let mut r = Reply::ports(&[0], PORT_SEND);
     r.body.extend([0, 0, 0, 0, 1, 0, 0, 0]); // NDR
@@ -2730,6 +2769,33 @@ pub(crate) mod tests {
         user[88] = b'B';
         assert_eq!(persona(&[7, 0, user.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Err(3));
         assert_eq!(persona(&[4, 0, 0, 0, 0, 0]), Err(3));
+    }
+
+    #[test]
+    fn a_message_brings_its_voucher() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let port = new_port();
+        let user = create_voucher(bytemuck(&[3u32, 611, 0, 4, 1000])).unwrap(); // the bank's persona
+        let (kind, count) = (|name: u32| { let _g = lock(); kobject(me(), name).map(|(_, p)| p) }, |name: u32| { let _g = lock(); k().tasks[me()].urefs[(name >> 8) as usize] });
+        assert_eq!(kind(user), Some(1000));
+        let send = |voucher: u32, how: u32| { let mut m = [19 | how << 16, 24, port, 0, voucher, 7]; assert_eq!(mach_msg([m.as_mut_ptr() as u64, 1, 24, 0, 0, 0, 0, 0]), 0) };
+        let recv = |options: u64| { let mut m = [0u32; 32]; assert_eq!(mach_msg([m.as_mut_ptr() as u64, 2 | options, 0, 128, port as u64, 0, 0, 0]), 0); (m[0] >> 16 & 0x1f, m[4]) };
+        send(user, 19);
+        assert_eq!(recv(0), (0, 0)); // not asked for
+        let before = count(user);
+        send(user, 19);
+        let (how, got) = recv(0x800);
+        assert_eq!((how, kind(got), count(user)), (17, Some(1000), before + 1));
+        send(user, 17); // moved: the reference goes with it
+        assert_eq!((count(user), recv(0x800).0, count(user)), (before, 17, before + 1));
+        // This task's own voucher has its persona, and that is no news to one of the same.
+        { let _g = lock(); k().tasks[me()].persona = 200; }
+        let own = create_voucher(bytemuck(&[3u32, 610, 0, 0])).unwrap();
+        assert_eq!(kind(own), Some(200));
+        send(own, 19);
+        assert_eq!(recv(0x800), (0, 0));
+        { let _g = lock(); k().tasks[me()].persona = NO_PERSONA; }
     }
 
     #[test]
@@ -3068,6 +3134,16 @@ pub(crate) mod tests {
         };
         assert_eq!(ask(at + 0x100), (at, 0x4000, 3));
         assert_eq!(ask(at + 0x4000), (at + 0x8000, 0x4000, 1));
+        let deep = |a: u64, n: u32| {
+            let mut m = vec![0u8; 32];
+            m.extend(a.to_le_bytes());
+            m.extend(u32s(&[99999, n]));
+            let b = vm_region_recurse(&m).body; // NDR, return code, address, size, depth, count, info
+            (get32(&b, 8), get64(&b, 12), get64(&b, 20), get32(&b, 28), get32(&b, 32), get32(&b, 36), b.len())
+        };
+        assert_eq!(deep(at + 0x4000, 12), (0, at + 0x8000, 0x4000, 0, 12, 1, 36 + 48));
+        assert_eq!(deep(at, 19), (0, at, 0x4000, 0, 19, 3, 36 + 76));
+        assert_eq!(deep(at, 4).0, KERN_INVALID_ARGUMENT as u32);
         unsafe { libc::munmap(at as _, 0xC000) };
     }
 

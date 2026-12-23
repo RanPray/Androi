@@ -144,4 +144,15 @@ mod tests {
         assert_eq!(img.code, vec![(0x1_0000_1000, 32)]);
         assert_eq!(img.span(0x1_0000_0000), (0x1_0000_0000, 0x1_0000_4000));
     }
+
+    #[test]
+    fn a_mapping_finds_its_slice() {
+        let h = crate::hello(b"hi\n");
+        let (one, two) = (0x4000usize, 0x4000 + h.len().next_multiple_of(0x4000));
+        let words = [0xcafe_babe, 2, 0x100_000c, 0, one as u32, h.len() as u32, 14, 0x100_000c, 0x8000_0002, two as u32, h.len() as u32, 14];
+        let mut fat: Vec<u8> = words.iter().flat_map(|w: &u32| w.to_be_bytes()).collect();
+        for at in [one, two] { fat.resize(at, 0); fat.extend(&h); }
+        let base = |at| crate::macho::parse_at(&fat, at).map(|i| i.base as usize).ok();
+        assert_eq!((base(None), base(Some(one as u64)), base(Some(two as u64 + 64)), base(Some(0))), (Some(one), Some(one), Some(two), None));
+    }
 }

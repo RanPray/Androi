@@ -1,24 +1,28 @@
 //! Sileo and the rootless bootstrap (Settings, off at first), the way iDroid has them (GPL-3.0): Procursus's tools for
-//! iOS 15 to 18 with dpkg and apt under /var/jb, and Sileo, both from Procursus's own server. Their own scripts set
-//! them up, in an androk of their own beside iOS's; Androi's job in iOS (guest/lsrebuild.c) then tells LaunchServices
-//! of the app, or forgets it once /var/jb is gone.
+//! iOS 15 to 18 with dpkg and apt under /var/jb, and Sileo, both from Procursus's own server, and ElleKit, which loads
+//! tweaks (androk's proc.rs starts it), from its own. Their own scripts set them up, in an androk of their own beside
+//! iOS's; Androi's job in iOS (guest/lsrebuild.c) then tells LaunchServices of the app, or forgets it once /var/jb is gone.
 
 use std::io::{Error, Read, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 struct Part { url: &'static str, file: &'static str, size: u64, sha256: &'static str }
-const PARTS: [Part; 2] = [
+const PARTS: [Part; 3] = [
     Part { url: "https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst", file: "bootstrap.tar.zst", size: 20_772_810,
         sha256: "8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb" },
     Part { url: "https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1900/sileo/org.coolstar.sileo_2.5.1_iphoneos-arm64.deb", file: "sileo.deb", size: 2_909_972,
         sha256: "8e3c90e5a7d32f4ca207a0ac30d3cfa8a13dca86a2b4e11cb3f9e5c68d7bc97a" },
+    Part { url: "https://ellekit.space/pool/ellekit_1.2_iphoneos-arm64.deb", file: "ellekit.deb", size: 331_444,
+        sha256: "e21dc91bdc1be193dc915daecfff45256239b4fe583a36861e662ab1f43906dc" },
 ];
 const JB: &str = "private/var/jb";
 /// There once all of it is set up.
 const DONE: &str = "private/var/db/androi-sileo";
-/// The bootstrap's own preparation (it removes itself when it is through), then Sileo.
-const SET_UP: &str = "cd /var/jb/tmp && if [ -f /var/jb/prep_bootstrap.sh ]; then sh /var/jb/prep_bootstrap.sh; fi && dpkg -i sileo.deb && rm sileo.deb";
+/// The bootstrap's own preparation (it removes itself when it is through), then Sileo and ElleKit, which leaves
+/// launchd alone where Dopamine's mark says that something else starts it.
+const SET_UP: &str = "cd /var/jb/tmp && if [ -f /var/jb/prep_bootstrap.sh ]; then sh /var/jb/prep_bootstrap.sh; fi \
+    && touch /var/jb/.installed_dopamine && dpkg -i sileo.deb ellekit.deb && rm sileo.deb ellekit.deb";
 
 /// What goes on now, empty during the download; None at rest.
 static STEP: Mutex<Option<&str>> = Mutex::new(None);
@@ -89,7 +93,7 @@ pub fn set_up(root: &Path, folder: &Path, androk: &Path) -> Result<()> {
     if jb.exists() { std::fs::remove_dir_all(&jb)?; }
     let packed = std::io::BufReader::new(std::fs::File::open(folder.join(PARTS[0].file))?);
     unpack(ruzstd::decoding::StreamingDecoder::new(packed).map_err(Error::other)?, &root.join("private"))?;
-    std::fs::copy(folder.join(PARTS[1].file), jb.join("tmp/sileo.deb"))?;
+    for p in &PARTS[1..] { std::fs::copy(folder.join(p.file), jb.join("tmp").join(p.file))?; }
     let mut c = std::process::Command::new(androk);
     c.arg("--root").arg(root);
     for e in ["PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root", "NO_PASSWORD_PROMPT=1", "DEBIAN_FRONTEND=noninteractive"] {

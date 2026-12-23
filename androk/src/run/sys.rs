@@ -406,7 +406,10 @@ thread_local! {
 
 pub fn call(m: &mut super::fast::Regs) {
     super::thread::enter_call(m);
+    let hook = if unsafe { super::HOOKS } { super::fast::hooked(m, super::cache::kernel_text) } else { None };
+    let pc = m.pc;
     dispatch(m);
+    if let Some(was) = hook.filter(|_| m.pc == pc) { super::fast::past_hook(m, was); }
     super::thread::leave_call(m);
 }
 
@@ -819,7 +822,7 @@ fn mmap(a: [u64; 8]) -> R {
         let pac = crate::rewrite::pac();
         if !crate::rewrite::done(&f, pac) {
             // The file's code sections in this mapping; all of it where they are not known.
-            let img = crate::codesign::Mapped::new(&f, false).and_then(|m| crate::macho::parse(&m));
+            let img = crate::codesign::Mapped::new(&f, false).and_then(|m| crate::macho::parse_at(&m, Some(off as u64)));
             let code: Vec<_> = img.map_or(vec![(off as u64, len)], |i| i.code.iter().filter_map(|&c| i.in_file(c)).map(|(o, n)| (o + i.base, n)).collect());
             unsafe { libc::mprotect(at as _, len as usize, prot | libc::PROT_WRITE) };
             let end = len.min((st.st_size - off).max(0) as u64);
@@ -1382,7 +1385,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(p.len() as u64)
         }
         // Sessions and ids: one process group per program, led by itself.
-        147 | 81 | 151 | 310 => ok(pid() as u64), // setsid, getpgrp, getpgid, getsid
+        147 | 81 => ok(pid() as u64), // setsid, getpgrp
+        // getpgid, getsid. shortcut: each process is a group and a session of its own, until a terminal's shell needs jobs.
+        151 | 310 => match a[0] as i32 { 0 => ok(pid() as u64), p => crate::ipc::task_of(p).map_or(Err(3), |_| ok(p as u64)) },
         82 => ok(0),                              // setpgid
         50 => ok(0),                              // setlogin
         111 | 410 => super::signal::suspend(a[0] as u32),

@@ -27,6 +27,8 @@ pub static mut LOG_FD: i32 = 2;
 pub static mut TRACE: bool = false;
 /// os_log lines (stderr) of this process go to the log, without the syscall trace.
 pub static mut OSLOG: bool = false;
+/// Libraries are inserted into this process (tweaks): its system functions may be hooked.
+pub static mut HOOKS: bool = false;
 
 pub fn log(s: &str) {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -414,6 +416,7 @@ pub fn run(o: Options) -> Result<(), String> {
             (p != libc::MAP_FAILED).then_some(at)
         };
     }
+    unsafe { HOOKS = o.env.iter().any(|e| e.starts_with("DYLD_INSERT_LIBRARIES=")); }
     // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
     let mut env = o.env.clone();
     if unsafe { OSLOG } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }

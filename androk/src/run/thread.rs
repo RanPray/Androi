@@ -60,6 +60,8 @@ pub fn leave_call(r: &mut fast::Regs) {
 pub fn me() -> Option<&'static Stop> { STOP.with(|s| s.get()) }
 /// The thread of this port name.
 pub fn named(port: u32) -> Option<&'static Stop> { STOPS.lock().unwrap().get(&port).copied() }
+/// The port names of all.
+pub fn ports() -> Vec<u32> { STOPS.lock().unwrap().keys().copied().collect() }
 /// The main thread when it is such a one, else the first that is.
 pub fn first(such: impl Fn(&Stop) -> bool) -> Option<&'static Stop> {
     let main = unsafe { libc::getpid() };

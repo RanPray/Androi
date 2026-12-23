@@ -51,14 +51,17 @@ impl Image {
 
 /// Parses a thin or fat file. `head` holds at least the header and load commands of the slice;
 /// for a fat file, call again with the slice's bytes after reading `Err` for `need`.
-pub fn parse(file: &[u8]) -> Result<Image> {
+pub fn parse(file: &[u8]) -> Result<Image> { parse_at(file, None) }
+
+/// As `parse`, but of a fat file the slice with the file offset `at`: dyld chooses a library's itself.
+pub fn parse_at(file: &[u8], at: Option<u64>) -> Result<Image> {
     let magic = be32(file, 0)?;
     if magic == 0xcafe_babe {
         let n = be32(file, 4)? as usize;
         for i in 0..n.min(16) {
             let a = 8 + i * 20;
-            if be32(file, a)? == CPU_ARM64 {
-                let off = be32(file, a + 8)? as usize;
+            let (off, size) = (be32(file, a + 8)? as usize, be32(file, a + 12)? as usize);
+            if be32(file, a)? == CPU_ARM64 && at.is_none_or(|x| (off..off + size).contains(&(x as usize))) {
                 let mut img = parse(file.get(off..).ok_or_else(|| bad("fat slice outside the file"))?)?;
                 img.base += off as u64;
                 return Ok(img);
