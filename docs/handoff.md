@@ -219,4 +219,13 @@ Screen stands before Android's only if iOS has a passcode or Android has no lock
 and iOS did not lock with it, and never for Androi's own pages. Keep these conditions: without them a locked phone opens.
 
 **Tweaks**: ElleKit's injector goes into SpringBoard, apps and the daemons a tweak names (`proc.rs::inject`), only while the
-switch in Settings is on.
+switch in Settings is on. Procursus's bootstrap has `libkrw0` without the plugin it depends on; until `libkrw0-tfp0` is in,
+apt refuses every package that needs another ("Depends preferenceloader" in Sileo). `sileo.rs` installs both, and
+`sileo::complete` adds them to a set-up by 0.1.
+
+**Memory** (`tools/ui_test.py::memory`, `b1-memory.txt`): a thread of the guest ends as one of the host
+(`thread.rs`, `androk_thread_run` and `androk_thread_back`). Until 0.2 it left two stacks of 256 KB behind, and daemons such as
+notifyd grew all the time. `jetsam.rs` ends idle programs when memory is short, and leaves one that comes straight back alone.
+
+**Status bar**: UIKit and SystemStatusUI (SpringBoard's copy) know the widths of iPhones only and drew a red band for others;
+`cache.rs::CODE` gives them the iPhone 13's.

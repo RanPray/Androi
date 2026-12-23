@@ -7,24 +7,35 @@ use std::io::{Error, Read, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-struct Part { url: &'static str, file: &'static str, size: u64, sha256: &'static str }
-const PARTS: [Part; 3] = [
+pub struct Part { url: &'static str, file: &'static str, size: u64, sha256: &'static str }
+pub const PARTS: [Part; 5] = [
     Part { url: "https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst", file: "bootstrap.tar.zst", size: 20_772_810,
         sha256: "8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb" },
     Part { url: "https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1900/sileo/org.coolstar.sileo_2.5.1_iphoneos-arm64.deb", file: "sileo.deb", size: 2_909_972,
         sha256: "8e3c90e5a7d32f4ca207a0ac30d3cfa8a13dca86a2b4e11cb3f9e5c68d7bc97a" },
     Part { url: "https://ellekit.space/pool/ellekit_1.2_iphoneos-arm64.deb", file: "ellekit.deb", size: 331_444,
         sha256: "e21dc91bdc1be193dc915daecfff45256239b4fe583a36861e662ab1f43906dc" },
+    // The bootstrap has libkrw0 and leaves the plugin it depends on to the jailbreak: without one apt calls the whole
+    // system broken and installs no package that needs another.
+    Part { url: "https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1900/libkrw/libkrw0-tfp0_1.1.1-2_iphoneos-arm64.deb", file: "libkrw0-tfp0.deb", size: 3_924,
+        sha256: "be27d936f73ee220160058cac7f7360988232da1053979ffaa7651a14f15ec80" },
+    // Most tweaks have their settings in iOS's Settings through this; it needs ElleKit.
+    Part { url: "https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1900/preferenceloader_2.2.6-1_iphoneos-arm64.deb", file: "preferenceloader.deb", size: 30_260,
+        sha256: "96733512819f7bfddb7b010df1e2b81f3a19edd2209102b958f39d0d3d242de0" },
 ];
+/// Those a set-up by Androi 0.1 lacks.
+const LATER: std::ops::Range<usize> = 3..5;
 const JB: &str = "private/var/jb";
-/// There once all of it is set up.
+/// There once all of it is set up; empty when Androi 0.1 did it.
 const DONE: &str = "private/var/db/androi-sileo";
+const VERSION: &str = "2";
 /// Sileo's root helper looks for Sileo where a jailbreak with a writable system has it.
 const LINK: &str = "Applications/Sileo.app";
 /// The bootstrap's own preparation (it removes itself when it is through), then Sileo and ElleKit, which leaves
 /// launchd alone where Dopamine's mark says that something else starts it.
 const SET_UP: &str = "cd /var/jb/tmp && if [ -f /var/jb/prep_bootstrap.sh ]; then sh /var/jb/prep_bootstrap.sh; fi \
     && touch /var/jb/.installed_dopamine && dpkg -i *.deb && rm *.deb";
+const SET_UP_LATER: &str = "cd /var/jb/tmp && dpkg -i libkrw0-tfp0.deb preferenceloader.deb && rm libkrw0-tfp0.deb preferenceloader.deb";
 
 /// What goes on now, empty during the download; None at rest.
 static STEP: Mutex<Option<&str>> = Mutex::new(None);
@@ -57,17 +68,33 @@ fn start(first: &'static str, done: &'static str, work: impl FnOnce() -> Result<
 
 pub fn install(androk: PathBuf, fetch: fn(&str, &Path) -> Result<()>) {
     start("", "Sileo is ready: look on iOS's Home Screen", move || {
-        get(&folder(), fetch)?;
+        get(&folder(), &PARTS, fetch)?;
         *STEP.lock().unwrap() = Some("Setting up");
         set_up(&crate::ios::root(), &folder(), &androk)?;
         std::fs::remove_dir_all(folder())
     });
 }
 
-/// The parts, those that are in `folder` already kept. ElleKit's own server is a small one: Sileo does without.
-pub fn get(folder: &Path, fetch: fn(&str, &Path) -> Result<()>) -> Result<()> {
+/// At the app's start: a set-up by Androi 0.1 gets the parts that came later. Without a network the next start does it.
+pub fn complete(androk: PathBuf, fetch: fn(&str, &Path) -> Result<()>) {
+    let root = crate::ios::root();
+    // Without ElleKit (its server was away) there are no tweaks.
+    if !root.join(DONE).metadata().is_ok_and(|m| m.len() == 0) || !root.join(JB).join("usr/lib/libellekit.dylib").exists() { return; }
+    std::thread::spawn(move || {
+        if let Err(e) = get(&folder(), &PARTS[LATER], fetch) { return log::warn!("Sileo's later parts: {e}"); }
+        start("Updating", "Sileo installs tweaks that need others now", move || {
+            for p in &PARTS[LATER] { std::fs::copy(folder().join(p.file), root.join(JB).join("tmp").join(p.file))?; }
+            run(&root, &androk, SET_UP_LATER)?;
+            std::fs::write(root.join(DONE), VERSION)?;
+            std::fs::remove_dir_all(folder())
+        });
+    });
+}
+
+/// These parts, those that are in `folder` already kept. ElleKit's own server is a small one: Sileo does without.
+pub fn get(folder: &Path, parts: &[Part], fetch: fn(&str, &Path) -> Result<()>) -> Result<()> {
     std::fs::create_dir_all(folder)?;
-    for p in &PARTS {
+    for p in parts {
         let at = folder.join(p.file);
         if let Err(e) = check(&at, p).or_else(|_| fetch(p.url, &at).and_then(|()| check(&at, p))) {
             if p.file != "ellekit.deb" { return Err(e); }
@@ -105,21 +132,28 @@ pub fn set_up(root: &Path, folder: &Path, androk: &Path) -> Result<()> {
     if jb.exists() { std::fs::remove_dir_all(&jb)?; }
     let packed = std::io::BufReader::new(std::fs::File::open(folder.join(PARTS[0].file))?);
     unpack(ruzstd::decoding::StreamingDecoder::new(packed).map_err(Error::other)?, &root.join("private"))?;
-    for p in PARTS[1..].iter().filter(|p| folder.join(p.file).exists()) { std::fs::copy(folder.join(p.file), jb.join("tmp").join(p.file))?; }
+    let tweaks = folder.join("ellekit.deb").exists();
+    for p in PARTS[1..].iter().filter(|p| tweaks || !["ellekit.deb", "preferenceloader.deb"].contains(&p.file)) { std::fs::copy(folder.join(p.file), jb.join("tmp").join(p.file))?; }
+    run(root, androk, SET_UP)?;
+    let _ = std::fs::remove_file(root.join(LINK));
+    std::os::unix::fs::symlink("/var/jb/Applications/Sileo.app", root.join(LINK))?;
+    std::fs::write(root.join(DONE), VERSION)?;
+    tell_ios(root)
+}
+
+/// A script of the bootstrap's shell, as root.
+fn run(root: &Path, androk: &Path, script: &str) -> Result<()> {
     let mut c = std::process::Command::new(androk);
     c.arg("--root").arg(root);
     for e in ["PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root", "NO_PASSWORD_PROMPT=1", "DEBIAN_FRONTEND=noninteractive"] {
         c.args(["-e", e]);
     }
-    let out = c.args(["/var/jb/usr/bin/dash", "-c", SET_UP]).stdin(std::process::Stdio::null()).output()?;
+    let out = c.args(["/var/jb/usr/bin/dash", "-c", script]).stdin(std::process::Stdio::null()).output()?;
     if !out.status.success() {
         for l in String::from_utf8_lossy(&out.stderr).lines().chain(String::from_utf8_lossy(&out.stdout).lines()).filter(|l| !l.contains("androk: ")).take(60) { log::warn!("{l}"); }
         return Err(Error::other(format!("its setup ended with {}", out.status)));
     }
-    let _ = std::fs::remove_file(root.join(LINK));
-    std::os::unix::fs::symlink("/var/jb/Applications/Sileo.app", root.join(LINK))?;
-    std::fs::write(root.join(DONE), "")?;
-    tell_ios(root)
+    Ok(())
 }
 
 fn tell_ios(root: &Path) -> Result<()> {

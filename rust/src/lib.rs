@@ -301,6 +301,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android::init(&app);
     log::info!("Android SDK {}", android::sdk());
     update::check(false);
+    if let Some(d) = android::native_dir() { sileo::complete(std::path::PathBuf::from(d).join("libandrok.so"), android::fetch_file); }
     // The activity came back in a process that already ran one (closed from Recents while a download
     // went on): winit allows one event loop per process, so start a fresh process.
     let event_loop = match EventLoop::builder().with_android_app(app.clone()).handle_volume_keys().build() {

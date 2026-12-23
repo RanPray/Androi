@@ -8,7 +8,7 @@ fn fetch(url: &str, to: &std::path::Path) -> std::io::Result<()> {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     if a[1] == "sileo" {
-        return androi::sileo::get(a[2].as_ref(), fetch).and_then(|()| androi::sileo::set_up(a[3].as_ref(), a[2].as_ref(), a[4].as_ref())).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+        return androi::sileo::get(a[2].as_ref(), &androi::sileo::PARTS, fetch).and_then(|()| androi::sileo::set_up(a[3].as_ref(), a[2].as_ref(), a[4].as_ref())).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
     }
     let f = std::fs::File::open(&a[1]).expect("the IPA");
     match androi::ipa::unpack(&f, a[2].as_ref(), &mut |_| {}) {
