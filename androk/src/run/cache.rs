@@ -140,12 +140,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 17] = [
-    // PROBE
-    (0x1_80b1_0814, 0xaa00_03f4, 0xd420_b400),
-    (0x1_80b1_0840, 0xaa00_03f4, 0xd420_b400),
-    (0x1_80b1_0868, 0xaa00_03f4, 0xd420_b400),
-    (0x1_80b1_08c0, 0xaa00_03f4, 0xd420_b400),
+const CODE_27: [(u64, u32, u32); 13] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -226,6 +221,7 @@ fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
     let mut images = vec![0; le32(h, 0x1C4) as usize * 32];
     f.read_exact_at(&mut images, le32(h, 0x1C0) as u64).map_err(|e| format!("the list of libraries: {e}"))?;
     let images: Vec<u64> = images.chunks(32).map(|i| le64(i, 0)).collect();
+    let first = parts[0].3.first().map_or(0, |m| m.addr);
     // Free addresses between the parts.
     let mut taken: Vec<(u64, u64)> = parts.iter().flat_map(|p| p.3.iter().map(|m| (m.addr, m.addr + m.size))).collect();
     taken.sort();
@@ -238,7 +234,9 @@ fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
             f.read_exact_at(bytes, m.off).map_err(|e| err(p, e))?;
             let mut code = vec![];
             for &i in images.iter().filter(|&&i| i >= m.addr && i < m.addr + m.size) { code.extend(instructions(bytes, (i - m.addr) as usize).ok_or(format!("the library at {i:#x}"))?); }
-            if code.is_empty() { code.push((m.addr, m.size)); }
+            // No library: a part with stubs, after a page for its header. The first part has the lists of all libraries and no code; the
+            // address of one, 0x2_91c4_f000, reads like an instruction of the A20.
+            if code.is_empty() && m.addr != first { code.push((m.addr + vm::PAGE, m.size.saturating_sub(vm::PAGE))); }
             for (at, size) in code {
                 let from = at.checked_sub(m.addr).filter(|o| o + size <= m.size).ok_or(format!("code at {at:#x} is not in its part"))? as usize / 4;
                 let words = &mut b[from..from + size as usize / 4];
@@ -440,6 +438,29 @@ fn dynamic_region(dir: &Path, hdr: &[u8], base: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first part of iOS 27's cache and one with stubs: a list of libraries stays as it is.
+    #[test]
+    fn the_list_of_libraries_is_no_code() {
+        const SMIN: u32 = 0x91C4_F000;
+        let dir = std::env::temp_dir().join(format!("androk-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, addr) in [("dyld_shared_cache_arm64e_x1", 0x1_8000_0000u64), ("dyld_shared_cache_arm64e_x1.02", 0x1_8004_0000)] {
+            let mut b = vec![0u8; 2 * vm::PAGE as usize];
+            b[..15].copy_from_slice(b"dyld_v1arm64ex1");
+            for (at, v) in [(0x10, 0x200u32), (0x14, 1), (0x1C0, 0x400), (0x1C4, (addr == 0x1_8000_0000) as u32), (0x400, SMIN), (0x404, 2), (vm::PAGE as usize, SMIN),
+                (0x218, 5), (0x21C, 5)] { b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+            b[0x200..0x208].copy_from_slice(&addr.to_le_bytes());
+            b[0x208..0x210].copy_from_slice(&(2 * vm::PAGE).to_le_bytes());
+            std::fs::write(dir.join(name), b).unwrap();
+        }
+        x1_prepare(&dir, true).unwrap();
+        let word = |name: &str, at: usize| le32(&std::fs::read(dir.join(name)).unwrap(), at);
+        assert_eq!((word("dyld_shared_cache_arm64e_x1", 0x400), word("dyld_shared_cache_arm64e_x1", vm::PAGE as usize)), (SMIN, SMIN));
+        assert_eq!(word("dyld_shared_cache_arm64e_x1.02", 0x400), SMIN);
+        assert_ne!(word("dyld_shared_cache_arm64e_x1.02", vm::PAGE as usize), SMIN);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// ANDROK_CACHE_27: a folder with a copy of iOS 27's cache, or of its first parts, which this changes.
     #[test]

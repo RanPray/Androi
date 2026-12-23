@@ -54,7 +54,8 @@ if p.poll() is None:
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=10, limit=30)
     ui.step(screen, p, "safari", 159, 830, quiet=8, limit=40)
-    for name, x, y in (("photos", 252, 320), ("camera", 351, 320), ("notes", 159, 425), ("appstore", 252, 530)):
+    for name, x, y in (("photos", 252, 320), ("camera", 351, 320), ("notes", 159, 425), ("appstore", 252, 530),
+                       ("mail", 64, 425), ("messages", 252, 830), ("music", 351, 830), ("calendar", 159, 320), ("maps", 351, 425), ("health", 64, 640)):
         ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
         ui.step(screen, p, name, x, y, quiet=8, limit=40)
     watch(end)

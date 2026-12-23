@@ -341,41 +341,6 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         unsafe { (*(ctx as *mut libc::ucontext_t)).uc_mcontext.pc += 4 };
         return on_sigsys(sig, info, ctx);
     }
-    if sig == libc::SIGTRAP && unsafe { *(m.pc as *const u32) } == 0xd420_b400 {
-        let text = |at: u64| { let mut v = vec![]; 'o: for i in 0..24u64 { let Some(w) = peek(at + i * 8) else { break }; for b in w.to_le_bytes() { if b == 0 { break 'o; } v.push(b); } } String::from_utf8_lossy(&v).into_owned() };
-        let class = m.regs[19];
-        let said = match m.pc & 0xfff { 0x868 => text(m.regs[0]), 0x8c0 => text(m.regs[20] + 17), _ => String::new() };
-        if m.regs[0] != 0 { log(&format!("androk: BUNDLE {:#x}: {class:#x} (isa {:#x} data {:#x}) gives {:#x} {said:?}", m.pc, peek(class).unwrap_or(0), peek(class + 32).unwrap_or(0), m.regs[0])); }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if said.contains("LearnedFeatures") && !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            let q = |a: u64| peek(a).unwrap_or(0xdead);
-            let api = q(0x1_edda_c030);
-            let path = |l: u64| text(l + (q(l + 0x20) & 0xffff));
-            let mut out = format!("androk: WHO {class:#x}: api {api:#x} cache {:#x} unslid {:#x} images {:#x}", q(q(api + 8) + 0x1b0), q(0x1_8000_0010), q(0x1_8000_01c0));
-            let (mut list, mut lists) = (q(api + 0x468), 0);
-            while list > 0x1000 && list != 0xdead && lists < 40 {
-                let n = q(list + 8); out += &format!("\n  list {list:#x}: {n} ranges");
-                for i in 0..n.min(9000) {
-                    let e = list + 16 + i * 32; let (s, t, l) = (q(e), q(e + 8), q(e + 16));
-                    if s <= class && class < t || path(l).contains("LearnedF") { out += &format!("\n   {i}: {s:#x}..{t:#x} loader {l:#x} perms {:#x} {}", q(e + 24), path(l)); }
-                }
-                list = q(list); lists += 1;
-            }
-            let (v, n) = (q(api + 0x28), q(api + 0x30)); out += &format!("\n  loaded {v:#x}: {n}");
-            for i in 0..n.min(9000) {
-                let l = q(v + i * 8); if !path(l).contains("LearnedF") { continue; }
-                out += &format!("\n   {i}: loader {l:#x} {}", path(l));
-                for w in 0..10 { out += &format!(" {:016x}", q(l + w * 8)); }
-                let index = q(l + 4) >> 16 & 0x7fff; let at = 0x1_8000_0000 + (q(0x1_8000_01c0) & 0xffff_ffff) + index * 32;
-                out += &format!("\n    index {index} entry {:#x} {:#x} {:#x}", q(at), q(at + 8), q(at + 16));
-                let r = l + (q(l + 0x28) >> 48); for w in 0..16 { out += &format!(" {:x}", q(r + w * 8)); }
-                let h = q(at); for w in 0..60 { out += &format!("{}{:x}", if w == 0 { "\n    header " } else { " " }, q(h + w * 8)); }
-            }
-            log(&out);
-        }
-        unsafe { let c = &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext; c.regs[20] = c.regs[0]; c.pc += 4; }
-        return;
-    }
     if signal::fault(sig, addr, unsafe { &mut *(std::ptr::addr_of_mut!((*(ctx as *mut libc::ucontext_t)).uc_mcontext.regs) as *mut fast::Regs) }) { return; }
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
