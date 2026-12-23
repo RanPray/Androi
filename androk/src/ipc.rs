@@ -2709,7 +2709,7 @@ pub(crate) mod tests {
         drop_send_once(another);
         assert!(!pending(port));
 
-        // Personas: the system proxy by type, the mobile user's by id; no process is in one.
+        // Personas: the system proxy by type, then the mobile user's as the user manager registers it.
         let mut ids = [0u32; 4];
         let mut n = 4u64;
         let mut info = [0u8; 348];
@@ -2717,8 +2717,18 @@ pub(crate) mod tests {
         assert_eq!(persona(&[9, 0, info.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Ok(0));
         assert_eq!((n, ids[0]), (1, 1001)); // the system proxy
         let id = 1000u32;
+        assert_eq!(persona(&[5, 0, info.as_mut_ptr() as u64, &id as *const u32 as u64, 0, 0]), Err(3));
+        let (mut user, mut made) = ([0u8; 348], 0u32);
+        persona_fill(&mut user, id, 5, 501, "A1E92F6F");
+        let alloc = [2, 0, user.as_ptr() as u64, &mut made as *mut u32 as u64, 0, 0];
+        assert_eq!((persona(&alloc), made, persona(&alloc)), (Ok(0), id, Err(17))); // each id once
         assert_eq!(persona(&[5, 0, info.as_mut_ptr() as u64, &id as *const u32 as u64, 0, 0]), Ok(0));
-        assert_eq!(&info[344..348], &501u32.to_le_bytes());
+        assert_eq!((&info[88..97], &info[344..348]), (&b"A1E92F6F\0"[..], &501u32.to_le_bytes()[..]));
+        user[4..8].copy_from_slice(&NO_PERSONA.to_le_bytes());
+        assert_eq!(persona(&[7, 0, user.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Ok(0)); // by name
+        assert_eq!((n, ids[0]), (1, id));
+        user[88] = b'B';
+        assert_eq!(persona(&[7, 0, user.as_ptr() as u64, ids.as_mut_ptr() as u64, &mut n as *mut u64 as u64, 0]), Err(3));
         assert_eq!(persona(&[4, 0, 0, 0, 0, 0]), Err(3));
     }
 
@@ -3121,18 +3131,18 @@ fn persona_fill(info: &mut [u8; 348], id: u32, ty: i32, uid: u32, name: &str) {
 }
 
 /// persona(op, flags, info, id, idlen, path), after iDroid's bsd_misc.cpp: a table every process
-/// shares, set up as a restored device has it (the mobile user's persona and the system proxy).
-/// No process is in a persona, so GET and PIDINFO answer ESRCH. Err is an errno.
+/// shares. launchd looks up a system proxy first; the user manager registers the others at boot
+/// (18.7.2: 100 the system, 200 its proxy, 1000 the user, under names it keeps on disk). Err is an errno.
 pub fn persona(a: &[u64]) -> Result<u64, i32> {
     let _g = lock();
     let k = k();
     if k.npersona == 0 {
-        persona_fill(&mut k.personas[0], 1000, 5, 501, "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5"); // PERSONA_DEFAULT
-        persona_fill(&mut k.personas[1], 1001, 6, 0, "systemproxy"); // PERSONA_SYSTEM_PROXY
-        (k.npersona, k.persona_next) = (2, 2);
+        persona_fill(&mut k.personas[0], 1001, 6, 0, "systemproxy"); // PERSONA_SYSTEM_PROXY
+        (k.npersona, k.persona_next) = (1, 2);
     }
     let n = k.npersona as usize;
     let id_of = |p: &[u8; 348]| u32::from_le_bytes(p[4..8].try_into().unwrap());
+    let name_of = |p: &[u8; 348]| String::from_utf8_lossy(p[88..344].split(|b| *b == 0).next().unwrap()).into_owned();
     let rd32 = |at: u64| unsafe { *(at as *const u32) };
     match a[0] {
         1 | 2 => { // ALLOC, PALLOC
@@ -3142,6 +3152,8 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             let mut id = id_of(&info);
             if id == 0 || id == u32::MAX { id = 1000 + k.persona_next; k.persona_next += 1; }
             info[4..8].copy_from_slice(&id.to_le_bytes());
+            log(&format!("androk: persona {id} type {} {:?}", info[8], name_of(&info)));
+            if k.personas[..n].iter().any(|p| id_of(p) == id || info[88] != 0 && name_of(p) == name_of(&info)) { return Err(17); }
             k.personas[n] = info;
             k.npersona += 1;
             if a[3] != 0 { unsafe { *(a[3] as *mut u32) = id } }
@@ -3172,16 +3184,20 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             if a[2] != 0 { unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[2] as *mut u8, 348) } }
             Ok(0)
         }
-        7 | 9 => { // FIND, FIND_BY_TYPE: ids into id[], the count into *idlen
-            let want = if a[0] == 9 && a[2] != 0 { rd32(a[2] + 8) as i32 } else { -1 };
+        7 | 9 => { // FIND (name and id, where given), FIND_BY_TYPE: ids into id[], the count into *idlen
+            if a[2] == 0 { return Err(22); }
+            let mut want = [0u8; 348];
+            want.copy_from_slice(unsafe { std::slice::from_raw_parts(a[2] as *const u8, 348) });
+            let (id, name) = (id_of(&want), name_of(&want));
+            let fits = |p: &[u8; 348]| if a[0] == 9 { p[8..12] == want[8..12] } else { (id == NO_PERSONA || id_of(p) == id) && (name.is_empty() || name_of(p) == name) };
             let cap = if a[4] != 0 { unsafe { *(a[4] as *const u64) } } else { 0 };
             let mut found = 0u64;
-            for p in &k.personas[..n] {
-                if a[0] == 9 && i32::from_le_bytes(p[8..12].try_into().unwrap()) != want { continue; }
+            for p in k.personas[..n].iter().filter(|p| fits(p)) {
                 if a[3] != 0 && found < cap { unsafe { *((a[3] + 4 * found) as *mut u32) = id_of(p) } }
                 found += 1;
             }
             if a[4] != 0 { unsafe { *(a[4] as *mut u64) = found } }
+            if found == 0 { return Err(3); }
             Ok(0)
         }
         op => { log(&format!("androk: persona op {op} missing")); Err(45) }
