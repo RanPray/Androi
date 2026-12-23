@@ -1559,7 +1559,14 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         }
         427 => {
             // fsgetpath(buf, size, fsid, objid)
-            let mut p = crate::attrlist::find(fs(), a[3]).ok_or(2)?;
+            let since = std::time::Instant::now();
+            let p = crate::attrlist::find(fs(), a[3]);
+            // It looked through folders: who asks for what, the first times.
+            static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if since.elapsed().as_millis() >= 3 && TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+                log(&format!("androk: file {} took {} ms to find: {}{}", a[3], since.elapsed().as_millis(), p.as_ref().map_or("none".into(), |p| String::from_utf8_lossy(p)), super::frames(LAST.with(|l| l.get().2))));
+            }
+            let mut p = p.ok_or(2)?;
             p.push(0);
             if p.len() as u64 > a[1] { return Err(63); } // ENAMETOOLONG
             unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[0] as *mut u8, p.len()) };
