@@ -47,9 +47,10 @@ enum Kind {
     Other,
 }
 
-/// Gives each unit a start code for its size, and says what the picture is.
-fn started(b: &mut [u8], hevc: bool) -> Result<Kind> {
-    let (mut at, mut kind) = (0, None);
+/// Gives each unit a start code for its size, and says what the picture is. SEI, delimiters and filler after an H.264
+/// picture go: in a stream they begin the next one, for which some decoders then wait. YouTube's movies have them.
+fn started(b: &mut Vec<u8>, hevc: bool) -> Result<Kind> {
+    let (mut at, mut kind, mut keep) = (0, None, 0);
     while at < b.len() {
         let Some(size) = b.get(at..at + 4).map(|s| u32::from_be_bytes(s.try_into().unwrap()) as usize) else { return Err(bad("unit")) };
         if size == 0 || size > b.len() - at - 4 { return Err(bad("unit")); }
@@ -59,7 +60,9 @@ fn started(b: &mut [u8], hevc: bool) -> Result<Kind> {
             else { match unit & 31 { 5 => Some(Kind::Start), 1..=4 => Some(Kind::Other), _ => None } };
         kind = kind.or(is);
         at += 4 + size;
+        if hevc || kind.is_none() || !matches!(unit & 31, 6 | 9 | 12) { keep = at; }
     }
+    b.truncate(keep);
     Ok(kind.unwrap_or(Kind::Other))
 }
 
@@ -376,10 +379,14 @@ mod tests {
         let mut b = [unit(&[6, 1]), unit(&[0x65, 1, 2])].concat();
         assert_eq!(started(&mut b, false).unwrap(), Kind::Start);
         assert_eq!(b, [0, 0, 0, 1, 6, 1, 0, 0, 0, 1, 0x65, 1, 2]);
+        // Behind the picture: an SEI, then filler.
+        let mut b = [unit(&[0x41, 1]), unit(&[6, 1]), unit(&[0x41, 2]), unit(&[6, 1]), unit(&[12, 255])].concat();
+        assert_eq!(started(&mut b, false).unwrap(), Kind::Other);
+        assert_eq!(b, [0, 0, 0, 1, 0x41, 1, 0, 0, 0, 1, 6, 1, 0, 0, 0, 1, 0x41, 2]);
         for (first, kind) in [(19 << 1, Kind::Start), (21 << 1, Kind::Open), (9 << 1, Kind::Leading), (1 << 1, Kind::Other)] {
             assert_eq!(started(&mut [unit(&[39 << 1, 1]), unit(&[first, 1])].concat(), true).unwrap(), kind);
         }
-        assert!(started(&mut [0, 0, 0, 9, 1], false).is_err() && started(&mut [0, 0, 0], false).is_err() && started(&mut [0; 4], false).is_err());
+        assert!([vec![0, 0, 0, 9, 1], vec![0; 3], vec![0; 4]].into_iter().all(|mut b| started(&mut b, false).is_err()));
     }
 
     #[test]
