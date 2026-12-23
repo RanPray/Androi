@@ -153,6 +153,10 @@ fn show_swaps() {
             None => {
                 // One the CPU drew: the app's own view shows it, under the GPU's layer, which goes.
                 if std::mem::take(&mut on_host) { gpu::present_surface(0, 0, 0, 0, 0); }
+                // Its signals go first: reading the pages waits for all the work posted on the surface, and iOS 27
+                // has posted the next frame into it by then, which waits for them.
+                // shortcut: the view can show that frame in place of this one, keep a copy of each if it matters
+                for (e, value) in owed.drain(..).chain(s.signals.drain(..)) { gpu::event_signal(e, value); }
                 show(s.surface, s.id);
             }
         }
