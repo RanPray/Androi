@@ -209,26 +209,42 @@ fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
     ok
 }
 
-/// mprotect. With ANDROK_SELINUX set, on hosts that are no Android, it refuses what Android refuses an app: code from a
-/// file's own page that was made writable alone before. The CI sets it; without it launchd ran there and on no phone.
+/// mprotect. Android refuses an app (SELinux, execmod) to make code of a file's own page that was changed while it was no
+/// code, as every function hook does: the range becomes memory of the process's own then, which it lets be code.
 pub fn mprotect(at: u64, len: u64, prot: i32) -> i32 {
-    #[cfg(not(target_os = "android"))]
-    {
-        static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let refused = |l: &str| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            let Some((lo, hi)) = f[0].split_once('-').map(|(a, b)| (u64::from_str_radix(a, 16).unwrap_or(0), u64::from_str_radix(b, 16).unwrap_or(0))) else { return false };
-            lo < at + len && at < hi && f[1] == "rw-p" && f.get(5).is_some_and(|p| p.starts_with('/'))
-        };
-        if prot & libc::PROT_EXEC != 0 && *ASK.get_or_init(|| std::env::var_os("ANDROK_SELINUX").is_some())
-            && std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().any(refused)) {
-            super::log(&format!("androk: SELinux would refuse mprotect({at:#x}, {len:#x}, {prot})"));
-            unsafe { *libc::__errno_location() = libc::EACCES };
+    let refused = refused(at, len, prot);
+    let r = if refused { -1 } else { unsafe { libc::mprotect(at as _, len as usize, prot) } };
+    if r == 0 || prot & libc::PROT_EXEC == 0 || !refused && std::io::Error::last_os_error().raw_os_error() != Some(libc::EACCES) { return r; }
+    unsafe {
+        let n = len as usize;
+        let p = libc::mmap(std::ptr::null_mut(), n, prot | libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+        if p == libc::MAP_FAILED { return -1; }
+        // shortcut: the whole range must be readable; code that a hook just wrote to is.
+        std::ptr::copy_nonoverlapping(at as *const u8, p as *mut u8, n);
+        // In one step at its place: other threads may be in it.
+        if libc::mprotect(p, n, prot) != 0
+            || libc::syscall(libc::SYS_mremap, p, n, n, 3, at) == -1 { // MAYMOVE | FIXED
+            libc::munmap(p, n);
             return -1;
         }
     }
-    unsafe { libc::mprotect(at as _, len as usize, prot) }
+    super::clear_cache(at, len);
+    0
 }
+/// With ANDROK_SELINUX set, on hosts that are no Android: what Android would refuse. The CI sets it; without it launchd
+/// ran there and on no phone.
+#[cfg(not(target_os = "android"))]
+fn refused(at: u64, len: u64, prot: i32) -> bool {
+    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if prot & libc::PROT_EXEC == 0 || !*ASK.get_or_init(|| cfg!(test) || std::env::var_os("ANDROK_SELINUX").is_some()) { return false; }
+    std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let Some((lo, hi)) = f[0].split_once('-').map(|(a, b)| (u64::from_str_radix(a, 16).unwrap_or(0), u64::from_str_radix(b, 16).unwrap_or(0))) else { return false };
+        lo < at + len && at < hi && f[1] == "rw-p" && f.get(5).is_some_and(|p| p.starts_with('/'))
+    }))
+}
+#[cfg(target_os = "android")]
+fn refused(_: u64, _: u64, _: i32) -> bool { false }
 
 #[cfg(test)]
 mod tests {
@@ -283,6 +299,21 @@ mod tests {
             }
         }
         assert!(r.free.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
+    }
+
+    #[test]
+    fn changed_code_of_a_file_is_code_again() {
+        let f = std::fs::File::open("/proc/self/exe").unwrap();
+        let n = super::PAGE as usize;
+        unsafe {
+            let p = libc::mmap(std::ptr::null_mut(), n, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE, std::os::fd::AsRawFd::as_raw_fd(&f), 0);
+            assert_eq!(super::mprotect(p as u64, n as u64, libc::PROT_READ | libc::PROT_WRITE), 0);
+            (p as *mut [u32; 2]).write([0x5280_0540, 0xD65F_03C0]); // mov w0, #42; ret
+            assert!(super::refused(p as u64, n as u64, libc::PROT_READ | libc::PROT_EXEC));
+            assert_eq!(super::mprotect(p as u64, n as u64, libc::PROT_READ | libc::PROT_EXEC), 0);
+            assert_eq!(std::mem::transmute::<*mut libc::c_void, extern "C" fn() -> i32>(p)(), 42);
+            assert_eq!(*(p as *const u8).add(16), std::fs::read("/proc/self/exe").unwrap()[16]); // the rest is as it was
+        }
     }
 
     #[test]

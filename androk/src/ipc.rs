@@ -19,6 +19,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
 pub static mut VM_PLACE: fn(u64, u64, u64, u32) -> Option<u64> = |_, _, _, _| None;
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
+/// mprotect of guest memory, code too (vm::mprotect).
+pub static mut VM_PROTECT: fn(u64, u64, i32) -> i32 = |at, len, prot| unsafe { libc::mprotect(at as _, len as usize, prot) };
 pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
 
 /// Fixed names in every task.
@@ -2101,7 +2103,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 4802) => {
             let d = data_of(msg);
             let (addr, size, max, prot) = (get64(d, 0), get64(d, 8), get32(d, 16), get32(d, 20));
-            if max == 0 && kdata == me() { unlocked(|| unsafe { libc::mprotect((addr & !0x3fff) as _, ((size + (addr & 0x3fff) + 0x3fff) & !0x3fff) as usize, (prot & 7) as i32) }); }
+            if max == 0 && kdata == me() { unlocked(|| unsafe { VM_PROTECT(addr & !0x3fff, (size + (addr & 0x3fff) + 0x3fff) & !0x3fff, (prot & 7) as i32) }); }
             Reply::simple(0, &[])
         }
         // mach_vm_deallocate(address, size): the range goes back to the allocator (lsd frees

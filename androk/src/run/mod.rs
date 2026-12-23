@@ -445,6 +445,7 @@ pub fn run(o: Options) -> Result<(), String> {
         crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_PLACE = vm::place;
         crate::ipc::VM_FREE = |addr, size| { let _ = vm::release(addr, size); };
+        crate::ipc::VM_PROTECT = vm::mprotect;
         crate::ipc::MAP = |size| {
             let size = vm::round(size);
             let at = vm::alloc(size, vm::PAGE)?;
