@@ -76,7 +76,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 /// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run); `dirty`, `clean`: whether it
 /// has work, and since when it has none (dirty_control).
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], dyld: [u64; 2], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32 }
@@ -463,6 +463,7 @@ fn new_task_locked() -> Option<usize> {
     task.pid = 0;
     task.exe[0] = 0;
     task.springboard_boot_until = 0;
+    task.dyld = [0; 2];
     (task.band, task.suspended, task.dirty) = (-1, 0, 0);
     task.container[0] = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
@@ -533,6 +534,9 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
     task.exe[n] = 0;
     task.springboard_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + SPRINGBOARD_BOOT_SECS } else { 0 };
 }
+
+/// This process's dyld_all_image_infos, as its dyld tells.
+pub fn set_dyld(addr: u64, size: u64) { let _g = lock(); k().tasks[me()].dyld = [addr, size]; }
 
 /// The guest executable path of the process with host pid `pid`.
 pub fn exe_of(pid: i32) -> Option<String> { exe(k().tasks.iter().find(|t| t.used != 0 && t.pid == pid)?) }
@@ -2014,8 +2018,11 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if flavor == 15 { // TASK_AUDIT_TOKEN: auid, euid, egid, ruid, rgid, pid, asid, pidversion
                 let pid = if kt.pid == k().init_pid { 1 } else { kt.pid as u32 };
                 Reply::simple(0, &counted(vec![kt.uid, kt.uid, kt.gid, kt.uid, kt.gid, pid, 100000, 1], cap))
+            } else if flavor == 17 { // TASK_DYLD_INFO: dyld_all_image_infos' address and size, format 1 (64 bits)
+                let word = |i: usize| [kt.dyld[i] as u32, (kt.dyld[i] >> 32) as u32];
+                Reply::simple(0, &counted([&word(0)[..], &word(1), &[1]].concat(), cap))
             } else {
-                if flavor != 17 && flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
+                if flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
                 Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
             }
         }
@@ -3253,6 +3260,8 @@ pub(crate) mod tests {
         assert_eq!(role[8..12], [0, 1, 0, 0]);
         let old = call(&[19 | 21 << 8 | 1 << 31, 60, TASK, reply, 0, 3415, 1, reply, 0, 20 << 16, 0, 1, 2, 1, 6]);
         assert_eq!((old[6], old[7], old[6 + 1 + 3 * 32 + 2]), (32, 0, 0));
+        set_dyld(0x1_0000_0002, 0x170);
+        assert_eq!(call(&[19 | 21 << 8, 40, TASK, reply, 0, 3405, 0, 1, 17, 5])[8..15], [0, 5, 2, 1, 0x170, 0, 1]);
     }
 
     #[test]

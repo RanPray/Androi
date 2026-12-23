@@ -1860,7 +1860,7 @@ fn kinfo_proc(p: u32) -> Vec<u8> {
 fn proc_info(a: [u64; 8]) -> R {
     match (a[0], a[2]) {
         (2, 24 | 25) => return Err(ENOENT), // exit reasons: none kept, XNU's answer for a process without one (launchd accepts it)
-        (15, _) => return ok(0), // PROC_INFO_CALL_SET_DYLD_IMAGES: dyld's image list is not kept
+        (15, _) => { ipc::set_dyld(a[4], a[5]); return ok(0); } // PROC_INFO_CALL_SET_DYLD_IMAGES
         // proc_can_use_foreground_hw (chronod asks for each widget): yes, and why (PROC_FGHW_OK).
         (12, _) => { if a[4] != 0 && a[5] >= 4 { bytes(a[4], 4).fill(0); } return ok(1); }
         (11, _) => return ok(0), // LISTCOALITIONS: none told
