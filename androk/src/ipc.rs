@@ -75,7 +75,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32 }
 /// The last battery reading (none while `readings` is 0).
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report }
@@ -1116,6 +1116,8 @@ pub fn set_radio(f: impl FnOnce(&mut crate::wifi::Radio)) {
     n.word.fetch_add(1, Release);
     shm::wake_all(&n.word);
 }
+/// Moves when a known folder may be another one (path.rs).
+pub fn folders_moved() -> &'static AtomicU32 { &k().folders }
 /// Moves with every change of the network: every process sleeps on it (shm::wait).
 pub fn link_word() -> &'static AtomicU32 { &k().net.word }
 /// Whether it is another network, not the same with another signal, which wakes nobody.

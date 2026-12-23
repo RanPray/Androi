@@ -130,6 +130,13 @@ fn as_root(paths: &[&std::ffi::CStr], f: impl Fn() -> i64) -> R {
     if r < 0 { let e = host_err(); log(&format!("androk: error {e} on {paths:?}")); return Err(e); }
     ok(r as u64)
 }
+/// A link was made: folders that a process knows may lead elsewhere now (path.rs).
+fn linked(r: R) -> R { if r.is_ok() { crate::path::folder_moved(); } r }
+/// The same after a rename, unless it was a plain file's. Both ends: a swap leaves one at each.
+fn moved(from: &std::ffi::CStr, to: &std::ffi::CStr, r: R) -> R {
+    let file = |p: &std::ffi::CStr| std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(p.to_bytes())).map_or(true, |m| m.is_file());
+    if r.is_ok() && !(file(from) && file(to)) { linked(r) } else { r }
+}
 /// A new file `to` with the content of `from`.
 fn copy(from: &std::ffi::CStr, to: &std::ffi::CStr) -> R {
     let (from, to) = (std::path::Path::new(std::ffi::OsStr::from_bytes(from.to_bytes())), std::path::Path::new(std::ffi::OsStr::from_bytes(to.to_bytes())));
@@ -1010,13 +1017,13 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             fs().chdir(&std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF)?, n == 349);
             ok(0)
         }
-        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
-        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64) }
+        128 => { let (f, t) = (path(a[0], false)?, path(a[1], false)?); moved(&f, &t, as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64)) }
+        465 => { let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?); moved(&f, &t, as_root(&[&f, &t], || unsafe { libc::rename(f.as_ptr(), t.as_ptr()) } as i64)) }
         136 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::mkdir(p.as_ptr(), a[1] as u32) } as i64) }
         475 => { let p = at(a[0], a[1], false)?; as_root(&[&p], || unsafe { libc::mkdir(p.as_ptr(), a[2] as u32) } as i64) }
         137 => { let p = path(a[0], false)?; as_root(&[&p], || unsafe { libc::rmdir(p.as_ptr()) } as i64) }
         // symlink(target, path): the target is kept as the guest wrote it (resolved under the root on use).
-        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        57 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = path(a[1], false)?; linked(as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64)) }
         473 => {
             let p = at(a[0], a[1], false)?;
             let t = std::fs::read_link(std::ffi::OsStr::from_bytes(p.as_bytes())).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(22)))?;
@@ -1025,7 +1032,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             bytes(a[2], n as u64).copy_from_slice(&t[..n]);
             ok(n as u64)
         }
-        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
+        474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; linked(as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64)) }
         282 => { if a[3] as i32 == -1 { return ok(0) } chmod(Ok(&path(a[0], true)?), a[3]) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
         15 => chmod(Ok(&path(a[0], true)?), a[1]),
         283 => { if a[3] as i32 == -1 { return ok(0) } chmod(Err(fd), a[3]) } // fchmod_extended(fd, uid, gid, mode, acl): likewise
@@ -1600,7 +1607,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         488 => { // renameatx_np: RENAME_SWAP (2), RENAME_EXCL (4) as renameat2's EXCHANGE, NOREPLACE
             let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?);
             let fl = (if a[4] & 2 != 0 { 2 } else { 0 }) | (if a[4] & 4 != 0 { 1 } else { 0 });
-            host(unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), fl) })
+            moved(&f, &t, host(unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), fl) }))
         }
         462 | 517 => { // clonefileat, fclonefileat: a copy (CLONE_NOFOLLOW is 1)
             let (from, to) = if n == 462 { (at(a[0], a[1], a[4] & 1 == 0)?, at(a[2], a[3], false)?) }
