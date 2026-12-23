@@ -308,7 +308,10 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
 
 
 # Icons on the first page and in the dock.
-APPS = [("settings", 351, 627), ("notes", 159, 417), ("clock", 351, 417), ("photos", 252, 312), ("safari", 159, 831), ("messages", 252, 831)]
+# Without Apple News, as in Indonesia, the apps after it on the first page stand one place earlier.
+NEWS = "ID" not in os.environ.get("ANDROI_LANGUAGE", "")
+SETTINGS, APPSTORE = ((351, 627), (351, 522)) if NEWS else ((252, 627), (252, 522))
+APPS = [("settings", *SETTINGS), ("notes", 159, 417), ("clock", 351, 417), ("photos", 252, 312), ("safari", 159, 831), ("messages", 252, 831)]
 
 
 def profile(name, secs):
@@ -642,7 +645,7 @@ def safari(scr, p, n):
 
 def settings(scr, p, n):
     """Settings must name the network and show it joined on its Wi-Fi page, offer new wallpapers and open its sign-in."""
-    step(scr, p, f"b{n}-set", 351, 627, quiet=6)
+    step(scr, p, f"b{n}-set", *SETTINGS, quiet=6)
     step(scr, p, f"b{n}-wifi", 207, 380, quiet=6)
     step(scr, p, f"b{n}-wifi-back", 30, 72, limit=8)
     # To the end of the list: Wallpaper is up there then.
@@ -657,7 +660,7 @@ def settings(scr, p, n):
             break
     step(scr, p, f"b{n}-wallpaper-home", 207, 892, 207, 450, 0.2, limit=8)
     # Settings opens where it was: back, to the list's top, "Apple Account".
-    step(scr, p, f"b{n}-set-2", 351, 627, quiet=4)
+    step(scr, p, f"b{n}-set-2", *SETTINGS, quiet=4)
     step(scr, p, f"b{n}-set-back", 30, 72, limit=8)
     step(scr, p, f"b{n}-set-top", 207, 12, limit=8)
     step(scr, p, f"b{n}-account", 207, 236, quiet=8, limit=40)
@@ -708,7 +711,7 @@ def camera(scr, p, n, lenses):
 
 def stores(scr, p, n):
     """App Store, then Files on the second page."""
-    step(scr, p, f"b{n}-appstore", 351, 522, quiet=10, limit=60)
+    step(scr, p, f"b{n}-appstore", *APPSTORE, quiet=10, limit=60)
     step(scr, p, f"b{n}-appstore-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-files-page", 350, 450, 60, 450, limit=8)
     step(scr, p, f"b{n}-files", 159, 312, quiet=6)
@@ -742,7 +745,7 @@ def tweaks(scr, p, n):
     step(scr, p, f"b{n}-sileo-no", 139, 523)  # its question about notifications: Don't Allow
     step(scr, p, f"b{n}-sileo-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-sileo-back", 60, 450, 350, 450, limit=8)
-    step(scr, p, f"b{n}-settings", 351, 627, quiet=6)
+    step(scr, p, f"b{n}-settings", *SETTINGS, quiet=6)
     step(scr, p, f"b{n}-settings-home", 207, 892, 207, 450, 0.2, limit=8)
     say("a package's daemon:", "ran" if os.path.exists(f"{ROOT}/private/var/mobile/androi-daemon-ran") else "DID NOT RUN")
     with open(os.path.join(OUT, f"boot{n}.log"), errors="replace") as f:
