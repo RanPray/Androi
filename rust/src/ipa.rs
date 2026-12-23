@@ -180,9 +180,10 @@ fn record(bundle: &Path, kind: &str, id: &str, exe: &str) -> Result<plist::Dicti
     let (wrong, sig) = (problem(&bytes), codesign::parse(&bytes).unwrap_or_default());
     drop(bytes);
     if let Some(w) = wrong { return Err(w.into()); }
-    // Without entitlements iOS gives a program no container: androk makes them from this file.
-    if sig.ents.is_empty() { std::fs::write(bundle.join(codesign::UNSIGNED), id).map_err(|e| e.to_string())?; }
-    let ents = if sig.ents.is_empty() { codesign::app(id).ents } else { sig.ents };
+    // Without an identifier iOS gives a program no container and no keychain: androk makes one from this file.
+    if !codesign::has_identity(&sig) { std::fs::write(bundle.join(codesign::UNSIGNED), id).map_err(|e| e.to_string())?; }
+    let sig = codesign::read(&bundle.join(exe));
+    let ents = sig.ents;
     let ents = plist::Value::from_reader_xml(ents.get(8..).unwrap_or_default()).unwrap_or(plist::Value::Dictionary(Default::default()));
 
     let mut d = plist::Dictionary::new();

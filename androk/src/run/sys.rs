@@ -858,6 +858,13 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.optional.arm.FEAT_DPB2", || i32v(hwcap2(commpage::HWCAP2_DCPODP))), ("hw.optional.arm.FEAT_SB", || i32v(hwcap(libc::HWCAP_SB))),
     ("hw.optional.arm.FEAT_BTI", || i32v(hwcap2(commpage::HWCAP2_BTI))), ("hw.optional.arm.FEAT_SME", || i32v(0)),
     ("hw.optional.arm.FEAT_SME2", || i32v(0)),
+    // Apps' picture and cipher libraries ask for these; every arm64 iPhone has AdvSIMD.
+    ("hw.optional.AdvSIMD", || i32v(1)), ("hw.optional.arm.AdvSIMD", || i32v(1)),
+    ("hw.optional.AdvSIMD_HPFPCvt", || i32v(1)), ("hw.optional.arm.AdvSIMD_HPFPCvt", || i32v(1)), ("hw.optional.neon_hpfp", || i32v(1)),
+    ("hw.optional.neon_fp16", || i32v(hwcap(libc::HWCAP_ASIMDHP))), ("hw.optional.arm.FEAT_RDM", || i32v(hwcap(libc::HWCAP_ASIMDRDM))),
+    ("hw.optional.arm.FEAT_AES", || i32v(hwcap(libc::HWCAP_AES))), ("hw.optional.arm.FEAT_PMULL", || i32v(hwcap(libc::HWCAP_PMULL))),
+    ("hw.optional.arm.FEAT_SHA1", || i32v(hwcap(libc::HWCAP_SHA1))), ("hw.optional.arm.FEAT_SHA256", || i32v(hwcap(libc::HWCAP_SHA2))),
+    ("hw.optional.arm.FEAT_CRC32", || i32v(hwcap(libc::HWCAP_CRC32))),
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
     ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
@@ -891,6 +898,10 @@ fn sysctl_mib(mib: &[i32]) -> Option<Vec<u8>> {
         [6, 2] => b"hw.model",
         [6, 3] => b"hw.ncpu",
         [6, 7] => b"hw.pagesize",
+        [6, 16] => b"hw.cachelinesize",
+        [6, 17] => b"hw.l1icachesize",
+        [6, 18] => b"hw.l1dcachesize",
+        [6, 20] => b"hw.l2cachesize",
         [6, 24] => b"hw.memsize",
         [6, 25] => b"hw.availcpu",
         [6, 4] => b"hw.byteorder",
@@ -2139,6 +2150,14 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
 
 #[cfg(test)]
 mod xattr_tests {
+    #[test]
+    fn a_library_learns_what_the_processor_can() {
+        for n in ["AdvSIMD", "arm.FEAT_RDM", "arm.FEAT_AES", "arm.FEAT_PMULL", "arm.FEAT_SHA256"] {
+            assert_eq!(super::sysctl_name(format!("hw.optional.{n}").as_bytes()).map(|v| v.len()), Some(4), "{n}");
+        }
+        assert_eq!(super::sysctl_mib(&[6, 16]), Some(super::i64v(128)));
+    }
+
     #[test]
     fn limits_a_program_counts_with_are_numbers() {
         let get = |r: u64| { let mut l = [0u64; 2]; super::bsd(194, [r, l.as_mut_ptr() as u64, 0, 0, 0, 0, 0, 0]).map(|_| l) };

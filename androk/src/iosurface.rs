@@ -226,6 +226,7 @@ fn ram_room(t: &Table, len: u64, size: u64) -> Option<u64> {
 
 /// A new surface of layout p (already laid out): its lock result.
 pub fn create(p: Props) -> Result<Vec<u8>, i32> {
+    tell(&p);
     let ram = crate::gpu::surface_ram();
     let len = STATE + p.alloc;
     let by_ports: u64 = { let _g = table().lock.lock(); table().s[..table().top as usize].iter().filter(|s| s.id != 0 && s.refs > 0 && s.refs == s.ports).map(|s| s.len).sum() };
@@ -254,6 +255,19 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     unsafe { *((s.at + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((s.at + ST_DISPLAYABLE) as *mut u8) = 1; }
     word(s, ST_SEED).store(1, Relaxed);
     Ok(reply(s))
+}
+
+/// Whether the log tells the kinds of surface this program makes: an app that is not Apple's.
+pub static TELLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Each kind once, and no more than 40: a picture an app does not show may be of a format nothing here draws.
+fn tell(p: &Props) {
+    static TOLD: std::sync::Mutex<Vec<(u32, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+    if !TELLS.load(Relaxed) { return; }
+    let mut t = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    if t.len() >= 40 || t.contains(&(p.fmt, p.w, p.h)) { return; }
+    t.push((p.fmt, p.w, p.h));
+    crate::ipc::log(&format!("androk: a surface: {}x{} {} ({:#x}), {} planes, {} bytes a row", p.w, p.h, String::from_utf8_lossy(&p.fmt.to_be_bytes()).escape_debug(), p.fmt, p.nplanes, p.bpr));
 }
 
 /// Another reference of this process to surface id: its lock result.

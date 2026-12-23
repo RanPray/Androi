@@ -76,27 +76,88 @@ pub fn parse(f: &[u8]) -> Option<Sig> {
     Some(s)
 }
 
-/// The file beside an imported app's program that names the app, when its signature gives no entitlements.
+/// The file beside an imported app's program that names the app, when its signature does not say who it is.
 pub const UNSIGNED: &str = ".androi-id";
 
-/// The identity of an app whose program has no signature worth the name: iOS gives containers and a
-/// keychain only to a program that says who it is.
-pub fn app(id: &str) -> Sig {
-    const TEAM: &str = "ANDROIAPPS";
-    let blob = |magic: u32, body: &[u8]| [&magic.to_be_bytes()[..], &(body.len() as u32 + 8).to_be_bytes(), body].concat();
-    fn der(tag: u8, body: &[u8]) -> Vec<u8> {
-        let n = body.len();
-        let len = if n < 0x80 { vec![n as u8] } else if n < 0x100 { vec![0x81, n as u8] } else { vec![0x82, (n >> 8) as u8, n as u8] };
-        [&[tag][..], &len, body].concat()
-    }
-    let s = |v: &str| der(0x0c, v.as_bytes());
+const TEAM: &str = "ANDROIAPPS";
+const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">";
+
+/// `s` with an identifier and a keychain group of its own, beside the entitlements it has: iOS gives containers and a
+/// keychain only to a program that says who it is. A program may have no signature worth the name, and one made again
+/// after Apple's was taken off often has some, but neither of these: securityd then refuses the app its keychain
+/// (-34018). After iDroid's adhoc_sign.h.
+fn named(mut s: Sig, id: &str) -> Sig {
+    let old = String::from_utf8_lossy(s.ents.get(8..).unwrap_or_default()).into_owned();
+    let rest = old.split_once("<dict>").and_then(|x| x.1.rsplit_once("</dict>")).map_or("", |x| x.0);
     let full = format!("{TEAM}.{id}");
-    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\
-        <key>application-identifier</key><string>{full}</string><key>com.apple.developer.team-identifier</key><string>{TEAM}</string>\
-        <key>keychain-access-groups</key><array><string>{full}</string></array></dict></plist>\n");
-    let pairs = [("application-identifier", s(&full)), ("com.apple.developer.team-identifier", s(TEAM)), ("keychain-access-groups", der(0x30, &s(&full)))]
-        .iter().flat_map(|(k, v)| der(0x30, &[s(k), v.clone()].concat())).collect::<Vec<u8>>();
-    Sig { ident: id.into(), team: TEAM.into(), blob: Vec::new(), ents: blob(0xfade_7171, xml.as_bytes()), der: blob(0xfade_7172, &der(0x70, &[vec![2, 1, 1], der(0xb0, &pairs)].concat())) }
+    let team = if rest.contains("<key>com.apple.developer.team-identifier</key>") { String::new() } else { format!("<key>com.apple.developer.team-identifier</key><string>{TEAM}</string>") };
+    let dict = format!("<dict><key>application-identifier</key><string>{full}</string>{team}<key>keychain-access-groups</key><array><string>{full}</string></array>{rest}</dict>");
+    // Entitlements that are not understood stay as they are.
+    let Some((v, _)) = der_of(&dict, 0) else { return s };
+    let blob = |magic: u32, body: &[u8]| [&magic.to_be_bytes()[..], &(body.len() as u32 + 8).to_be_bytes(), body].concat();
+    if s.ident.is_empty() { s.ident = id.into(); }
+    s.team = TEAM.into();
+    s.ents = blob(0xfade_7171, format!("{HEAD}{dict}</plist>\n").as_bytes());
+    s.der = blob(0xfade_7172, &der(0x70, &[vec![2, 1, 1], v].concat()));
+    s
+}
+
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let n = body.len();
+    let len = if n < 0x80 { vec![n as u8] } else if n < 0x100 { vec![0x81, n as u8] } else { vec![0x82, (n >> 8) as u8, n as u8] };
+    [&[tag][..], &len, body].concat()
+}
+
+/// The XML plist value `x` begins with, in the DER of entitlements, and what follows it. None for a kind that
+/// entitlements do not have.
+fn der_of(x: &str, deep: u32) -> Option<(Vec<u8>, &str)> {
+    if deep > 8 { return None; }
+    let (name, mut x) = x.trim_start().strip_prefix('<')?.split_once('>')?;
+    fn text<'a>(x: &'a str, end: &str) -> Option<(String, &'a str)> {
+        let (t, x) = x.split_once(end)?;
+        Some((t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"), x))
+    }
+    Some(match name {
+        "true/" => (der(1, &[0xff]), x),
+        "false/" => (der(1, &[0]), x),
+        "array/" => (der(0x30, &[]), x),
+        "dict/" => (der(0xb0, &[]), x),
+        "string/" => (der(0x0c, &[]), x),
+        "string" => { let (t, x) = text(x, "</string>")?; (der(0x0c, t.as_bytes()), x) }
+        "integer" => {
+            let (t, x) = text(x, "</integer>")?;
+            let b = t.trim().parse::<i64>().ok()?.to_be_bytes();
+            let skip = (0..7).take_while(|&i| (b[i] == 0 && b[i + 1] < 0x80) || (b[i] == 0xff && b[i + 1] >= 0x80)).count();
+            (der(2, &b[skip..]), x)
+        }
+        "array" => {
+            let mut all = Vec::new();
+            while !x.trim_start().starts_with("</array>") { let (v, r) = der_of(x, deep + 1)?; all.extend(v); x = r; }
+            (der(0x30, &all), x.trim_start().strip_prefix("</array>")?)
+        }
+        "dict" => {
+            let mut all = std::collections::BTreeMap::new();
+            while let Some(k) = x.trim_start().strip_prefix("<key>") {
+                let (k, r) = text(k, "</key>")?;
+                let (v, r) = der_of(r, deep + 1)?;
+                all.insert(k, v);
+                x = r;
+            }
+            let all: Vec<u8> = all.iter().flat_map(|(k, v)| der(0x30, &[der(0x0c, k.as_bytes()), v.clone()].concat())).collect();
+            (der(0xb0, &all), x.trim_start().strip_prefix("</dict>")?)
+        }
+        _ => return None,
+    })
+}
+
+/// Whether iOS can tell the program's keychain items from others'.
+pub fn has_identity(s: &Sig) -> bool { ["application-identifier", "keychain-access-groups"].iter().any(|k| s.entitlement(k).is_some()) }
+
+/// The name an app that was imported before androk looked for its keychain group goes by: its signature's.
+fn imported(p: &std::path::Path, s: &Sig) -> Option<String> {
+    let dir = p.parent()?.to_str()?;
+    let id = String::from_utf8(s.ident.clone()).ok()?;
+    (dir.contains("/containers/Bundle/Application/") && (dir.ends_with(".app") || dir.ends_with(".appex")) && id.contains('.') && !id.starts_with("com.apple.")).then_some(id)
 }
 
 static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Arc<Sig>>>> = Mutex::new(None);
@@ -105,10 +166,15 @@ static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Arc<Sig>>>> = Mutex::new(
 pub fn of(p: &std::path::Path) -> Arc<Sig> {
     let mut c = CACHE.lock().unwrap();
     let c = c.get_or_insert_with(HashMap::new);
-    c.entry(p.to_path_buf()).or_insert_with(|| {
-        let s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
-        Arc::new(if s.ents.is_empty() { std::fs::read_to_string(p.with_file_name(UNSIGNED)).map_or(s, |id| app(&id)) } else { s })
-    }).clone()
+    c.entry(p.to_path_buf()).or_insert_with(|| Arc::new(read(p))).clone()
+}
+
+/// The same, read again.
+pub fn read(p: &std::path::Path) -> Sig {
+    let s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
+    if has_identity(&s) { return s; }
+    let id = std::fs::read_to_string(p.with_file_name(UNSIGNED)).ok().or_else(|| imported(p, &s));
+    match id { Some(id) => named(s, &id), None => s }
 }
 
 impl Sig {
@@ -149,6 +215,30 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
         assert_eq!((&s.ident[..], &s.team[..], s.entitlement("application-identifier").as_deref()), (&b"org.x"[..], &b"ANDROIAPPS"[..], Some("ANDROIAPPS.org.x")));
         assert_eq!((&s.der[..4], &s.der[8..10], s.der[10] as usize + 11), (&0xfade_7172u32.to_be_bytes()[..], &[0x70u8, 0x81][..], s.der.len()));
+    }
+
+    #[test]
+    fn an_app_signed_again_keeps_its_entitlements_and_gets_a_keychain() {
+        let xml = "<plist version=\"1.0\">\n<dict>\n\t<key>get-task-allow</key>\n\t<true/>\n\t<key>com.apple.security.application-groups</key>\n\t<array>\n\t\t<string>group.a&amp;b</string>\n\t</array>\n\t<key>n</key><integer>300</integer></dict></plist>";
+        let old = super::Sig { ident: b"org.x".to_vec(), ents: [&[0u8; 8][..], xml.as_bytes()].concat(), ..Default::default() };
+        assert!(!super::has_identity(&old));
+        let s = super::named(old, "org.x");
+        assert!(super::has_identity(&s));
+        assert_eq!(s.entitlement("application-identifier").as_deref(), Some("ANDROIAPPS.org.x"));
+        assert_eq!(s.entitlement("com.apple.security.application-groups").as_deref(), Some("group.a&amp;b"));
+        let has = |b: &[u8]| s.der.windows(b.len()).position(|w| w == b);
+        assert!(has(b"\x0c\x0eget-task-allow\x01\x01\xff").is_some() && has(b"\x0c\x09group.a&b").is_some() && has(b"\x0c\x01n\x02\x02\x01\x2c").is_some());
+        assert!(has(b"application-identifier") < has(b"com.apple.security.application-groups")); // sorted
+        assert_eq!(u32::from_be_bytes(s.der[4..8].try_into().unwrap()) as usize, s.der.len());
+    }
+
+    #[test]
+    fn an_app_imported_earlier_goes_by_its_signature() {
+        let s = |id: &str| super::Sig { ident: id.into(), ..Default::default() };
+        let p = std::path::Path::new("/r/private/var/containers/Bundle/Application/1/X.app/X");
+        assert_eq!(super::imported(p, &s("org.x")).as_deref(), Some("org.x"));
+        assert_eq!(super::imported(p, &s("com.apple.Maps")), None);
+        assert_eq!(super::imported(std::path::Path::new("/r/usr/bin/X"), &s("org.x")), None);
     }
 
     #[test]
