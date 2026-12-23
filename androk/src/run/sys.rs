@@ -4,6 +4,7 @@
 
 use super::{commpage, host_err, log, vm, TRACE};
 use crate::darwin::{self, EBADF, EFAULT, EINVAL, ENOENT, ENOSYS, ENOTSUP, ENOTTY};
+use crate::fsevents;
 use crate::path::Fs;
 use std::ffi::CStr;
 use std::os::unix::ffi::OsStrExt;
@@ -869,7 +870,74 @@ fn aio(cb: u64, call: u64) -> R {
     ok(0)
 }
 
+/// What a call is about to change in the folders the Files app shows (fsevents.rs): the event's kind, the file,
+/// its facts before the call (a removed file has none afterwards), and its new path.
+type News = (u32, std::path::PathBuf, Option<fsevents::File>, Option<std::path::PathBuf>);
+fn news(n: u64, a: &[u64; 8]) -> Option<News> {
+    use fsevents::*;
+    const CWD: u64 = -2i64 as u64;
+    // A whole path without "Containers" leads to none of those folders.
+    let at = |dir: u64, p: u64, follow: bool| {
+        let g = cstr(p).ok()?;
+        if g.first() == Some(&b'/') && has(g, b"/Containers/").is_none() { return None; }
+        at(dir, p, follow).ok().map(|p| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(p.as_bytes())))
+    };
+    let open = |dir: u64, p: u64, flags: u64| if flags & 0x203 != 0 { at(dir, p, flags & 0x100 == 0) } else { None }; // to write or to create
+    let of = || fd_path(a[0] as i32).ok();
+    let (kind, path, to) = match n {
+        5 | 398 | 216 => (CREATED, open(CWD, a[0], a[1]), None),
+        218 | 463 | 464 => (CREATED, open(a[0], a[1], a[2]), None),
+        6 | 399 => (WRITTEN, if wrote(a[0] as i32) { of() } else { None }, None),
+        136 => (CREATED, at(CWD, a[0], false), None),
+        475 => (CREATED, at(a[0], a[1], false), None),
+        9 | 57 => (CREATED, at(CWD, a[1], false), None),
+        474 | 517 => (CREATED, at(a[1], a[2], false), None),
+        462 | 471 => (CREATED, at(a[2], a[3], false), None),
+        10 | 137 => (DELETED, at(CWD, a[0], false), None),
+        472 => (DELETED, at(a[0], a[1], false), None),
+        128 => (RENAMED, at(CWD, a[0], false), at(CWD, a[1], false)),
+        465 | 488 => (RENAMED, at(a[0], a[1], false), at(a[2], a[3], false)),
+        200 => (WRITTEN, at(CWD, a[0], true), None),
+        15 | 34 | 282 => (STAT, at(CWD, a[0], true), None),
+        221 => (STAT, at(CWD, a[0], a[4] & 1 == 0), None),
+        467 => (STAT, at(a[0], a[1], a[3] & 0x20 == 0), None),
+        524 => (STAT, at(a[0], a[1], a[5] & 1 == 0), None),
+        35 | 124 | 229 | 283 => (STAT, of(), None),
+        236 => (XATTR, at(CWD, a[0], a[5] & 1 == 0), None),
+        237 => (XATTR, of(), None),
+        238 => (XATTR_GONE, at(CWD, a[0], a[2] & 1 == 0), None),
+        239 => (XATTR_GONE, of(), None),
+        _ => return None,
+    };
+    let path = path?;
+    if !shown(&path) && !to.as_ref().is_some_and(|t| shown(t)) { return None; }
+    let was = if matches!(kind, CREATED | DELETED | RENAMED) { file(&fs().root, &path) } else { None };
+    Some((kind, path, was, to))
+}
+
 fn bsd(n: u64, a: [u64; 8]) -> R {
+    let Some((kind, path, was, to)) = news(n, &a) else { return bsd_call(n, a) };
+    let r = bsd_call(n, a)?;
+    use fsevents::*;
+    let now = || file(&fs().root, &path);
+    match kind {
+        CREATED => {
+            let opened = match n { 5 | 398 | 216 => a[1], 218 | 463 | 464 => a[2], _ => 0 };
+            if opened & 3 != 0 { writes(r.0 as i32); }
+            if let (None, Some(f)) = (was, now()) { tell(fs(), if f.is_dir() { FOLDER } else { CREATED }, pid(), &f, None); }
+        }
+        RENAMED => {
+            if let Some(f) = was { tell(fs(), kind, pid(), &f, to.as_deref()); }
+            if n == 488 && a[4] & 2 != 0 { // RENAME_SWAP: the other one moved too
+                if let Some(f) = to.and_then(|t| Some(now()?.at(t))) { tell(fs(), kind, pid(), &f, Some(&path)); }
+            }
+        }
+        _ => if let Some(f) = was.or_else(now) { tell(fs(), kind, pid(), &f, None); }
+    }
+    Ok(r)
+}
+
+fn bsd_call(n: u64, a: [u64; 8]) -> R {
     let fd = a[0] as i32;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     match n {
@@ -1140,6 +1208,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             statfs_out(&st, a[0])?;
             ok(1)
         }
+        3 | 396 if fsevents::is_reader(fd) => if a[2] < 2 * libc::PIPE_BUF as u64 { Err(EINVAL) } else { host(fsevents::read(fd, bytes(a[1], a[2])) as i64) },
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 if crate::net::is_route(fd) => ok(crate::net::route_write(fd, bytes(a[1], a[2]))?),
         4 | 397 => {
@@ -1226,11 +1295,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         54 if a[1] == 0x8004_667e || a[1] == 0x4004_667f => host(unsafe { libc::ioctl(a[0] as i32, if a[1] == 0x8004_667e { libc::FIONBIO } else { libc::FIONREAD } as _, a[2] as *mut i32) } as i64),
         54 if a[1] == 0x8004_667d || a[1] == 0x2000_6601 || a[1] == 0x2000_6602 => ok(0),
         // /dev/fsevents: FSEVENTS_CLONE {events, count, depth, int *fd} hands out the descriptor events are
-        // read from, WANT_COMPACT_EVENTS, WANT_EXTENDED_INFO and GET_CURRENT_ID are asked of that one.
-        // shortcut: no event is ever written to it, as in iDroid; send some when an app misses changes.
+        // read from, WANT_COMPACT_EVENTS, WANT_EXTENDED_INFO and GET_CURRENT_ID are asked of that one. Events
+        // come to fseventsd alone (fsevents.rs); another program's descriptor stays silent.
         54 if a[1] == 0x8018_7301 => {
             let to: [u8; 8] = bytes(a[2], 24)[16..].try_into().unwrap();
-            let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+            let fseventsd = unsafe { EXE == "/usr/libexec/fseventsd" };
+            let fd = if fseventsd { fsevents::open(&fs().root) } else { unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) } };
             if fd < 0 { return Err(host_err()); }
             put(u64::from_le_bytes(to), fd)?;
             ok(0)
@@ -1938,6 +2008,38 @@ mod xattr_tests {
 
 #[cfg(test)]
 mod call_tests {
+    #[test]
+    fn what_changes_in_the_files_app_reaches_fseventsd() {
+        let root = std::env::temp_dir().join(format!("androk-news-{}", std::process::id()));
+        let dir = "/private/var/mobile/Containers/Shared/AppGroup/A/File Provider Storage";
+        for d in [&dir[1..], "private/var/db"] { std::fs::create_dir_all(root.join(d)).unwrap(); }
+        super::init(crate::path::Fs::new(root.clone()), String::new());
+        let reader = crate::fsevents::open(&root) as u64;
+        let name = |n: &str| std::ffi::CString::new(format!("{dir}/{n}")).unwrap();
+        let (a, b, f) = (name("a"), name("b"), name("f"));
+        let call = |n: u64, x: u64, y: u64, z: u64| super::bsd(n, [x, y, z, 0, 0, 0, 0, 0]).unwrap().0;
+        call(136, a.as_ptr() as u64, 0o755, 0); // mkdir
+        call(128, a.as_ptr() as u64, b.as_ptr() as u64, 0); // rename
+        call(136, c"/private/var/elsewhere".as_ptr() as u64, 0o755, 0); // no event
+        let new = call(5, f.as_ptr() as u64, 0x201, 0o644); // open(O_CREAT | O_WRONLY)
+        call(6, new, 0, 0); // close
+        call(6, call(5, f.as_ptr() as u64, 0, 0), 0, 0); // no event: only read
+        call(10, f.as_ptr() as u64, 0, 0); // unlink
+        let mut to = vec![0u8; 0x8000];
+        let n = call(3, reader, to.as_mut_ptr() as u64, to.len() as u64) as usize;
+        let at = |i: usize| u16::from_le_bytes([to[i], to[i + 1]]) as usize;
+        let (mut kinds, mut i) = (Vec::new(), 0);
+        while i < n {
+            kinds.push(to[i] as u32);
+            i += 8;
+            while at(i) != 0xb33f { i += 4 + at(i + 2); }
+            i += 2;
+        }
+        use crate::fsevents::*;
+        assert_eq!(kinds, [FOLDER, RENAMED, CREATED, WRITTEN, DELETED]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn the_file_event_log_opens_and_stays_silent() {
         let log = super::bsd(5, [c"/dev/fsevents".as_ptr() as u64, 0, 0, 0, 0, 0, 0, 0]).unwrap().0;

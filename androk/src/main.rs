@@ -26,6 +26,7 @@ mod display;
 mod names;
 mod path;
 mod attrlist;
+mod fsevents;
 mod rewrite;
 #[cfg(target_arch = "aarch64")]
 mod run;
