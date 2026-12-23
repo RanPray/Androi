@@ -54,15 +54,10 @@ impl Rec {
 
 struct Node { flags: u16, level: u16, recs: Vec<Rec> }
 
+/// The hashes that a sealed volume's integrity metadata names: SHA-256, and SHA3-256 as iOS 27's have it (iDroid's go-apfs.patch, GPL-3.0).
 fn digest(kind: u32, b: &[u8]) -> Option<Vec<u8>> {
-    use sha2::Digest;
-    Some(match kind {
-        1 => sha2::Sha256::digest(b).to_vec(),
-        2 => sha2::Sha512_256::digest(b).to_vec(),
-        3 => sha2::Sha384::digest(b).to_vec(),
-        4 => sha2::Sha512::digest(b).to_vec(),
-        _ => return None,
-    })
+    use sha3::Digest;
+    match kind { 1 => Some(sha2::Sha256::digest(b).to_vec()), 0x106 => Some(sha3::Sha3_256::digest(b).to_vec()), _ => None }
 }
 
 pub struct Reader {
@@ -74,7 +69,7 @@ pub struct Reader {
     root: u64,
     extent_root: u64,
     sealed: bool,
-    /// How a sealed volume names its nodes: 1 SHA-256, 2 SHA-512/256, 3 SHA-384, 4 SHA-512.
+    /// How a sealed volume hashes its nodes: see digest.
     hash: u32,
     /// Regular files in the volume, for progress.
     pub files: u64,
@@ -199,7 +194,7 @@ impl Reader {
         if depth >= MAX_DEPTH { return Err(bad("tree too deep")); }
         let d = self.load(addr, self.sealed)?;
         if let Some(h) = hash {
-            let is = digest(self.hash, &d).ok_or_else(|| bad(format!("unknown hash {}", self.hash)))?;
+            let is = digest(self.hash, &d).ok_or_else(|| bad(format!("unknown hash {:#x}", self.hash)))?;
             if h.get(..is.len()) != Some(&is[..]) { return Err(bad(format!("sealed child hash mismatch at block {addr:#x} (hash {}, {} bytes)", self.hash, h.len()))); }
         }
         let n = Self::node(&d)?;
@@ -494,4 +489,11 @@ fn decode_block(d: &[u8], size: usize, method: u32) -> Result<Vec<u8>> {
     }
     if out.len() != size { return Err(bad("block decoded to the wrong size")); }
     Ok(out)
+}
+
+#[test]
+fn seal_hashes() {
+    assert_eq!(digest(1, b"").unwrap()[..4], [0xE3, 0xB0, 0xC4, 0x42]);
+    assert_eq!(digest(0x106, b"").unwrap()[..4], [0xA7, 0xFF, 0xC6, 0xF8]);
+    assert!(digest(2, b"").is_none());
 }

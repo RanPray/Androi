@@ -29,6 +29,7 @@ libc = "0.2"
 png = "0.17"
 # Stage 2 firmware preparation: AEA (HPKE P-256, HKDF, AES), APFS, decompression.
 sha2 = "0.10"
+sha3 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"
 aes = "0.8"
