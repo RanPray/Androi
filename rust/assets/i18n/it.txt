@@ -1,0 +1,257 @@
+Home
+Impostazioni
+Fine
+Annulla
+Elimina
+Rimuovi
+Sostituisci
+Cambia
+Installa
+Più tardi
+Scarica
+Riprendi
+Ferma
+Indietro
+Continua
+Fine
+Finisci più tardi
+Ricontrolla
+Inizia
+Avvia comunque
+Mostra come
+Sì
+No
+Auto
+Pieno
+Max
+Nessuno
+Sistema
+Importato
+Sempre
+Lingua
+Per Androi, e per iOS dal prossimo avvio.
+Dimensione interfaccia
+Meno punti ingrandiscono l’interfaccia.
+Qualità dell’immagine
+Meno pixel sono meno lavoro e meno calore.
+iOS la mostra vicino alla fotocamera.
+2× · senza sfocatura
+Con le attività in tempo reale
+Largo {} pt
+Barra di navigazione Android
+Sempre visibile, così lo scorrimento in su arriva a iOS
+Picture-in-picture
+Una piccola finestra di iOS quando esci dall’app
+Fotocamera
+iOS usa le lenti del telefono. No: risparmia memoria
+Fotogrammi e driver GPU
+Una piccola riga su iOS, come 60 FPS · Turnip
+Attiva l’iniezione dei tweak
+I tweak di Sileo si caricano al prossimo avvio di iOS
+Tutti i core della CPU per iOS
+Anche se Android vuole iOS su quelli lenti
+Frequenza
+Fluidità
+Dispositivo
+Versione
+Numero di serie
+Importa IPA
+Nome del Wi-Fi in iOS
+Reale
+Nascosto
+SCHERMO
+PRESTAZIONI
+AIUTO
+Importa IPSW
+Rimuovi firmware
+Condividi i log
+Cerca aggiornamenti
+Ripeti la configurazione
+Codice sorgente
+Renderer
+Driver
+Importa driver
+Rimuovi driver
+Sileo e bootstrap
+iOS è in esecuzione
+iOS è spento
+driver del telefono
+Torna a iOS
+Ferma iOS
+Avvia iOS
+Prepara iOS
+La velocità che Android nega a iOS.
+ACCESSO
+Accesso root
+Concesso
+Non concesso
+Richiesta…
+Questo telefono non ha il root, o Androi non può usarlo. Consenti Androi in Magisk, KernelSU o APatch, poi ricontrolla. Senza root iOS funziona come prima.
+Rispondi alla domanda del tuo gestore root.
+VELOCITÀ
+Correggi lag e cali di fps
+Clock CPU
+Clock GPU
+MEMORIA E PROGRAMMI
+Limite di processi
+Togli
+Tolto
+Chiudi le app in background
+ADESSO
+Limite attuale della CPU
+Batteria
+Pieno toglie il tetto che Android mette al clock. Max lo tiene anche al massimo: scarica la batteria e scalda il telefono. Entrambi agiscono solo mentre iOS è in esecuzione. Da 41 °C il clock scende poco alla volta, e a 45 °C decide solo Android.
+Android ha mantenuto il limite di processi
+Android lascia che iOS esegua tutti i suoi programmi
+App in background chiuse: {} MB di memoria in più
+Android non aveva app in background da chiudere
+Il telefono è caldo: tornano i clock di Android
+Di nuovo più fresco: clock pieni
+L’accesso root è stato tolto
+No: Android decide di nuovo i clock
+Sì: iOS riceve i clock pieni
+Attivo dal prossimo avvio di iOS
+Dal prossimo avvio di iOS.
+Rendering CPU: più lento, si consiglia la GPU.
+Rendering GPU.
+iOS a {} Hz.
+iOS a {} Hz, per telefoni lenti.
+iOS a {} Hz, per telefoni veloci.
+Fluidità disattivata: il tocco risponde prima.
+Più fluido sui telefoni lenti, ma il tocco sembra in ritardo.
+Driver: {}.
+Salvato, per il prossimo avvio di iOS
+Salvato
+Nessun driver Vulkan in questo file
+Driver importato: in uso dal prossimo avvio
+Driver importato
+Driver GPU rimosso
+Questo file non è leggibile
+IPSW importato
+Questo non è l’IPSW di iOS 18.7.2 per iPhone XR
+GPU non disponibile: iOS gira sulla CPU, più lento
+Firmware rimosso
+Download eliminato
+Nuovo numero di serie. Vale dal prossimo avvio di iOS.
+Chiedo a GitHub…
+Androi {} è la più recente
+GitHub non ha risposto. C’è Internet?
+È uscito Androi {}
+L’APK è su GitHub. Installalo sopra questo: iOS, le tue app e impostazioni restano.
+Prima prepara iOS, in Firmware
+iOS mostra il vero nome del tuo Wi-Fi
+Android dà il nome con il permesso di posizione
+Impossibile aprire il file del firmware
+Android fermerebbe iOS
+Questo telefono concede a un’app 32 processi, e iOS ne esegue più di 100. Togli quel limite una volta, poi avvia iOS.
+Rimuovere il firmware?
+Il file da 8.7 GB viene eliminato. Dovrai scaricarlo di nuovo.
+Eliminare il download?
+Ciò che è stato scaricato viene eliminato. Il prossimo download parte da 0%. Usa Ferma per metterlo in pausa.
+Nuovo numero di serie?
+iOS vedrà un altro iPhone, quindi potrebbe servire riattivarlo e accedere di nuovo.
+Sostituire il firmware?
+Il firmware attuale viene rimosso quando scegli un altro IPSW.
+Installare Sileo?
+Sileo, dpkg e apt si scaricano da Procursus, ed ElleKit, che carica i tweak, dal suo sito (24 MB), con le proprie licenze. I pacchetti possono cambiare o rompere iOS in Androi: installa solo ciò di cui ti fidi.
+Rimuovere Sileo?
+Il bootstrap se ne va con tutti i pacchetti e i tweak installati tramite esso.
+Rimuovere il driver GPU?
+iOS usa il driver GPU del telefono dal prossimo avvio.
+Passo {} di 4
+iOS sul tuo telefono Android.
+Niente root. Niente flash.
+iOS non modificato
+A partire da iOS 18.7.2 per iPhone XR
+Il telefono resta com’è
+Niente root, niente bootloader sbloccato, niente flash
+Firmware di Apple
+Scaricato direttamente dai server di Apple
+iOS è un software di Apple. Scaricandolo accetti di usarlo secondo la licenza di Apple. Androi non contiene codice di Apple.
+Questo telefono può eseguire Androi.
+Questo telefono può eseguire Androi, con i limiti qui sopra.
+Questo telefono non può eseguire Androi.
+Controlla il telefono
+iOS richiede una CPU arm64, almeno 4 GB di RAM e 50 GB liberi.
+Consenti i processi in background
+iOS gira come molti processi. Android 12 e successivi fermano le app che ne avviano troppi: togli quel limite una volta.
+Non ancora tolto: Android fermerebbe iOS.
+Fatto: Android lascia girare iOS.
+1. In Informazioni sul telefono, tocca 7 volte il numero di build. Su Xiaomi: versione OS.
+2. In Opzioni sviluppatore, attiva "Disattiva limitazioni processi figlio".
+Info
+Opzioni
+Condividi i comandi
+Alcuni telefoni (Xiaomi, OPPO, vivo, Huawei) richiedono anche di consentire Androi in background nelle impostazioni dell’app.
+Dimensione
+Origine
+Fermo · {} di {}
+In attesa della rete
+Scaricamento · {} di {}
+Tieni Androi aperto.
+iOS è preparato
+Estratto e pronto per androk.
+Preparazione non riuscita. Riprova.
+Importato: {}
+Scaricato da Apple
+Download non riuscito. Riprova.
+Quel file non è questo IPSW. Scegli quello giusto.
+Scaricalo, o importa il file .ipsw se lo hai.
+Androi esegue il sistema iOS 18.7.2 dell’iPhone XR. È di circa 8.7 GB, quindi usa il Wi-Fi.
+Puoi uscire dall’app: Android continua a scaricare in background e mostra l’avanzamento nelle notifiche.
+Avvio di iOS
+androk ha finito
+Android ha fermato iOS
+androk si è fermato · codice di uscita {}
+Preparazione di iOS
+Preparazione non riuscita
+iOS esegue più di 100 processi, e questo telefono ne concede 32 a un’app. Togli quel limite una volta, poi riavvia iOS. Non serve prepararlo di nuovo.
+Firmware pronto
+Scaricamento firmware
+Ancora nessun firmware
+iOS preparato
+Non ancora preparato
+Ciò che serve ad Androi, e ciò che ha questo telefono.
+I telefoni da 4 GB girano in modalità risparmio: schermo iOS più piccolo e meno servizi in background. I chip più vecchi senza LSE atomics (ARMv8.0, come Snapdragon 680 o Helio G37) girano in modalità compatibilità.
+Estrazione del ramdisk
+Decifratura del sistema
+Estrazione del sistema
+Decifratura dei cryptex
+Estrazione dei cryptex
+Calcolo del tempo rimasto.
+Manca meno di un minuto.
+Mancano circa {} min.
+Estrazione dell’IPA: {}%
+{} ci sarà al prossimo avvio di iOS
+Installazione di {}…
+{} è nella schermata Home
+iOS non ha risposto: {} ci sarà al prossimo avvio
+Questo non è un file IPA
+Questo IPA non contiene app
+{} richiede iOS {}, questo è iOS 18.7.2
+Questo IPA è danneggiato
+L’App Store l’ha cifrato: funziona solo un IPA decifrato
+Sileo è pronto: guarda nella schermata Home di iOS
+Configurazione
+Sileo e i suoi pacchetti sono stati rimossi
+Processore
+Spazio
+Processi
+Al massimo 32
+Nessun limite
+Serve una CPU arm64. Questo dispositivo non può eseguire iOS.
+arm64 con LSE atomics: gira nativamente.
+ARMv8.0, senza LSE: modalità compatibilità.
+Servono almeno 4 GB. Questo dispositivo non può eseguire iOS.
+Funziona in modalità risparmio. Consigliati 6-8 GB.
+Sufficiente.
+Sufficiente per il firmware e il sistema.
+Servono 50 GB liberi. Prima libera spazio.
+Serve Linux 4.19 o più recente.
+Compatibile.
+Vulkan disponibile: iOS disegna con la GPU.
+Senza Vulkan: lo schermo è disegnato dalla CPU.
+Android fermerebbe iOS. Togli questo limite nella configurazione.
+Android lascia girare iOS.
+La lingua del telefono
+Solo iOS

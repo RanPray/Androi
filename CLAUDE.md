@@ -17,6 +17,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 
 - `rust/`: the whole app, a `cdylib` (`libandroi.so`) loaded by `com.androi.MainActivity` (small `NativeActivity` subclass: file picker, download service calls, share sheet, settings screens, `openFd`, `fetchText`, `nativeDir`). `DownloadService.java`: resumable download (Range, foreground service). `LogShare.java`/`LogProvider.java`: Share logs ZIP (from iDroid).. winit 0.30 + wgpu 31, ab_glyph text, resvg icons (Lucide).
 - `gfx.rs` + `shaders/`: scene pass, quarter blur, glass pass (`glass.wgsl`), second glass layer (`glass2`/`top`) for tab bar and toasts, present.
+- `i18n.rs`: the languages. Every new text of the UI goes into all 15 files of `assets/i18n/` (same line in each).
 - `ui.rs`: `Draw` builder (Scene/Under/Over/TopUnder/Top), springs, scroll, setup (4 steps), Home/Device/Settings tabs.
 - `device.rs`: device check, Android's limit of 32 processes (`process_limit`). `firmware.rs`: firmware constants and state. `logs.rs`: logcat + `androi.log` (Share logs). `android.rs`: JNI.
 - `prep/`: IPSW zip, AEA, APFS reader (+ `lzbitmap.rs` from Bergamota), `prepare()` into `data_dir/ios/{ramdisk,root}`. `ios.rs`: preparation and start threads, `Phase`, log lines for the boot screen.

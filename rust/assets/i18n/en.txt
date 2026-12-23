@@ -1,0 +1,257 @@
+Home
+Settings
+Done
+Cancel
+Delete
+Remove
+Replace
+Change
+Install
+Later
+Download
+Resume
+Stop
+Back
+Continue
+Finish
+Finish later
+Check again
+Get started
+Start anyway
+Show how
+On
+Off
+Auto
+Full
+Max
+None
+System
+Imported
+Always
+Language
+For Androi, and for iOS from its next start.
+Interface size
+Fewer points enlarge the interface.
+Rendering quality
+Fewer pixels are less work and less heat.
+iOS shows it at the camera.
+2× · no blur
+With Live Activities
+{} pt wide
+Android navigation bar
+Keep it shown, so a swipe up always reaches iOS
+Picture-in-picture
+A small iOS window when you leave the app
+Camera
+iOS uses the phone's lenses. Off saves memory
+Frame rate and GPU driver
+A small line over iOS, such as 60 FPS · Turnip
+Enable tweak injection
+Tweaks from Sileo load into iOS at its next start
+All CPU cores for iOS
+Also when Android wants iOS on the slow ones
+Refresh rate
+Smooth frames
+Device
+Version
+Serial number
+Import IPA
+Wi-Fi name in iOS
+Real
+Hidden
+DISPLAY
+PERFORMANCE
+HELP
+Import IPSW
+Remove firmware
+Share logs
+Check for updates
+Run setup again
+Source code
+Renderer
+Driver
+Import driver
+Remove driver
+Sileo and bootstrap
+iOS is running
+iOS is off
+phone driver
+Return to iOS
+Stop iOS
+Start iOS
+Prepare iOS
+Speed that Android withholds from iOS.
+ACCESS
+Root access
+Given
+Not given
+Asking…
+This phone has no root, or Androi may not use it. Allow Androi in Magisk, KernelSU or APatch, then check again. Without root iOS runs as before.
+Answer the question of your root manager.
+SPEED
+Fix lag and fps drops
+CPU clock
+GPU clock
+MEMORY AND PROGRAMS
+Limit on processes
+Lift it
+Lifted
+Close background apps
+NOW
+CPU may run at
+Battery
+Full takes away the cap that Android puts on the clock. Max also holds the clock at the top: it drains the battery and heats the phone. Both work only while iOS runs. From 41 °C the clock steps down a little at a time, and at 45 °C Android decides alone.
+Android kept its limit on processes
+Android lets iOS run all its programs
+Background apps closed: {} MB more memory
+Android had no background apps to close
+The phone is hot: Android's own clocks are back
+Cooler again: full clocks
+Root was taken away
+Off: Android sets the clocks again
+On: iOS gets the full clocks
+On from the next start of iOS
+From the next start of iOS.
+CPU renderer: slower, GPU is recommended.
+GPU renderer.
+iOS at {} Hz.
+iOS at {} Hz, for slow phones.
+iOS at {} Hz, for fast phones.
+Smooth frames off: touch answers fastest.
+Smoother on slow phones, but touch feels late.
+Driver: {}.
+Saved, for the next start of iOS
+Saved
+No Vulkan driver in this file
+Driver imported: used from the next start
+Driver imported
+GPU driver removed
+This file cannot be read
+IPSW imported
+This is not the iOS 18.7.2 IPSW for iPhone XR
+GPU not available: iOS runs on the CPU, slower
+Firmware removed
+Download deleted
+New serial number. It applies at the next iOS start.
+Asking GitHub…
+Androi {} is the newest
+GitHub did not answer. Is there internet?
+Androi {} is out
+GitHub has the APK. Install it over this one: iOS, your apps and settings stay.
+Prepare iOS first, under Firmware
+iOS shows your Wi-Fi's own name
+Android gives the name with the location permission
+Cannot open the firmware file
+Android would stop iOS
+This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.
+Remove firmware?
+The 8.7 GB file is deleted. You need to download it again.
+Delete the download?
+What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.
+New serial number?
+iOS will see a different iPhone, so it may need to be activated and signed in again.
+Replace firmware?
+The firmware you have now is removed once you pick another IPSW.
+Install Sileo?
+Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.
+Remove Sileo?
+The bootstrap goes with every package and tweak that was installed through it.
+Remove GPU driver?
+iOS uses the phone's own GPU driver from the next start.
+Step {} of 4
+iOS on your Android phone.
+No root. No flashing.
+Unmodified iOS
+Starting with iOS 18.7.2 for iPhone XR
+Your phone stays as it is
+No root, no unlocked bootloader, no flashing
+Firmware from Apple
+Downloaded straight from Apple's servers
+iOS is Apple's software. By downloading it you agree to use it under Apple's license. Androi contains no Apple code.
+This phone can run Androi.
+This phone can run Androi, with the limits above.
+This phone cannot run Androi.
+Check your phone
+iOS needs an arm64 CPU, at least 4 GB of RAM and 50 GB of free storage.
+Allow background processes
+iOS runs as many processes. Android 12 and later stop apps that start too many, so lift that limit once.
+Not lifted yet: Android would stop iOS.
+Done: Android lets iOS run.
+1. In About phone, tap the build number 7 times. On Xiaomi phones: OS version.
+2. In Developer options, turn on "Disable child process restrictions".
+About
+Options
+Share commands
+Some phones (Xiaomi, OPPO, vivo, Huawei) also need Androi allowed to run in the background in their app settings.
+Size
+Source
+Stopped · {} of {}
+Waiting for the network
+Downloading · {} of {}
+Keep Androi open.
+iOS is prepared
+Unpacked and ready for androk.
+Preparing failed. Try again.
+Imported: {}
+Downloaded from Apple
+The download failed. Try again.
+That file is not this IPSW. Pick the right one.
+Download it, or import the .ipsw if you have it.
+Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi.
+Leaving the app is fine: Android keeps downloading in the background and shows its progress in the notifications.
+Starting iOS
+androk finished
+Android stopped iOS
+androk stopped · exit code {}
+Preparing iOS
+Preparing failed
+iOS runs more than 100 processes, and this phone lets an app run 32. Lift that limit once, then start iOS again. You do not need to prepare it again.
+Firmware ready
+Downloading firmware
+No firmware yet
+iOS prepared
+Not prepared yet
+What Androi needs, and what this phone has.
+4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) run in compatibility mode.
+Unpacking the restore ramdisk
+Decrypting the system
+Unpacking the system
+Decrypting the cryptexes
+Unpacking the cryptexes
+Working out the time left.
+Less than a minute left.
+About {} min left.
+Unpacking the IPA: {}%
+{} will be there at the next start of iOS
+Installing {}…
+{} is on the Home Screen
+iOS has not answered: {} will be there at its next start
+This is not an IPA file
+This IPA has no app in it
+{} needs iOS {}, this is iOS 18.7.2
+This IPA is damaged
+The App Store encrypted it: only a decrypted IPA runs
+Sileo is ready: look on iOS's Home Screen
+Setting up
+Sileo and its packages are gone
+Processor
+Storage
+Processes
+32 at most
+No limit
+Needs an arm64 CPU. This device cannot run iOS.
+arm64 with LSE atomics: runs natively.
+ARMv8.0, no LSE: compatibility mode.
+At least 4 GB is needed. This device cannot run iOS.
+Works in saver mode. 6-8 GB is recommended.
+Enough.
+Enough for the firmware and the system.
+Needs 50 GB free. Free some space first.
+Needs Linux 4.19 or newer.
+Compatible.
+Vulkan available: iOS draws with the GPU.
+No Vulkan: the screen is drawn by the CPU.
+Android would stop iOS. Lift this in the setup.
+Android lets iOS run.
+The phone's language
+iOS only

@@ -1,0 +1,257 @@
+Trang chủ
+Cài đặt
+Xong
+Hủy
+Xóa
+Gỡ
+Thay thế
+Đổi
+Cài
+Để sau
+Tải về
+Tiếp tục
+Dừng
+Quay lại
+Tiếp tục
+Hoàn tất
+Hoàn tất sau
+Kiểm tra lại
+Bắt đầu
+Vẫn khởi động
+Xem cách làm
+Bật
+Tắt
+Tự động
+Đủ
+Tối đa
+Không có
+Hệ thống
+Đã nhập
+Luôn luôn
+Ngôn ngữ
+Cho Androi, và cho iOS từ lần khởi động sau.
+Cỡ giao diện
+Ít điểm hơn thì giao diện lớn hơn.
+Chất lượng hình
+Ít điểm ảnh hơn thì nhẹ và mát hơn.
+iOS hiển thị nó ở chỗ camera.
+2× · không làm mờ
+Khi có Hoạt động trực tiếp
+Rộng {} pt
+Thanh điều hướng Android
+Luôn hiện, để vuốt lên luôn tới được iOS
+Hình trong hình
+Cửa sổ iOS nhỏ khi bạn rời ứng dụng
+Camera
+iOS dùng ống kính của máy. Tắt để tiết kiệm bộ nhớ
+Tốc độ khung hình và driver GPU
+Một dòng nhỏ trên iOS, như 60 FPS · Turnip
+Bật chèn tweak
+Tweak từ Sileo được nạp ở lần khởi động iOS sau
+Mọi nhân CPU cho iOS
+Cả khi Android muốn iOS ở nhân chậm
+Tần số quét
+Khung hình mượt
+Thiết bị
+Phiên bản
+Số sê-ri
+Nhập IPA
+Tên Wi-Fi trong iOS
+Thật
+Ẩn
+MÀN HÌNH
+HIỆU NĂNG
+TRỢ GIÚP
+Nhập IPSW
+Gỡ firmware
+Chia sẻ nhật ký
+Kiểm tra cập nhật
+Chạy lại thiết lập
+Mã nguồn
+Kết xuất
+Driver
+Nhập driver
+Gỡ driver
+Sileo và bootstrap
+iOS đang chạy
+iOS đang tắt
+driver của máy
+Trở lại iOS
+Dừng iOS
+Khởi động iOS
+Chuẩn bị iOS
+Tốc độ mà Android giữ lại không cho iOS.
+QUYỀN
+Quyền root
+Đã cấp
+Chưa cấp
+Đang hỏi…
+Máy này chưa root, hoặc Androi không được dùng root. Cho phép Androi trong Magisk, KernelSU hoặc APatch rồi kiểm tra lại. Không có root, iOS vẫn chạy như trước.
+Hãy trả lời câu hỏi của trình quản lý root.
+TỐC ĐỘ
+Sửa giật lag và tụt fps
+Xung CPU
+Xung GPU
+BỘ NHỚ VÀ CHƯƠNG TRÌNH
+Giới hạn tiến trình
+Gỡ bỏ
+Đã gỡ bỏ
+Đóng ứng dụng nền
+HIỆN TẠI
+CPU chạy tối đa
+Pin
+Đủ gỡ mức trần xung nhịp mà Android đặt ra. Tối đa còn giữ xung ở mức cao nhất: hao pin và nóng máy. Cả hai chỉ có tác dụng khi iOS chạy. Từ 41 °C xung giảm dần từng chút, và ở 45 °C chỉ Android quyết định.
+Android vẫn giữ giới hạn tiến trình
+Android cho iOS chạy mọi chương trình của nó
+Đã đóng ứng dụng nền: thêm {} MB bộ nhớ
+Android không có ứng dụng nền nào để đóng
+Máy đang nóng: xung của Android trở lại
+Đã mát hơn: xung đầy đủ
+Quyền root đã bị thu hồi
+Tắt: Android lại đặt xung nhịp
+Bật: iOS được xung đầy đủ
+Bật từ lần khởi động iOS sau
+Từ lần khởi động iOS sau.
+Kết xuất bằng CPU: chậm hơn, nên dùng GPU.
+Kết xuất bằng GPU.
+iOS ở {} Hz.
+iOS ở {} Hz, cho máy chậm.
+iOS ở {} Hz, cho máy nhanh.
+Tắt khung hình mượt: chạm phản hồi nhanh nhất.
+Mượt hơn trên máy chậm, nhưng chạm bị trễ.
+Driver: {}.
+Đã lưu, cho lần khởi động iOS sau
+Đã lưu
+Tệp này không có driver Vulkan
+Đã nhập driver: dùng từ lần khởi động sau
+Đã nhập driver
+Đã gỡ driver GPU
+Không đọc được tệp này
+Đã nhập IPSW
+Đây không phải IPSW iOS 18.7.2 cho iPhone XR
+Không có GPU: iOS chạy bằng CPU, chậm hơn
+Đã gỡ firmware
+Đã xóa bản tải
+Số sê-ri mới. Áp dụng ở lần khởi động iOS sau.
+Đang hỏi GitHub…
+Androi {} là bản mới nhất
+GitHub không trả lời. Có mạng không?
+Đã có Androi {}
+APK ở trên GitHub. Cài đè lên bản này: iOS, ứng dụng và cài đặt vẫn còn.
+Hãy chuẩn bị iOS trước, trong mục Firmware
+iOS hiển thị tên thật của Wi-Fi
+Android cho biết tên khi có quyền vị trí
+Không mở được tệp firmware
+Android sẽ dừng iOS
+Máy này cho một ứng dụng chạy 32 tiến trình, còn iOS chạy hơn 100. Gỡ giới hạn đó một lần rồi khởi động iOS.
+Gỡ firmware?
+Tệp 8.7 GB sẽ bị xóa. Bạn sẽ phải tải lại.
+Xóa bản tải?
+Phần đã tải sẽ bị xóa. Lần tải sau bắt đầu từ 0%. Dùng Dừng nếu chỉ muốn tạm ngưng.
+Số sê-ri mới?
+iOS sẽ thấy một iPhone khác, nên có thể cần kích hoạt và đăng nhập lại.
+Thay firmware?
+Firmware hiện tại bị gỡ khi bạn chọn IPSW khác.
+Cài Sileo?
+Sileo, dpkg và apt được tải từ Procursus, còn ElleKit, thứ nạp tweak, từ trang riêng (24 MB), theo giấy phép của chúng. Gói có thể thay đổi hoặc làm hỏng iOS trong Androi, nên chỉ cài thứ bạn tin.
+Gỡ Sileo?
+Bootstrap bị gỡ cùng mọi gói và tweak đã cài qua nó.
+Gỡ driver GPU?
+iOS dùng driver GPU của máy từ lần khởi động sau.
+Bước {} trên 4
+iOS trên điện thoại Android của bạn.
+Không root. Không flash.
+iOS nguyên bản
+Bắt đầu với iOS 18.7.2 cho iPhone XR
+Điện thoại vẫn như cũ
+Không root, không mở khóa bootloader, không flash
+Firmware từ Apple
+Tải thẳng từ máy chủ của Apple
+iOS là phần mềm của Apple. Khi tải, bạn đồng ý dùng nó theo giấy phép của Apple. Androi không chứa mã của Apple.
+Máy này chạy được Androi.
+Máy này chạy được Androi, với các giới hạn ở trên.
+Máy này không chạy được Androi.
+Kiểm tra điện thoại
+iOS cần CPU arm64, ít nhất 4 GB RAM và 50 GB trống.
+Cho phép tiến trình nền
+iOS chạy bằng nhiều tiến trình. Android 12 trở lên dừng ứng dụng mở quá nhiều, nên hãy gỡ giới hạn đó một lần.
+Chưa gỡ: Android sẽ dừng iOS.
+Xong: Android cho iOS chạy.
+1. Trong Giới thiệu điện thoại, chạm số bản dựng 7 lần. Trên máy Xiaomi: phiên bản OS.
+2. Trong Tùy chọn nhà phát triển, bật "Tắt hạn chế tiến trình con".
+Giới thiệu
+Tùy chọn
+Chia sẻ lệnh
+Một số máy (Xiaomi, OPPO, vivo, Huawei) còn cần cho phép Androi chạy nền trong cài đặt ứng dụng.
+Dung lượng
+Nguồn
+Đã dừng · {} / {}
+Đang chờ mạng
+Đang tải · {} / {}
+Hãy để Androi mở.
+iOS đã sẵn sàng
+Đã giải nén và sẵn sàng cho androk.
+Chuẩn bị thất bại. Hãy thử lại.
+Đã nhập: {}
+Đã tải từ Apple
+Tải thất bại. Hãy thử lại.
+Tệp đó không phải IPSW này. Hãy chọn đúng tệp.
+Tải về, hoặc nhập .ipsw nếu bạn có.
+Androi chạy hệ thống iOS 18.7.2 của iPhone XR. Nó khoảng 8.7 GB, nên hãy dùng Wi-Fi.
+Bạn có thể rời ứng dụng: Android tiếp tục tải trong nền và hiện tiến độ ở thông báo.
+Đang khởi động iOS
+androk đã xong
+Android đã dừng iOS
+androk đã dừng · mã thoát {}
+Đang chuẩn bị iOS
+Chuẩn bị thất bại
+iOS chạy hơn 100 tiến trình, còn máy này cho một ứng dụng 32. Gỡ giới hạn đó một lần rồi khởi động lại iOS. Không cần chuẩn bị lại.
+Firmware sẵn sàng
+Đang tải firmware
+Chưa có firmware
+iOS đã chuẩn bị
+Chưa chuẩn bị
+Những gì Androi cần, và những gì máy này có.
+Máy 4 GB chạy ở chế độ tiết kiệm: màn hình iOS nhỏ hơn và ít dịch vụ nền hơn. Chip cũ không có LSE atomics (ARMv8.0, như Snapdragon 680 hoặc Helio G37) chạy ở chế độ tương thích.
+Đang giải nén ramdisk
+Đang giải mã hệ thống
+Đang giải nén hệ thống
+Đang giải mã cryptex
+Đang giải nén cryptex
+Đang tính thời gian còn lại.
+Còn chưa đến một phút.
+Còn khoảng {} phút.
+Đang giải nén IPA: {}%
+{} sẽ có ở lần khởi động iOS sau
+Đang cài {}…
+{} đã ở Màn hình chính
+iOS chưa trả lời: {} sẽ có ở lần khởi động sau
+Đây không phải tệp IPA
+IPA này không có ứng dụng
+{} cần iOS {}, đây là iOS 18.7.2
+IPA này bị hỏng
+App Store đã mã hóa nó: chỉ IPA đã giải mã mới chạy được
+Sileo đã sẵn sàng: xem Màn hình chính của iOS
+Đang thiết lập
+Đã gỡ Sileo và các gói của nó
+Bộ xử lý
+Bộ nhớ lưu trữ
+Tiến trình
+Tối đa 32
+Không giới hạn
+Cần CPU arm64. Thiết bị này không chạy được iOS.
+arm64 có LSE atomics: chạy trực tiếp.
+ARMv8.0, không có LSE: chế độ tương thích.
+Cần ít nhất 4 GB. Thiết bị này không chạy được iOS.
+Chạy ở chế độ tiết kiệm. Nên có 6-8 GB.
+Đủ.
+Đủ cho firmware và hệ thống.
+Cần 50 GB trống. Hãy giải phóng dung lượng trước.
+Cần Linux 4.19 trở lên.
+Tương thích.
+Có Vulkan: iOS vẽ bằng GPU.
+Không có Vulkan: màn hình do CPU vẽ.
+Android sẽ dừng iOS. Hãy gỡ giới hạn này khi thiết lập.
+Android cho iOS chạy.
+Ngôn ngữ của máy
+Chỉ iOS

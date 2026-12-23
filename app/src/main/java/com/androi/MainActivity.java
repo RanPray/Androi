@@ -310,6 +310,9 @@ public class MainActivity extends NativeActivity {
     }
 
     /** The country the phone is in, as two letters: its SIM's, the mobile network's, or the one of Android's language. */
+    /** Android's own language, whatever language Android gives this app. */
+    public String language() { return android.content.res.Resources.getSystem().getConfiguration().getLocales().get(0).toLanguageTag(); }
+
     public String country() {
         android.telephony.TelephonyManager t = getSystemService(android.telephony.TelephonyManager.class);
         for (String c : new String[] {t == null ? null : t.getSimCountryIso(), t == null ? null : t.getNetworkCountryIso(), java.util.Locale.getDefault().getCountry()}) {

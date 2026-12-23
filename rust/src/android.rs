@@ -142,6 +142,7 @@ pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 pub fn heat() -> Option<String> { get_s(jni_str!("heat")) }
 /// The country the phone is in, as two letters.
 pub fn country() -> Option<String> { get_s(jni_str!("country")) }
+pub fn language() -> Option<String> { get_s(jni_str!("language")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".
 pub fn network() -> Option<String> { get_s(jni_str!("network")) }
 /// The phone's motor: "tap <strength> <Hz>", "hold <strength>" or "rest".

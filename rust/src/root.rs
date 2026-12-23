@@ -150,7 +150,7 @@ pub fn readings() -> (String, String) {
     static LAST: Mutex<Option<(Instant, (String, String))>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
     if let Some((t, r)) = &*last { if t.elapsed() < Duration::from_secs(1) { return r.clone(); } }
-    let cpu = limit_now(&base()).map_or("Hidden".into(), |(now, top)| format!("{:.1} of {:.1} GHz", now as f32 / 1e6, top as f32 / 1e6));
+    let cpu = limit_now(&base()).map_or("Hidden".into(), |(now, top)| format!("{:.1} / {:.1} GHz", now as f32 / 1e6, top as f32 / 1e6));
     let r = (cpu, format!("{:.1} °C", heat().0 as f32 / 10.0));
     *last = Some((Instant::now(), r.clone()));
     r

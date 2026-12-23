@@ -75,6 +75,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
 | 🟡 | **Files** opens | works in CI, a new folder too; new on phones |
 | 🟡 | **The power button** as iOS's side button | new |
+| 🟡 | **Languages**: Androi in 15, iOS in 39, by itself the phone's; Settings › Language | new |
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |

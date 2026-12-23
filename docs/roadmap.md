@@ -90,6 +90,8 @@ iOS 27 comes next to iOS 18.7.2, it does not replace it: the older system may su
 - [ ] **Photo flash:** the flashlight works, photos are taken without it.
 - [ ] Opening an `.ipa` from another app with Androi.
 - [ ] `kevent` for signals, Mach exception ports.
+- [x] **Languages** (Settings, Display): Androi's texts in 15 languages, and iOS gets the same language, or one of 24 more.
+- [ ] Android's own notifications of Androi (download, update, logs) are in English only.
 - [x] **A new folder in Files** shows up at once: androk also tells of a file that is moved into or out of its folders
   (`fsevents.rs`). Seen in CI, not yet on a phone.
 - [ ] File events (`/dev/fsevents`) beyond the folders the Files app shows.

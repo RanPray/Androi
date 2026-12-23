@@ -20,6 +20,7 @@ const FALLBACK: &[(&str, u32)] = &[
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
     ("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", 0),
     ("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", 0),
+    ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
 ];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,6 +45,8 @@ pub struct Atlas {
     /// Phone fonts for scripts Inter lacks (Thai, Devanagari, CJK, Korean), loaded on first need.
     fallback: Vec<FontArc>,
     tried: usize,
+    /// The language's forms of the Chinese characters (i18n::cjk_face).
+    face: u32,
     glyphs: HashMap<(u8, u16, u32), Glyph>,
     icons: HashMap<(&'static str, u32), Glyph>,
 }
@@ -80,9 +83,18 @@ impl Atlas {
             ],
             fallback: Vec::new(),
             tried: 0,
+            face: 0,
             glyphs: HashMap::new(),
             icons: HashMap::new(),
         }
+    }
+
+    /// Another language may want other fonts.
+    pub fn set_face(&mut self, face: u32) {
+        if std::mem::replace(&mut self.face, face) == face { return; }
+        self.fallback.clear();
+        self.tried = 0;
+        self.glyphs.retain(|k, _| k.0 < 3);
     }
 
     /// Font (0..3 Inter weights, 3.. fallbacks) and glyph id for `c`.
@@ -94,6 +106,7 @@ impl Atlas {
             if self.tried >= FALLBACK.len() { return (f as usize, id); }
             let (path, index) = FALLBACK[self.tried];
             self.tried += 1;
+            let index = if path.contains("CJK") { self.face } else { index };
             if let Ok(b) = std::fs::read(path) {
                 if let Ok(ft) = ab_glyph::FontVec::try_from_vec_and_index(b, index) { self.fallback.push(FontArc::new(ft)); }
             }

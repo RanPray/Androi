@@ -11,6 +11,7 @@ on:
       jobs: {type: string, default: ''} # as the ui jobs' matrix
       do: {type: string, default: ''} # steps in place of the test's own: ui_test.py
       oslog: {type: string, default: ''}
+      language: {type: string, default: ''} # what the phone would say, as "ja JP"
       trace: {type: string, default: ''}
       dump: {type: string, default: ''}
 
@@ -254,6 +255,7 @@ jobs:
       DO: ${{ inputs.do }}
       ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || matrix.name == 'ui-tweaks' && 'SpringBoard.app,Preferences.app,Sileo' || '' }}
       ANDROI_TWEAKS: ${{ matrix.name == 'ui-tweaks' && 1 || 0 }}
+      ANDROI_LANGUAGE: ${{ inputs.language || matrix.name == 'ui-120' && 'id ID' || matrix.name == 'ui-tweaks' && 'id ID' || '' }}
       ANDROK_TRACE_FOR: ${{ inputs.trace }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}
     steps:

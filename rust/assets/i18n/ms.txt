@@ -1,0 +1,257 @@
+Utama
+Tetapan
+Selesai
+Batal
+Padam
+Buang
+Ganti
+Tukar
+Pasang
+Kemudian
+Muat turun
+Sambung
+Henti
+Kembali
+Teruskan
+Selesai
+Selesaikan kemudian
+Semak lagi
+Mula
+Tetap mulakan
+Tunjuk cara
+Hidup
+Mati
+Auto
+Penuh
+Maks
+Tiada
+Sistem
+Diimport
+Sentiasa
+Bahasa
+Untuk Androi, dan untuk iOS mulai permulaan seterusnya.
+Saiz antara muka
+Lebih sedikit titik membesarkan antara muka.
+Kualiti paparan
+Lebih sedikit piksel, lebih ringan dan sejuk.
+iOS memaparkannya di kawasan kamera.
+2× · tanpa kabur
+Dengan Aktiviti Langsung
+Lebar {} pt
+Bar navigasi Android
+Kekal dipaparkan, supaya leretan ke atas sampai ke iOS
+Gambar dalam gambar
+Tetingkap iOS kecil apabila anda keluar dari app
+Kamera
+iOS menggunakan lensa telefon. Mati menjimatkan memori
+Kadar bingkai dan pemacu GPU
+Baris kecil di atas iOS, seperti 60 FPS · Turnip
+Dayakan suntikan tweak
+Tweak daripada Sileo dimuatkan pada permulaan iOS seterusnya
+Semua teras CPU untuk iOS
+Juga apabila Android mahu iOS pada teras perlahan
+Kadar segar semula
+Bingkai lancar
+Peranti
+Versi
+Nombor siri
+Import IPA
+Nama Wi-Fi dalam iOS
+Sebenar
+Tersembunyi
+PAPARAN
+PRESTASI
+BANTUAN
+Import IPSW
+Buang perisian tegar
+Kongsi log
+Semak kemas kini
+Jalankan persediaan lagi
+Kod sumber
+Pemapar
+Pemacu
+Import pemacu
+Buang pemacu
+Sileo dan bootstrap
+iOS sedang berjalan
+iOS dimatikan
+pemacu telefon
+Kembali ke iOS
+Hentikan iOS
+Mulakan iOS
+Sediakan iOS
+Kelajuan yang ditahan Android daripada iOS.
+AKSES
+Akses root
+Diberi
+Tidak diberi
+Meminta…
+Telefon ini tiada root, atau Androi tidak dibenarkan menggunakannya. Benarkan Androi dalam Magisk, KernelSU atau APatch, kemudian semak lagi. Tanpa root iOS berjalan seperti biasa.
+Jawab soalan pengurus root anda.
+KELAJUAN
+Baiki lag dan kejatuhan fps
+Jam CPU
+Jam GPU
+MEMORI DAN PROGRAM
+Had proses
+Buang had
+Had dibuang
+Tutup app latar belakang
+SEKARANG
+Had jam CPU
+Bateri
+Penuh membuang had jam yang ditetapkan Android. Maks juga mengekalkan jam di puncak: bateri cepat habis dan telefon panas. Kedua-duanya hanya berfungsi semasa iOS berjalan. Mulai 41 °C jam turun sedikit demi sedikit, dan pada 45 °C Android menentukan sendiri.
+Android mengekalkan had prosesnya
+Android membenarkan iOS menjalankan semua programnya
+App latar belakang ditutup: {} MB memori tambahan
+Tiada app latar belakang untuk ditutup
+Telefon panas: jam Android sendiri kembali
+Sejuk semula: jam penuh
+Akses root ditarik balik
+Mati: Android menetapkan jam semula
+Hidup: iOS mendapat jam penuh
+Hidup mulai permulaan iOS seterusnya
+Mulai permulaan iOS seterusnya.
+Pemapar CPU: lebih perlahan, GPU disyorkan.
+Pemapar GPU.
+iOS pada {} Hz.
+iOS pada {} Hz, untuk telefon perlahan.
+iOS pada {} Hz, untuk telefon pantas.
+Bingkai lancar mati: sentuhan paling pantas.
+Lebih lancar pada telefon perlahan, tetapi sentuhan terasa lewat.
+Pemacu: {}.
+Disimpan, untuk permulaan iOS seterusnya
+Disimpan
+Tiada pemacu Vulkan dalam fail ini
+Pemacu diimport: digunakan mulai permulaan seterusnya
+Pemacu diimport
+Pemacu GPU dibuang
+Fail ini tidak dapat dibaca
+IPSW diimport
+Ini bukan IPSW iOS 18.7.2 untuk iPhone XR
+GPU tidak tersedia: iOS berjalan pada CPU, lebih perlahan
+Perisian tegar dibuang
+Muat turun dipadam
+Nombor siri baharu. Berkuat kuasa pada permulaan iOS seterusnya.
+Bertanya GitHub…
+Androi {} ialah yang terbaharu
+GitHub tidak menjawab. Adakah internet?
+Androi {} sudah keluar
+APK ada di GitHub. Pasang di atas yang ini: iOS, app dan tetapan anda kekal.
+Sediakan iOS dahulu, di bawah Perisian tegar
+iOS memaparkan nama sebenar Wi-Fi anda
+Android memberi nama itu dengan kebenaran lokasi
+Fail perisian tegar tidak dapat dibuka
+Android akan menghentikan iOS
+Telefon ini membenarkan app menjalankan 32 proses, dan iOS menjalankan lebih 100. Buang had itu sekali, kemudian mulakan iOS.
+Buang perisian tegar?
+Fail 8.7 GB akan dipadam. Anda perlu memuat turunnya lagi.
+Padam muat turun?
+Apa yang telah dimuat turun akan dipadam. Muat turun seterusnya bermula dari 0%. Gunakan Henti untuk menjeda.
+Nombor siri baharu?
+iOS akan melihat iPhone lain, jadi ia mungkin perlu diaktifkan dan dilog masuk semula.
+Ganti perisian tegar?
+Perisian tegar sekarang dibuang sebaik anda memilih IPSW lain.
+Pasang Sileo?
+Sileo, dpkg dan apt dimuat turun daripada Procursus, dan ElleKit, yang memuatkan tweak, daripada laman sendiri (24 MB), di bawah lesen masing-masing. Pakej boleh mengubah atau merosakkan iOS dalam Androi, jadi pasang hanya yang anda percayai.
+Buang Sileo?
+Bootstrap dibuang bersama setiap pakej dan tweak yang dipasang melaluinya.
+Buang pemacu GPU?
+iOS menggunakan pemacu GPU telefon mulai permulaan seterusnya.
+Langkah {} daripada 4
+iOS pada telefon Android anda.
+Tanpa root. Tanpa flashing.
+iOS tanpa ubah suai
+Bermula dengan iOS 18.7.2 untuk iPhone XR
+Telefon anda kekal seperti asal
+Tanpa root, tanpa buka bootloader, tanpa flashing
+Perisian tegar daripada Apple
+Dimuat turun terus daripada pelayan Apple
+iOS ialah perisian Apple. Dengan memuat turunnya anda bersetuju menggunakannya di bawah lesen Apple. Androi tidak mengandungi kod Apple.
+Telefon ini boleh menjalankan Androi.
+Telefon ini boleh menjalankan Androi, dengan had di atas.
+Telefon ini tidak boleh menjalankan Androi.
+Semak telefon anda
+iOS memerlukan CPU arm64, sekurang-kurangnya 4 GB RAM dan 50 GB storan kosong.
+Benarkan proses latar belakang
+iOS berjalan sebagai banyak proses. Android 12 dan ke atas menghentikan app yang memulakan terlalu banyak, jadi buang had itu sekali.
+Belum dibuang: Android akan menghentikan iOS.
+Selesai: Android membenarkan iOS berjalan.
+1. Dalam Perihal telefon, ketik nombor binaan 7 kali. Pada telefon Xiaomi: versi OS.
+2. Dalam Pilihan pembangun, hidupkan "Lumpuhkan sekatan proses anak".
+Perihal
+Pilihan
+Kongsi arahan
+Sesetengah telefon (Xiaomi, OPPO, vivo, Huawei) juga perlu membenarkan Androi berjalan di latar belakang dalam tetapan app.
+Saiz
+Sumber
+Dihentikan · {} daripada {}
+Menunggu rangkaian
+Memuat turun · {} daripada {}
+Biarkan Androi terbuka.
+iOS telah disediakan
+Dibuka dan sedia untuk androk.
+Penyediaan gagal. Cuba lagi.
+Diimport: {}
+Dimuat turun daripada Apple
+Muat turun gagal. Cuba lagi.
+Fail itu bukan IPSW ini. Pilih yang betul.
+Muat turun, atau import .ipsw jika anda memilikinya.
+Androi menjalankan sistem iOS 18.7.2 iPhone XR. Saiznya kira-kira 8.7 GB, jadi gunakan Wi-Fi.
+App boleh ditinggalkan: Android terus memuat turun di latar belakang dan menunjukkan kemajuan dalam pemberitahuan.
+Memulakan iOS
+androk selesai
+Android menghentikan iOS
+androk berhenti · kod keluar {}
+Menyediakan iOS
+Penyediaan gagal
+iOS menjalankan lebih 100 proses, dan telefon ini membenarkan app menjalankan 32. Buang had itu sekali, kemudian mulakan iOS lagi. Anda tidak perlu menyediakannya semula.
+Perisian tegar sedia
+Memuat turun perisian tegar
+Belum ada perisian tegar
+iOS telah disediakan
+Belum disediakan
+Apa yang Androi perlukan, dan apa yang telefon ini ada.
+Telefon 4 GB berjalan dalam mod jimat: skrin iOS lebih kecil dan kurang perkhidmatan latar belakang. Cip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) berjalan dalam mod keserasian.
+Membuka ramdisk
+Menyahsulit sistem
+Membuka sistem
+Menyahsulit cryptex
+Membuka cryptex
+Mengira baki masa.
+Kurang seminit lagi.
+Kira-kira {} minit lagi.
+Membuka IPA: {}%
+{} akan ada pada permulaan iOS seterusnya
+Memasang {}…
+{} ada di Skrin Utama
+iOS belum menjawab: {} akan ada pada permulaan seterusnya
+Ini bukan fail IPA
+IPA ini tiada app
+{} memerlukan iOS {}, ini iOS 18.7.2
+IPA ini rosak
+App Store menyulitkannya: hanya IPA yang dinyahsulit boleh berjalan
+Sileo sedia: lihat di Skrin Utama iOS
+Menyediakan
+Sileo dan pakejnya telah dibuang
+Pemproses
+Storan
+Proses
+Paling banyak 32
+Tiada had
+Memerlukan CPU arm64. Peranti ini tidak boleh menjalankan iOS.
+arm64 dengan LSE atomics: berjalan terus.
+ARMv8.0, tanpa LSE: mod keserasian.
+Sekurang-kurangnya 4 GB diperlukan. Peranti ini tidak boleh menjalankan iOS.
+Berfungsi dalam mod jimat. 6-8 GB disyorkan.
+Cukup.
+Cukup untuk perisian tegar dan sistem.
+Perlu 50 GB kosong. Kosongkan ruang dahulu.
+Memerlukan Linux 4.19 atau lebih baharu.
+Serasi.
+Vulkan tersedia: iOS dilukis oleh GPU.
+Tiada Vulkan: skrin dilukis oleh CPU.
+Android akan menghentikan iOS. Buang had ini dalam persediaan.
+Android membenarkan iOS berjalan.
+Bahasa telefon
+iOS sahaja

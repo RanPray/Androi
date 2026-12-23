@@ -1,0 +1,257 @@
+Beranda
+Pengaturan
+Selesai
+Batal
+Hapus
+Hapus
+Ganti
+Ubah
+Pasang
+Nanti
+Unduh
+Lanjutkan
+Berhenti
+Kembali
+Lanjut
+Selesai
+Selesaikan nanti
+Cek lagi
+Mulai
+Tetap mulai
+Lihat caranya
+Nyala
+Mati
+Auto
+Penuh
+Maks
+Tidak ada
+Sistem
+Impor
+Selalu
+Bahasa
+Untuk Androi, dan untuk iOS sejak dinyalakan lagi.
+Ukuran antarmuka
+Makin sedikit poin, makin besar tampilannya.
+Kualitas render
+Makin sedikit piksel, makin ringan dan adem.
+iOS menampilkannya di area kamera.
+2× · tanpa blur
+Saat ada Aktivitas Langsung
+Lebar {} pt
+Bilah navigasi Android
+Tetap tampil, jadi usap ke atas selalu sampai ke iOS
+Gambar dalam gambar
+Jendela iOS kecil saat kamu keluar dari aplikasi
+Kamera
+iOS memakai lensa HP. Mati = hemat memori
+Frame rate dan driver GPU
+Baris kecil di atas iOS, misalnya 60 FPS · Turnip
+Aktifkan injeksi tweak
+Tweak dari Sileo dimuat saat iOS dinyalakan lagi
+Semua core CPU untuk iOS
+Juga saat Android mau iOS di core lambat
+Refresh rate
+Frame mulus
+Perangkat
+Versi
+Nomor seri
+Impor IPA
+Nama Wi-Fi di iOS
+Asli
+Disembunyikan
+TAMPILAN
+PERFORMA
+BANTUAN
+Impor IPSW
+Hapus firmware
+Bagikan log
+Cek pembaruan
+Ulangi penyiapan
+Kode sumber
+Perender
+Driver
+Impor driver
+Hapus driver
+Sileo dan bootstrap
+iOS sedang berjalan
+iOS mati
+driver HP
+Kembali ke iOS
+Matikan iOS
+Nyalakan iOS
+Siapkan iOS
+Kecepatan yang ditahan Android dari iOS.
+AKSES
+Akses root
+Diberikan
+Tidak diberikan
+Meminta…
+HP ini tidak di-root, atau Androi tidak diizinkan memakainya. Izinkan Androi di Magisk, KernelSU, atau APatch, lalu cek lagi. Tanpa root, iOS berjalan seperti biasa.
+Jawab pertanyaan dari pengelola root kamu.
+KECEPATAN
+Atasi lag dan fps drop
+Clock CPU
+Clock GPU
+MEMORI DAN PROGRAM
+Batas jumlah proses
+Cabut
+Sudah dicabut
+Tutup aplikasi latar belakang
+SEKARANG
+Batas clock CPU
+Baterai
+Penuh membuang batas clock dari Android. Maks juga menahan clock di puncak: baterai boros dan HP panas. Keduanya hanya bekerja selama iOS berjalan. Mulai 41 °C clock turun sedikit demi sedikit, dan pada 45 °C Android yang menentukan sendiri.
+Android tetap membatasi jumlah proses
+Android mengizinkan iOS menjalankan semua programnya
+Aplikasi latar belakang ditutup: memori bertambah {} MB
+Tidak ada aplikasi latar belakang untuk ditutup
+HP panas: clock diatur Android lagi
+Sudah adem: clock penuh lagi
+Akses root dicabut
+Mati: Android mengatur clock lagi
+Nyala: iOS dapat clock penuh
+Nyala sejak iOS dinyalakan lagi
+Berlaku saat iOS dinyalakan lagi.
+Render CPU: lebih lambat, GPU lebih disarankan.
+Render GPU.
+iOS pada {} Hz.
+iOS pada {} Hz, untuk HP lambat.
+iOS pada {} Hz, untuk HP cepat.
+Frame mulus mati: respons sentuhan paling cepat.
+Lebih mulus di HP lambat, tapi sentuhan terasa telat.
+Driver: {}.
+Tersimpan, berlaku saat iOS dinyalakan lagi
+Tersimpan
+Tidak ada driver Vulkan di berkas ini
+Driver diimpor: dipakai saat iOS dinyalakan lagi
+Driver diimpor
+Driver GPU dihapus
+Berkas ini tidak bisa dibaca
+IPSW diimpor
+Ini bukan IPSW iOS 18.7.2 untuk iPhone XR
+GPU tidak tersedia: iOS berjalan di CPU, lebih lambat
+Firmware dihapus
+Unduhan dihapus
+Nomor seri baru. Berlaku saat iOS dinyalakan lagi.
+Bertanya ke GitHub…
+Androi {} sudah yang terbaru
+GitHub tidak menjawab. Apakah ada internet?
+Androi {} sudah rilis
+APK-nya ada di GitHub. Pasang menimpa yang ini: iOS, aplikasi, dan pengaturanmu tetap ada.
+Siapkan iOS dulu, di bagian Firmware
+iOS menampilkan nama Wi-Fi kamu yang asli
+Android memberi namanya lewat izin lokasi
+Berkas firmware tidak bisa dibuka
+Android akan menghentikan iOS
+HP ini membatasi aplikasi pada 32 proses, sedangkan iOS menjalankan lebih dari 100. Cabut batas itu sekali, lalu nyalakan iOS.
+Hapus firmware?
+Berkas 8.7 GB akan dihapus. Kamu harus mengunduhnya lagi.
+Hapus unduhan?
+Yang sudah terunduh akan dihapus. Unduhan berikutnya mulai dari 0%. Pakai Berhenti kalau cuma mau menjeda.
+Nomor seri baru?
+iOS akan melihat iPhone yang berbeda, jadi mungkin perlu diaktifkan dan login lagi.
+Ganti firmware?
+Firmware yang sekarang dihapus setelah kamu memilih IPSW lain.
+Pasang Sileo?
+Sileo, dpkg, dan apt diunduh dari Procursus, dan ElleKit, yang memuat tweak, dari situsnya sendiri (24 MB), dengan lisensi masing-masing. Paket bisa mengubah atau merusak iOS di Androi, jadi pasang hanya yang kamu percaya.
+Hapus Sileo?
+Bootstrap ikut terhapus bersama semua paket dan tweak yang dipasang lewat Sileo.
+Hapus driver GPU?
+iOS memakai driver GPU bawaan HP saat dinyalakan lagi.
+Langkah {} dari 4
+iOS di HP Android kamu.
+Tanpa root. Tanpa flashing.
+iOS asli tanpa modifikasi
+Dimulai dari iOS 18.7.2 untuk iPhone XR
+HP kamu tetap seperti semula
+Tanpa root, tanpa buka bootloader, tanpa flashing
+Firmware dari Apple
+Diunduh langsung dari server Apple
+iOS adalah perangkat lunak milik Apple. Dengan mengunduhnya kamu setuju memakainya sesuai lisensi Apple. Androi tidak berisi kode Apple.
+HP ini bisa menjalankan Androi.
+HP ini bisa menjalankan Androi, dengan batasan di atas.
+HP ini tidak bisa menjalankan Androi.
+Cek HP kamu
+iOS butuh CPU arm64, RAM minimal 4 GB, dan ruang kosong 50 GB.
+Izinkan proses latar belakang
+iOS berjalan sebagai banyak proses. Android 12 ke atas menghentikan aplikasi yang prosesnya terlalu banyak, jadi cabut batas itu sekali.
+Belum dicabut: Android akan menghentikan iOS.
+Beres: Android mengizinkan iOS berjalan.
+1. Di Tentang ponsel, ketuk nomor build 7 kali. Di HP Xiaomi: versi OS.
+2. Di Opsi pengembang, nyalakan "Nonaktifkan pembatasan proses turunan".
+Tentang
+Opsi
+Bagikan perintah
+Di beberapa HP (Xiaomi, OPPO, vivo, Huawei), Androi juga harus diizinkan berjalan di latar belakang lewat pengaturan aplikasinya.
+Ukuran
+Sumber
+Dijeda · {} dari {}
+Menunggu jaringan
+Mengunduh · {} dari {}
+Biarkan Androi terbuka.
+iOS sudah siap
+Sudah dibongkar dan siap untuk androk.
+Penyiapan gagal. Coba lagi.
+Diimpor: {}
+Diunduh dari Apple
+Unduhan gagal. Coba lagi.
+Berkas itu bukan IPSW ini. Pilih yang benar.
+Unduh, atau impor .ipsw kalau sudah punya.
+Androi menjalankan sistem iOS 18.7.2 dari iPhone XR. Ukurannya sekitar 8.7 GB, jadi pakai Wi-Fi.
+Aplikasi boleh ditutup: Android tetap mengunduh di latar belakang dan menampilkan prosesnya di notifikasi.
+Menyalakan iOS
+androk selesai
+Android menghentikan iOS
+androk berhenti · kode keluar {}
+Menyiapkan iOS
+Penyiapan gagal
+iOS menjalankan lebih dari 100 proses, dan HP ini membatasi aplikasi pada 32. Cabut batas itu sekali, lalu nyalakan iOS lagi. Kamu tidak perlu menyiapkannya ulang.
+Firmware siap
+Mengunduh firmware
+Belum ada firmware
+iOS sudah disiapkan
+Belum disiapkan
+Yang dibutuhkan Androi, dan yang dimiliki HP ini.
+HP 4 GB berjalan dalam mode hemat: layar iOS lebih kecil dan layanan latar belakang lebih sedikit. Chip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) berjalan dalam mode kompatibilitas.
+Membongkar ramdisk
+Mendekripsi sistem
+Membongkar sistem
+Mendekripsi cryptex
+Membongkar cryptex
+Menghitung sisa waktu.
+Kurang dari semenit lagi.
+Sekitar {} menit lagi.
+Membongkar IPA: {}%
+{} akan muncul saat iOS dinyalakan lagi
+Memasang {}…
+{} sudah ada di Layar Utama
+iOS belum menjawab: {} akan muncul saat dinyalakan lagi
+Ini bukan berkas IPA
+Tidak ada aplikasi di IPA ini
+{} butuh iOS {}, sedangkan ini iOS 18.7.2
+IPA ini rusak
+App Store mengenkripsinya: hanya IPA yang sudah didekripsi yang bisa jalan
+Sileo siap: lihat di Layar Utama iOS
+Menyiapkan
+Sileo dan paketnya sudah dihapus
+Prosesor
+Penyimpanan
+Proses
+Maksimal 32
+Tanpa batas
+Butuh CPU arm64. Perangkat ini tidak bisa menjalankan iOS.
+arm64 dengan LSE atomics: berjalan langsung.
+ARMv8.0, tanpa LSE: mode kompatibilitas.
+Butuh minimal 4 GB. Perangkat ini tidak bisa menjalankan iOS.
+Berjalan dalam mode hemat. Disarankan 6-8 GB.
+Cukup.
+Cukup untuk firmware dan sistem.
+Butuh ruang kosong 50 GB. Kosongkan dulu.
+Butuh Linux 4.19 atau lebih baru.
+Cocok.
+Vulkan tersedia: iOS digambar oleh GPU.
+Tanpa Vulkan: layar digambar oleh CPU.
+Android akan menghentikan iOS. Cabut batas ini di penyiapan.
+Android mengizinkan iOS berjalan.
+Bahasa HP
+Hanya iOS

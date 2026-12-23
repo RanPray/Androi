@@ -131,6 +131,12 @@ and puts it back on `undo`, on `cool` (45 °C, or Android's heat 3; from 41 °C 
 input closes, so also when the app is killed. The tests run it on a folder with copies of the files. Not yet seen on a rooted
 phone: the form that Xiaomi's `cpu_limits` takes is not checked on HyperOS. The log's "root:" lines tell the limit before and after.
 
+**Language** (Settings, Display; file `data/language`, empty for the phone's; `rust/src/i18n.rs`): the code holds English, and
+`Draw::text`, `measure`, `fit` and `wrap` look it up in `rust/assets/i18n/<code>.txt`, which has the same lines as `en.txt`. A new
+text goes into all 15 files, or it stays English; the test `every_language_has_every_text` counts them. iOS gets it at its
+next start as `AppleLanguages` and `AppleLocale`, only when language or country changed (`private/var/androi/region`), so a
+language chosen inside iOS stays. In CI and on the desktop `ANDROI_LANGUAGE="id ID"` stands for the phone's.
+
 **Interface size, rendering quality, Dynamic Island** (Settings, Display; files `data/size`, `data/quality`, `data/island`):
 `ios.rs::sizes` makes one string of them, `ANDROI_SCREEN` ("1080x2400@3 island"), for androk (`display.rs::screen`: the
 framebuffer and the device tree's `/product`) and the GPU host. MobileGestalt keeps its answers, so a change drops its cache

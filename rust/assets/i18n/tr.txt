@@ -1,0 +1,257 @@
+Ana Sayfa
+Ayarlar
+Bitti
+Vazgeç
+Sil
+Kaldır
+Değiştir
+Değiştir
+Yükle
+Sonra
+İndir
+Sürdür
+Durdur
+Geri
+Devam
+Bitir
+Sonra bitir
+Yeniden denetle
+Başla
+Yine de başlat
+Nasıl yapılır
+Açık
+Kapalı
+Oto
+Tam
+Maks
+Yok
+Sistem
+İçe aktarılan
+Her zaman
+Dil
+Androi için, ve bir sonraki açılıştan itibaren iOS için.
+Arayüz boyutu
+Daha az nokta arayüzü büyütür.
+Görüntü kalitesi
+Daha az piksel, daha az iş ve daha az ısı demektir.
+iOS onu kameranın yanında gösterir.
+2× · bulanıklık yok
+Canlı Etkinliklerle
+{} pt genişlik
+Android gezinme çubuğu
+Hep görünür, yukarı kaydırma her zaman iOS’e ulaşır
+Resim içinde resim
+Uygulamadan çıkınca küçük bir iOS penceresi
+Kamera
+iOS telefonun lenslerini kullanır. Kapalı, bellek kazandırır
+Kare hızı ve GPU sürücüsü
+iOS üstünde küçük bir satır, örneğin 60 FPS · Turnip
+Tweak enjeksiyonunu aç
+Sileo tweak’leri iOS’in sonraki açılışında yüklenir
+Tüm CPU çekirdekleri iOS’e
+Android iOS’i yavaş olanlarda istese bile
+Yenileme hızı
+Akıcı kareler
+Cihaz
+Sürüm
+Seri numarası
+IPA içe aktar
+iOS’teki Wi-Fi adı
+Gerçek
+Gizli
+EKRAN
+PERFORMANS
+YARDIM
+IPSW içe aktar
+Ürün yazılımını kaldır
+Günlükleri paylaş
+Güncellemeleri denetle
+Kurulumu yeniden çalıştır
+Kaynak kodu
+Oluşturucu
+Sürücü
+Sürücü içe aktar
+Sürücüyü kaldır
+Sileo ve bootstrap
+iOS çalışıyor
+iOS kapalı
+telefon sürücüsü
+iOS’e dön
+iOS’i durdur
+iOS’i başlat
+iOS’i hazırla
+Android’in iOS’ten esirgediği hız.
+ERİŞİM
+Root erişimi
+Verildi
+Verilmedi
+Soruluyor…
+Bu telefonda root yok ya da Androi onu kullanamıyor. Magisk, KernelSU veya APatch içinde Androi’ye izin ver, sonra yeniden denetle. Root olmadan iOS eskisi gibi çalışır.
+Root yöneticinin sorusunu yanıtla.
+HIZ
+Takılma ve fps düşüşünü gider
+CPU hızı
+GPU hızı
+BELLEK VE PROGRAMLAR
+İşlem sınırı
+Kaldır
+Kaldırıldı
+Arka plan uygulamalarını kapat
+ŞİMDİ
+CPU’nun üst sınırı
+Pil
+Tam, Android’in saat hızına koyduğu sınırı kaldırır. Maks ayrıca hızı tepede tutar: pili tüketir ve telefonu ısıtır. İkisi de yalnızca iOS çalışırken geçerlidir. 41 °C’den sonra hız yavaş yavaş iner, 45 °C’de yalnız Android karar verir.
+Android işlem sınırını korudu
+Android, iOS’in tüm programlarını çalıştırmasına izin veriyor
+Arka plan uygulamaları kapatıldı: {} MB daha fazla bellek
+Kapatılacak arka plan uygulaması yoktu
+Telefon sıcak: Android’in kendi hızları geri geldi
+Yeniden serin: tam hız
+Root erişimi geri alındı
+Kapalı: hızları yine Android belirler
+Açık: iOS tam hızı alır
+iOS’in sonraki açılışından itibaren açık
+iOS’in sonraki açılışından itibaren.
+CPU ile çizim: daha yavaş, GPU önerilir.
+GPU ile çizim.
+iOS {} Hz.
+iOS {} Hz, yavaş telefonlar için.
+iOS {} Hz, hızlı telefonlar için.
+Akıcı kareler kapalı: dokunma en hızlı yanıtı verir.
+Yavaş telefonlarda daha akıcı, ama dokunma gecikmiş gelir.
+Sürücü: {}.
+Kaydedildi, iOS’in sonraki açılışı için
+Kaydedildi
+Bu dosyada Vulkan sürücüsü yok
+Sürücü içe aktarıldı: sonraki açılışta kullanılır
+Sürücü içe aktarıldı
+GPU sürücüsü kaldırıldı
+Bu dosya okunamıyor
+IPSW içe aktarıldı
+Bu, iPhone XR için iOS 18.7.2 IPSW dosyası değil
+GPU kullanılamıyor: iOS CPU’da çalışıyor, daha yavaş
+Ürün yazılımı kaldırıldı
+İndirme silindi
+Yeni seri numarası. iOS’in sonraki açılışında geçerli olur.
+GitHub’a soruluyor…
+Androi {} en yeni sürüm
+GitHub yanıt vermedi. İnternet var mı?
+Androi {} çıktı
+APK GitHub’da. Bunun üstüne yükle: iOS, uygulamaların ve ayarların kalır.
+Önce Ürün Yazılımı altında iOS’i hazırla
+iOS, Wi-Fi’ının gerçek adını gösteriyor
+Android adı konum izniyle verir
+Ürün yazılımı dosyası açılamıyor
+Android iOS’i durdururdu
+Bu telefon bir uygulamaya 32 işlem izni verir, iOS ise 100’den fazla çalıştırır. Bu sınırı bir kez kaldır, sonra iOS’i başlat.
+Ürün yazılımı kaldırılsın mı?
+8.7 GB’lık dosya silinir. Yeniden indirmen gerekir.
+İndirme silinsin mi?
+Şimdiye dek inen silinir. Sonraki indirme %0’dan başlar. Yalnızca ara vermek için Durdur’u kullan.
+Yeni seri numarası?
+iOS farklı bir iPhone görür; yeniden etkinleştirme ve giriş gerekebilir.
+Ürün yazılımı değiştirilsin mi?
+Başka bir IPSW seçtiğinde şimdiki ürün yazılımı kaldırılır.
+Sileo yüklensin mi?
+Sileo, dpkg ve apt Procursus’tan, tweak’leri yükleyen ElleKit ise kendi sitesinden (24 MB) kendi lisanslarıyla indirilir. Paketler Androi’deki iOS’i değiştirebilir veya bozabilir; yalnızca güvendiklerini yükle.
+Sileo kaldırılsın mı?
+Bootstrap, onunla yüklenen tüm paket ve tweak’lerle birlikte gider.
+GPU sürücüsü kaldırılsın mı?
+iOS sonraki açılıştan itibaren telefonun kendi GPU sürücüsünü kullanır.
+Adım {} / 4
+Android telefonunda iOS.
+Root yok. Flash yok.
+Değiştirilmemiş iOS
+iPhone XR için iOS 18.7.2 ile başlıyor
+Telefonun olduğu gibi kalır
+Root yok, bootloader kilidi açma yok, flash yok
+Apple’dan ürün yazılımı
+Doğrudan Apple sunucularından indirilir
+iOS, Apple’ın yazılımıdır. İndirerek onu Apple’ın lisansıyla kullanmayı kabul edersin. Androi, Apple kodu içermez.
+Bu telefon Androi’yi çalıştırabilir.
+Bu telefon Androi’yi yukarıdaki sınırlarla çalıştırabilir.
+Bu telefon Androi’yi çalıştıramaz.
+Telefonunu denetle
+iOS için arm64 CPU, en az 4 GB RAM ve 50 GB boş alan gerekir.
+Arka plan işlemlerine izin ver
+iOS birçok işlem olarak çalışır. Android 12 ve sonrası çok fazla işlem başlatan uygulamaları durdurur; bu sınırı bir kez kaldır.
+Henüz kaldırılmadı: Android iOS’i durdururdu.
+Tamam: Android iOS’in çalışmasına izin veriyor.
+1. Telefon hakkında bölümünde yapı numarasına 7 kez dokun. Xiaomi’de: OS sürümü.
+2. Geliştirici seçeneklerinde "Alt işlem kısıtlamalarını devre dışı bırak" ayarını aç.
+Hakkında
+Seçenekler
+Komutları paylaş
+Bazı telefonlarda (Xiaomi, OPPO, vivo, Huawei) uygulama ayarlarından Androi’nin arka planda çalışmasına da izin verilmelidir.
+Boyut
+Kaynak
+Durduruldu · {} / {}
+Ağ bekleniyor
+İndiriliyor · {} / {}
+Androi’yi açık tut.
+iOS hazır
+Açıldı ve androk için hazır.
+Hazırlama başarısız. Yeniden dene.
+İçe aktarıldı: {}
+Apple’dan indirildi
+İndirme başarısız. Yeniden dene.
+O dosya bu IPSW değil. Doğrusunu seç.
+İndir, ya da varsa .ipsw dosyasını içe aktar.
+Androi, iPhone XR’ın iOS 18.7.2 sistemini çalıştırır. Yaklaşık 8.7 GB, bu yüzden Wi-Fi kullan.
+Uygulamadan çıkabilirsin: Android arka planda indirmeyi sürdürür ve ilerlemeyi bildirimlerde gösterir.
+iOS başlatılıyor
+androk bitti
+Android iOS’i durdurdu
+androk durdu · çıkış kodu {}
+iOS hazırlanıyor
+Hazırlama başarısız
+iOS 100’den fazla işlem çalıştırır, bu telefon ise bir uygulamaya 32 izin verir. Bu sınırı bir kez kaldır, sonra iOS’i yeniden başlat. Yeniden hazırlaman gerekmez.
+Ürün yazılımı hazır
+Ürün yazılımı indiriliyor
+Henüz ürün yazılımı yok
+iOS hazırlandı
+Henüz hazırlanmadı
+Androi’nin gerektirdikleri ve bu telefonda olanlar.
+4 GB’lık telefonlar tasarruf modunda çalışır: daha küçük iOS ekranı ve daha az arka plan hizmeti. LSE atomics olmayan eski yongalar (ARMv8.0, örneğin Snapdragon 680 veya Helio G37) uyumluluk modunda çalışır.
+Ramdisk açılıyor
+Sistemin şifresi çözülüyor
+Sistem açılıyor
+Cryptex’lerin şifresi çözülüyor
+Cryptex’ler açılıyor
+Kalan süre hesaplanıyor.
+Bir dakikadan az kaldı.
+Yaklaşık {} dk kaldı.
+IPA açılıyor: %{}
+{} iOS’in sonraki açılışında orada olacak
+{} yükleniyor…
+{} Ana Ekran’da
+iOS yanıt vermedi: {} sonraki açılışta orada olacak
+Bu bir IPA dosyası değil
+Bu IPA’da uygulama yok
+{} için iOS {} gerekir, bu iOS 18.7.2
+Bu IPA bozuk
+App Store onu şifrelemiş: yalnızca şifresi çözülmüş IPA çalışır
+Sileo hazır: iOS’in Ana Ekran’ına bak
+Kuruluyor
+Sileo ve paketleri kaldırıldı
+İşlemci
+Depolama
+İşlemler
+En çok 32
+Sınır yok
+arm64 CPU gerekir. Bu cihaz iOS çalıştıramaz.
+LSE atomics ile arm64: doğrudan çalışır.
+ARMv8.0, LSE yok: uyumluluk modu.
+En az 4 GB gerekir. Bu cihaz iOS çalıştıramaz.
+Tasarruf modunda çalışır. 6-8 GB önerilir.
+Yeterli.
+Ürün yazılımı ve sistem için yeterli.
+50 GB boş alan gerekir. Önce yer aç.
+Linux 4.19 veya daha yenisi gerekir.
+Uyumlu.
+Vulkan var: iOS GPU ile çizer.
+Vulkan yok: ekranı CPU çizer.
+Android iOS’i durdururdu. Bunu kurulumda kaldır.
+Android iOS’in çalışmasına izin veriyor.
+Telefonun dili
+Yalnız iOS
