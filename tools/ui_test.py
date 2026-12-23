@@ -587,6 +587,20 @@ def imported(scr, p, n):
     step(scr, p, f"b{n}-ipa-back", 60, 450, 350, 450, quiet=3, limit=8)
 
 
+def tweaks(scr, p, n):
+    """Sileo from the Home Screen's second page, then Settings: the test's tweak (tools/testtweak) says in the log where
+    ElleKit loaded it and whether its hooks work."""
+    step(scr, p, f"b{n}-sileo-page", 350, 450, 60, 450, limit=8)
+    step(scr, p, f"b{n}-sileo", 64, 522, quiet=10, limit=60)
+    step(scr, p, f"b{n}-sileo-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-sileo-back", 60, 450, 350, 450, limit=8)
+    step(scr, p, f"b{n}-settings", 351, 627, quiet=6)
+    step(scr, p, f"b{n}-settings-home", 207, 892, 207, 450, 0.2, limit=8)
+    with open(os.path.join(OUT, f"boot{n}.log"), errors="replace") as f:
+        for l in sorted({l[l.index("androi-tweak: "):].strip() for l in f if "androi-tweak: " in l}):
+            say(l)
+
+
 def ipas(scr, p, n):
     """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
     the second page, from its fifth row on."""
@@ -664,6 +678,9 @@ def main():
                 continue
             if os.environ.get("UI_TEST") == "ui-ipa":
                 ipas(scr, p, n)
+                continue
+            if os.environ.get("UI_TEST") == "ui-tweaks":
+                tweaks(scr, p, n)
                 continue
             only = os.environ.get("ONLY")
             if only and os.environ.get("ANDROI_HZ") == "120":

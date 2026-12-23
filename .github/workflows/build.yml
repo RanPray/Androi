@@ -224,14 +224,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60}]') }}
+        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60},{"name":"ui-tweaks","hz":60}]') }}
     name: ${{ matrix.name }}
     env:
       UI_TEST: ${{ matrix.name }}
       ANDROI_HZ: ${{ matrix.hz }}
       ONLY: ${{ inputs.only }}
       DO: ${{ inputs.do }}
-      ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || '' }}
+      ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || matrix.name == 'ui-tweaks' && 'SpringBoard.app,Preferences.app,Sileo' || '' }}
+      ANDROI_TWEAKS: ${{ matrix.name == 'ui-tweaks' && 1 || 0 }}
       ANDROK_TRACE_FOR: ${{ inputs.trace }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}
     steps:
@@ -331,6 +332,10 @@ jobs:
           tools/testapp/build.sh test.ipa
           cp -a iosapps/. iosroot/ && rm -rf iosapps ramdisk
           rust/target/release/androi-ci ready iosroot
+          if [ $UI_TEST = ui-tweaks ]; then
+            time rust/target/release/androi-ipa sileo parts iosroot androk/target/release/androk
+            tools/testtweak/build.sh && cp tools/testtweak/out/AndroiTest.{dylib,plist} iosroot/private/var/jb/usr/lib/TweakInject/
+          fi
           # A photo to make a wallpaper of.
           mkdir -p iosroot/private/var/mobile/Media/DCIM/100APPLE && cp tools/wallpaper.jpg iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG
           free -m | sed -n 2p; df -h . | tail -1

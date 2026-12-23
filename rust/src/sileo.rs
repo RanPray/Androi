@@ -22,7 +22,7 @@ const DONE: &str = "private/var/db/androi-sileo";
 /// The bootstrap's own preparation (it removes itself when it is through), then Sileo and ElleKit, which leaves
 /// launchd alone where Dopamine's mark says that something else starts it.
 const SET_UP: &str = "cd /var/jb/tmp && if [ -f /var/jb/prep_bootstrap.sh ]; then sh /var/jb/prep_bootstrap.sh; fi \
-    && touch /var/jb/.installed_dopamine && dpkg -i sileo.deb ellekit.deb && rm sileo.deb ellekit.deb";
+    && touch /var/jb/.installed_dopamine && dpkg -i *.deb && rm *.deb";
 
 /// What goes on now, empty during the download; None at rest.
 static STEP: Mutex<Option<&str>> = Mutex::new(None);
@@ -55,16 +55,25 @@ fn start(first: &'static str, done: &'static str, work: impl FnOnce() -> Result<
 
 pub fn install(androk: PathBuf, fetch: fn(&str, &Path) -> Result<()>) {
     start("", "Sileo is ready: look on iOS's Home Screen", move || {
-        std::fs::create_dir_all(folder())?;
-        for p in &PARTS {
-            let at = folder().join(p.file);
-            if check(&at, p).is_err() { fetch(p.url, &at)?; }
-            check(&at, p)?;
-        }
+        get(&folder(), fetch)?;
         *STEP.lock().unwrap() = Some("Setting up");
         set_up(&crate::ios::root(), &folder(), &androk)?;
         std::fs::remove_dir_all(folder())
     });
+}
+
+/// The parts, those that are in `folder` already kept. ElleKit's own server is a small one: Sileo does without.
+pub fn get(folder: &Path, fetch: fn(&str, &Path) -> Result<()>) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    for p in &PARTS {
+        let at = folder.join(p.file);
+        if let Err(e) = check(&at, p).or_else(|_| fetch(p.url, &at).and_then(|()| check(&at, p))) {
+            if p.file != "ellekit.deb" { return Err(e); }
+            log::warn!("without ElleKit: {e}");
+            let _ = std::fs::remove_file(at);
+        }
+    }
+    Ok(())
 }
 
 /// With all that was installed through it.
@@ -93,7 +102,7 @@ pub fn set_up(root: &Path, folder: &Path, androk: &Path) -> Result<()> {
     if jb.exists() { std::fs::remove_dir_all(&jb)?; }
     let packed = std::io::BufReader::new(std::fs::File::open(folder.join(PARTS[0].file))?);
     unpack(ruzstd::decoding::StreamingDecoder::new(packed).map_err(Error::other)?, &root.join("private"))?;
-    for p in &PARTS[1..] { std::fs::copy(folder.join(p.file), jb.join("tmp").join(p.file))?; }
+    for p in PARTS[1..].iter().filter(|p| folder.join(p.file).exists()) { std::fs::copy(folder.join(p.file), jb.join("tmp").join(p.file))?; }
     let mut c = std::process::Command::new(androk);
     c.arg("--root").arg(root);
     for e in ["PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/root", "NO_PASSWORD_PROMPT=1", "DEBIAN_FRONTEND=noninteractive"] {

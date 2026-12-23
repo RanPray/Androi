@@ -1473,7 +1473,7 @@ impl Ui {
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
-            Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),
+            Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),
             Confirm::RemoveSileo => ("Remove Sileo?", "The bootstrap goes with every package and tweak that was installed through it.", "Remove"),
             Confirm::RemoveDriver => ("Remove GPU driver?", "iOS uses the phone's own GPU driver from the next start.", "Remove"),
         };
