@@ -12,4 +12,9 @@ const PRO_18: Phone = Phone { ios: "27.3", build: "24C69", darwin: "27.3.0", ker
 /// Whether the shared cache is the one for the A20 (run/cache.rs): iOS 27 on an iPhone 18 Pro.
 pub static A20: AtomicBool = AtomicBool::new(false);
 
+/// The CPU's subtype, as programs name it: arm64e_x1 on the A20, arm64e before.
+pub fn cpu_subtype() -> u32 { if A20.load(Relaxed) { 12 } else { 2 } }
+/// How well the CPU runs a program of the subtype (kern.grade_cputype), 0 not at all: its own first, then arm64e, then arm64.
+pub fn grade(subtype: u32) -> i32 { match subtype { 12 if A20.load(Relaxed) => 4, 2 => 3, 0 | 1 => 2, _ => 0 } }
+
 pub fn phone() -> &'static Phone { if A20.load(Relaxed) { &PRO_18 } else { &XR } }

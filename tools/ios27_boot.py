@@ -10,6 +10,7 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari")
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
@@ -49,7 +50,8 @@ if host and host.poll() is None:
 if p.poll() is None:
     # lavapipe draws a few pictures a second: iOS goes on drawing, so a step ends by its limit.
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
-    ui.step(screen, p, "page2", 350, 450, 60, 450, quiet=10, limit=30)
+    ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
+    ui.step(screen, p, "home", 207, 892, 207, 400, quiet=10, limit=30)
     ui.step(screen, p, "safari", 159, 830, quiet=10, limit=60)
     watch(end)
 ui.stop(p)

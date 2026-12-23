@@ -237,7 +237,7 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     let mut b = Builder { nodes: vec![], next_id: 0x1_0000_0100 };
     let planes = dict(&[("IOService", st("IOService")), ("IODeviceTree", st("IODeviceTree"))]);
     let root = b.add("Root", "IORegistryEntry", &["IORegistryEntry", "OSObject"], 3,
-        dict(&[("IOKitBuildVersion", V::Str(format!("Darwin Kernel Version {}", phone().darwin))), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(2, 32)), ("IORegistryPlanes", planes)]), None);
+        dict(&[("IOKitBuildVersion", V::Str(format!("Darwin Kernel Version {}", phone().darwin))), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(crate::identity::cpu_subtype() as u64, 32)), ("IORegistryPlanes", planes)]), None);
     // IOPlatformExpertDevice in its chain: libMobileGestalt and WiFi match that class for the serial and model (iDroid's configure_platform).
     let pf = b.add(phone().board, "AppleARMPE", &["AppleARMPE", "IODTPlatformExpert", "IOPlatformExpert", "IOPlatformExpertDevice", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOPlatformSerialNumber", st("F2LZA0N0KXKN")), ("IOPlatformUUID", st("6B0E3C9A-0841-4F2A-9C11-A1984A000001")),

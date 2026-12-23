@@ -834,7 +834,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("hw.logicalcpu_max", || i32v(ncpu())), ("hw.byteorder", || i32v(1234)), ("hw.pagesize", || i64v(16384)),
     ("hw.pagesize32", || i64v(16384)), ("vm.pagesize", || i32v(16384)), ("hw.memsize", || i64v(memsize())),
     ("hw.physmem", || i32v(memsize().min(0x7fff_ffff) as i32)), ("hw.usermem", || i32v(memsize().min(0x7fff_ffff) as i32)),
-    ("kern.grade_cputype", Vec::new), ("hw.cputype", || i32v(0x0100_000c)), ("hw.cpusubtype", || i32v(2)), ("hw.cpu64bit_capable", || i32v(1)),
+    ("kern.grade_cputype", Vec::new), ("hw.cputype", || i32v(0x0100_000c)), ("hw.cpusubtype", || i32v(crate::identity::cpu_subtype() as i32)), ("hw.cpu64bit_capable", || i32v(1)),
     ("hw.cpufamily", || i32v(0x07d3_4b9f)), ("hw.cpusubfamily", || i32v(2)), ("hw.cachelinesize", || i64v(128)),
     ("hw.l1icachesize", || i64v(131072)), ("hw.l1dcachesize", || i64v(131072)), ("hw.l2cachesize", || i64v(8388608)),
     ("hw.tbfrequency", || i64v(24_000_000)), ("hw.nperflevels", || i32v(1)), ("hw.perflevel0.name", || st("Performance")),
@@ -869,11 +869,10 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
 ];
 
 /// kern.grade_cputype: new = (cputype, cpusubtype); old = how well this CPU runs it, 0 = not at all.
-/// An arm64e device runs arm64e best, then plain arm64; nothing else.
 fn grade_cputype(new: u64, len: u64) -> Result<Vec<u8>, i32> {
     if new == 0 || len < 8 { return Err(22); }
     let (ty, sub) = unsafe { (*(new as *const u32), *((new + 4) as *const u32) & 0xff) };
-    Ok(i32v(if ty != 0x0100_000c { 0 } else { match sub { 2 => 3, 0 | 1 => 2, _ => 0 } }))
+    Ok(i32v(if ty != 0x0100_000c { 0 } else { crate::identity::grade(sub) }))
 }
 
 fn sysctl_name(name: &[u8]) -> Option<Vec<u8>> { SYSCTLS.iter().find(|(n, _)| n.as_bytes() == name).map(|(_, f)| f()) }

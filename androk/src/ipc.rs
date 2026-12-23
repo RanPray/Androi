@@ -2002,11 +2002,11 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let (flavor, cap) = (arg(msg, 0), arg(msg, 1));
             let mm = mem.min(0x8000_0000) as u32;
             let w = match flavor {
-                1 => vec![ncpu, ncpu, mm, 0x0100_000c, 2, 0, ncpu, ncpu, ncpu, ncpu, mem as u32, (mem >> 32) as u32],
+                1 => vec![ncpu, ncpu, mm, 0x0100_000c, crate::identity::cpu_subtype(), 0, ncpu, ncpu, ncpu, ncpu, mem as u32, (mem >> 32) as u32],
                 3 => vec![1, 1],
                 5 => vec![31, 47, 31, 0, 4, 63, 80, 127],
                 11 => vec![0],
-                12 => vec![0x0100_000c, 2],
+                12 => vec![0x0100_000c, crate::identity::cpu_subtype()],
                 _ => { log(&format!("androk: host_info flavor {flavor} refused")); vec![] }
             };
             if w.is_empty() { Reply::simple(KERN_INVALID_ARGUMENT, &[]) } else { Reply::simple(0, &counted(w, cap)) }
