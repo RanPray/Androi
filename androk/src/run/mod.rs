@@ -390,13 +390,20 @@ pub fn run(o: Options) -> Result<(), String> {
         TRACE = t;
         // ANDROK_DUMP_FOR=name:secs,...: that long after start, every thread of the process logs where
         // it is (signal 39, as the CI's timeout dump), to see what a process that hangs waits for.
-        if let Some(secs) = std::env::var("ANDROK_DUMP_FOR").ok().and_then(|v| v.split(',').find_map(|e| {
-            let (n, t) = e.split_once(':')?;
-            o.argv.first().is_some_and(|p| p.contains(n)).then(|| t.parse::<u64>().ok()).flatten()
+        // With name:secs:address the eight bytes there instead (hexadecimal, as the shared cache has them).
+        if let Some((secs, at)) = std::env::var("ANDROK_DUMP_FOR").ok().and_then(|v| v.split(',').find_map(|e| {
+            let mut f = e.split(':');
+            let named = o.argv.first()?.contains(f.next()?);
+            let secs = f.next()?.parse::<u64>().ok()?;
+            named.then(|| (secs, f.next().and_then(|a| u64::from_str_radix(a, 16).ok())))
         })) {
             std::thread::spawn(move || loop {
                 // Again every `secs`: a later dump shows whether the process moved on.
                 std::thread::sleep(std::time::Duration::from_secs(secs));
+                if let Some(at) = at {
+                    log(&format!("androk: at {at:#x}: {:x?}", peek(at).map(u64::to_le_bytes)));
+                    continue;
+                }
                 log(&format!("androk: thread dump at {:.2} s", crate::ipc::monotonic().as_secs_f64()));
                 kevent::dump_ownership();
                 dump_threads(libc::getpid());
