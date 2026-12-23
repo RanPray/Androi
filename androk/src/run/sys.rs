@@ -472,6 +472,14 @@ fn dispatch(m: &mut super::fast::Regs) {
 static TIMERS: std::sync::Mutex<(i32, std::collections::BTreeMap<u32, u64>)> = std::sync::Mutex::new((0, std::collections::BTreeMap::new()));
 static TIMER_SET: std::sync::Condvar = std::sync::Condvar::new();
 
+pub fn still() -> Option<impl Sized> { Some((TIMERS.try_lock().ok()?, AIO.try_lock().ok()?, ULOCK_WAITERS.try_lock().ok()?)) }
+/// In a fork's child: no timer runs, nothing waits.
+pub fn alone() {
+    *TIMERS.lock().unwrap() = (0, Default::default());
+    AIO.lock().unwrap().clear();
+    ULOCK_WAITERS.lock().unwrap().clear();
+}
+
 /// Arms a timer, again when it was. One thread serves them all: run loops arm on every pass.
 fn timer_arm(name: u32, deadline: u64) {
     let mut t = TIMERS.lock().unwrap();
@@ -1391,6 +1399,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             log(&format!("androk: reboot {:#x}: {m}", a[0]));
             unsafe { libc::_exit(0) }
         }
+        2 | 66 => super::proc::fork(), // fork, vfork
         59 => { // execve(path, argv, envp): posix_spawn with SETEXEC, no descriptor
             super::proc::execve([0, a[0], 0, a[1], a[2], 0, 0, 0], |p| fs().host(p, true)).and_then(ok)
         }

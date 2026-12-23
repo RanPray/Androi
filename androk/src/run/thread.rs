@@ -167,6 +167,22 @@ pub fn main_thread() {
     STOPS.lock().unwrap().insert(port(), s);
 }
 
+pub fn still() -> Option<impl Sized> { Some((THREADS.try_lock().ok()?, STOPS.try_lock().ok()?, IDLE.try_lock().ok()?, TAKEN.try_lock().ok()?)) }
+/// In a fork's child: the thread that forked is its only one, and its first.
+pub fn alone() {
+    THREADS.lock().unwrap().clear();
+    STOPS.lock().unwrap().clear();
+    IDLE.lock().unwrap().clear();
+    TAKEN.lock().unwrap().clear();
+    PORT.with(|p| p.set(crate::ipc::THREAD));
+    BASE.with(|b| b.set(0));
+    let Some(s) = me() else { return };
+    s.tid.store(unsafe { libc::getpid() }, Relaxed);
+    s.count.store(0, Relaxed);
+    super::signal::alone(s);
+    STOPS.lock().unwrap().insert(port(), s);
+}
+
 /// Work for a parked workqueue thread: flags, event list, count, stack pointer, and what to set up first.
 struct Job { flags: u64, list: u64, n: u64, sp: u64, init: Box<dyn FnOnce() + Send> }
 type Slot = std::sync::mpsc::Sender<Job>;
@@ -447,15 +463,20 @@ fn exit_thread() -> ! {
 }
 
 unsafe fn enter(r: &Regs) -> ! {
-    let mut m = fast::Regs { regs: [0; 31], sp: r.sp, pc: r.pc, pstate: 0 };
-    m.regs[..6].copy_from_slice(&r.x);
-    m.regs[18] = r.x18;
-    leave_call(&mut m);
+    // Behind the registers no record of the vector ones (signal::vectors looks for it there): a thread begins without.
+    #[repr(C)]
+    struct Begin { m: fast::Regs, none: [u64; 2] }
+    let mut b = Begin { m: fast::Regs { regs: [0; 31], sp: r.sp, pc: r.pc, pstate: 0 }, none: [0; 2] };
+    b.m.regs[..6].copy_from_slice(&r.x);
+    b.m.regs[18] = r.x18;
+    leave_call(&mut std::hint::black_box(&mut b).m);
+    let (m, _) = (&b.m, &b.none);
+    // Into its start, or first into the handler of a signal that was there already.
     std::arch::asm!(
-        "mov sp, {sp}", "mov x18, {tp}", "mov x29, xzr", "mov x30, xzr",
+        "mov sp, {sp}", "mov x18, {tp}", "mov x29, xzr", "mov x30, {lr}",
         "br {pc}",
-        sp = in(reg) r.sp, tp = in(reg) r.x18, pc = in(reg) r.pc,
-        in("x0") r.x[0], in("x1") r.x[1], in("x2") r.x[2], in("x3") r.x[3], in("x4") r.x[4], in("x5") r.x[5],
+        sp = in(reg) m.sp, tp = in(reg) m.regs[18], pc = in(reg) m.pc, lr = in(reg) m.regs[30],
+        in("x0") m.regs[0], in("x1") m.regs[1], in("x2") m.regs[2], in("x3") m.regs[3], in("x4") m.regs[4], in("x5") m.regs[5],
         options(noreturn)
     )
 }

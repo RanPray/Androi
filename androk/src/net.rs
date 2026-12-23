@@ -112,6 +112,7 @@ impl Events {
 }
 static META: Mutex<BTreeMap<i32, Meta>> = Mutex::new(BTreeMap::new());
 /// How many entries META has: most processes and most descriptors have none.
+pub fn still() -> Option<impl Sized> { META.try_lock().ok() }
 static KNOWN: AtomicUsize = AtomicUsize::new(0);
 
 fn meta() -> MutexGuard<'static, BTreeMap<i32, Meta>> { META.lock().unwrap_or_else(|e| e.into_inner()) }

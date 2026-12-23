@@ -144,8 +144,9 @@ fn apply(dir: &Path, words: &[(u64, u32, u32)], tell: bool) -> Result<(usize, us
 
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     code_patches(dir)?;
-    let marker = dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
-    if marker.exists() { return Ok(()); }
+    let marker = |pac| dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
+    if marker(pac).exists() { return Ok(()); }
+    let rebased = marker(!pac).exists(); // on another CPU: only its code words are missing
     let t = std::time::Instant::now();
     let (mut words, mut rebases) = (0, 0);
     for p in files(dir) {
@@ -154,24 +155,24 @@ fn patch(dir: &Path, pac: bool) -> Result<(), String> {
         let r = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) };
         if r == libc::MAP_FAILED { return Err(format!("{}: {}", p.display(), std::io::Error::last_os_error())); }
         let b = unsafe { std::slice::from_raw_parts_mut(r as *mut u8, len) };
-        let res = prepare_file(b, pac);
+        let res = prepare_file(b, pac, rebased);
         unsafe { libc::msync(r, len, libc::MS_SYNC); libc::munmap(r, len); }
         let (w, n) = res.map_err(|e| format!("{}: {e}", p.display()))?;
         words += w;
         rebases += n;
     }
-    std::fs::write(&marker, b"").map_err(|e| e.to_string())?;
+    std::fs::write(marker(pac), b"").map_err(|e| e.to_string())?;
     log(&format!("androk: shared cache prepared: {rebases} rebases, {words} code words, in {:?}", t.elapsed()));
     Ok(())
 }
 
-fn prepare_file(b: &mut [u8], pac: bool) -> Result<(usize, usize), String> {
+fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize), String> {
     if b.len() < 0x200 || &b[..7] != b"dyld_v1" { return Ok((0, 0)); }
     let get = |b: &[u8], o: u64, n: u64| -> Result<(), String> { if o.checked_add(n).is_some_and(|e| e <= b.len() as u64) { Ok(()) } else { Err(format!("out of range at {o:#x}")) } };
     let mut rebases = 0;
     // mappings with slide info: 56-byte entries at 0x138/0x13c
     let (so, sc) = (le32(b, 0x138) as u64, le32(b, 0x13c) as u64);
-    if so != 0 {
+    if so != 0 && !rebased {
         get(b, so, sc * 56)?;
         for i in 0..sc {
             let e = (so + i * 56) as usize;

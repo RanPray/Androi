@@ -64,9 +64,17 @@ pub fn done(f: &std::fs::File, pac: bool) -> bool {
     f.read_exact_at(&mut h, 0).is_ok() && h[..4] == [0xcf, 0xfa, 0xed, 0xfe] && h[MARK as usize..] == mark(pac)
 }
 
+/// For tests under QEMU's user mode, which has no seccomp: each `svc #0x80` becomes `brk #0x80` (ANDROK_BRK).
+pub static BRK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const SVC: u32 = 0xD400_1001;
+pub const BRK_WORD: u32 = 0xD420_1000;
+
 /// Rewrites an executable range in place; returns how many words changed.
 pub fn code(words: &mut [u32], pac: bool) -> usize {
     let mut n = 0;
+    if BRK.load(std::sync::atomic::Ordering::Relaxed) {
+        for w in words.iter_mut().filter(|w| **w == SVC) { *w = BRK_WORD; n += 1; }
+    }
     for w in words.iter_mut() {
         let new = tls_word(*w).or_else(|| if pac { None } else { pac_word(*w) });
         if let Some(v) = new { *w = v; n += 1; }

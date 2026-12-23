@@ -26,7 +26,7 @@ pub fn open_haptic() -> Result<i32, i32> {
     Ok(s.into_raw_fd())
 }
 
-/// The microphone: two pipes that the app makes, their names after ANDROI_MIC. The driver reads 16-bit stereo from the
+/// The microphone: two pipes that the app makes, their names after ANDROI_MIC. The driver reads 16-bit samples, one channel, from the
 /// one, and writes a byte to the other in each cycle in which iOS listens. Without them iOS has no microphone.
 pub fn mic(path: &[u8]) -> Option<&'static str> {
     match path { b"/dev/androi-mic-pcm" => Some("pcm"), b"/dev/androi-mic-demand" => Some("demand"), _ => None }

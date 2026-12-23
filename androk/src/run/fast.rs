@@ -93,8 +93,8 @@ std::arch::global_asm!(
     "ldp x0, x1, [sp]", "ldp x2, x3, [sp, #16]", "ldp x4, x5, [sp, #32]", "ldp x6, x7, [sp, #48]",
     "ldp x8, x9, [sp, #64]", "ldp x10, x11, [sp, #80]", "ldp x12, x13, [sp, #96]", "ldp x14, x15, [sp, #112]",
     "ldp x18, x19, [sp, #144]", "ldp x20, x21, [sp, #160]", "ldp x22, x23, [sp, #176]", "ldp x24, x25, [sp, #192]",
-    "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]", "ldr x30, [sp, #240]", "ldr x16, [sp, #128]",
-    "add sp, sp, #{frame}", "br x17",
+    "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]", "ldp x30, x16, [sp, #240]",
+    "mov sp, x16", "br x17", // sp too: a signal's handler has another
     frame = const FRAME, k0 = const KERNEL & 0xFFFF, k1 = const (KERNEL >> 16) & 0xFFFF, k2 = const KERNEL >> 32,
     top = sym stack_top, call = sym fast_call,
 );
@@ -142,5 +142,31 @@ mod tests {
         assert!(t <= now && now - t < commpage::FREQ, "{t} {now}");
         assert_eq!((kept, v), (0x1234, 2.5));
         assert!((e as i64) < 0, "errno {e:#x}"); // carry set: b.lo not taken... the neg ran
+        // A signal that comes in such a call: the handler's stack is below the registers, and it has them whole.
+        words(8)[..3].copy_from_slice(&[0xD280_2910, SVC, 0xD65F_03C0]); // __pthread_kill
+        for (a, _, new) in plan(words(8), 2).unwrap() { unsafe { *(a as *mut u32) = new; } }
+        super::super::clear_cache(TEXT.0, 32);
+        let page = 0x2_7400_0000u64;
+        let mov = |r: u32, v: u64, shift: u32| (if shift == 0 { 0xD280_0000 } else { 0xF280_0000 }) | (shift / 16) << 21 | (v >> shift & 0xFFFF) as u32 * 32 + r;
+        let own = [mov(0, 0x7721, 0), mov(1, 31, 0), mov(19, 0x1234, 0), mov(8, TEXT.0, 0), mov(8, TEXT.0, 16), mov(8, TEXT.0, 32), 0xD63F_0100, 0x1400_0000]; // blr x8; b .
+        unsafe {
+            let r = libc::mmap(page as _, 2 * vm::PAGE as usize, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | 0x10_0000, -1, 0);
+            assert_eq!(r as u64, page);
+            *(page as *mut [u32; 8]) = own;
+            *((page + 0x100) as *mut u32) = 0x1400_0000; // _sigtramp: b .
+        }
+        super::super::clear_cache(page, 0x200);
+        super::super::handlers();
+        super::super::signal::action(31, &[0x5678u64, page + 0x100, 0x40 << 32] as *const _ as u64, 0).unwrap(); // SA_SIGINFO
+        super::super::thread::run_for_test(0x7721, page, page + 2 * vm::PAGE);
+        let x = (0..2000).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let v = super::super::thread::state(0x7721).ok()?;
+            let x: Vec<u64> = v.chunks(2).map(|c| c[0] as u64 | (c[1] as u64) << 32).collect();
+            (x[0] == 0x5678).then_some(x)
+        }).expect("the handler did not run");
+        assert_eq!((x[1], x[2]), (30, 31));
+        let was = unsafe { *((*((x[4] + 48) as *const u64) + 16) as *const [u64; 33]) };
+        assert_eq!((was[0], was[19], was[30], was[31], was[32]), (0, 0x1234, page + 28, page + 2 * vm::PAGE, TEXT.0 + 8));
     }
 }

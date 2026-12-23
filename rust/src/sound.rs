@@ -58,7 +58,7 @@ pub fn play(path: PathBuf) {
 }
 
 /// The phone's microphone for iOS's audio driver (androaudio/), over two pipes: a byte comes on `path`-demand for each
-/// cycle in which iOS listens; 16-bit stereo at 48 kHz goes out on `path`-pcm.
+/// cycle in which iOS listens; one channel of 16 bits at 48 kHz goes out on `path`-pcm.
 pub fn listen(path: &std::path::Path) {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let pipe = |end: &str| {
@@ -69,7 +69,7 @@ pub fn listen(path: &std::path::Path) {
     };
     let (mut pcm, mut demand) = match (pipe("pcm"), pipe("demand")) { (Ok(p), Ok(d)) => (p, d), e => return log::warn!("microphone: {e:?}") };
     // What waits there is how late iOS hears: 85 ms at most.
-    unsafe { libc::fcntl(pcm.as_raw_fd(), libc::F_SETPIPE_SZ, 16384) };
+    unsafe { libc::fcntl(pcm.as_raw_fd(), libc::F_SETPIPE_SZ, 8192) };
     let mut wanted = move || demand.read(&mut [0; 4096]).is_ok();
     std::thread::spawn(move || {
         let mut asked = false;
@@ -82,8 +82,8 @@ pub fn listen(path: &std::path::Path) {
             while last.elapsed() < Duration::from_millis(500) {
                 if wanted() { last = Instant::now(); }
                 let Some(n) = phone.read(&mut mono) else { break };
-                let both: Vec<u8> = mono[..n].iter().flat_map(|s| [*s, *s]).flat_map(i16::to_le_bytes).collect();
-                let _ = pcm.write(&both); // iOS stopped reading: these are lost
+                let samples: Vec<u8> = mono[..n].iter().flat_map(|s| s.to_le_bytes()).collect();
+                let _ = pcm.write(&samples); // iOS stopped reading: these are lost
             }
             log::info!("microphone: off");
         }

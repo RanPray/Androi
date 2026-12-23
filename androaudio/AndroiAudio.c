@@ -8,7 +8,8 @@
 // /Library/Audio/Plug-Ins/HAL beside the firmware's own drivers. On a phone the built-in
 // devices come from BuiltinAudioPlugin, over the kernel's IOAudio2 family; here there is no
 // such hardware, and this driver stands for it. The optional iPhone input is a separate
-// DigitalMic with a Bottom data source. The host duplicates its mono capture to stereo PCM16.
+// DigitalMic with a Bottom data source. It has one channel: the iPhone XR's DSP chain
+// for its bottom microphone (n841_bottom_mic_general) refuses two.
 //
 // What the HAL mixes for the device is written, as it comes, to /dev/androi-audio, which
 // ikernel has in devfs and passes on to the host (kernel/hostlink.h): first what the
@@ -55,7 +56,7 @@ static float gVolume = -1;         // what iOS has; -1 until the first reading
 // The host audio link always carries 2-channel stereo PCM, so 4-channel output is downmixed
 // to stereo in DoIOOperation.
 static UInt32 gSpeakerChannels = kChannels;
-// Only the speaker copy expands to four channels on iPad. The input stays stereo PCM16.
+// Only the speaker copy expands to four channels on iPad.
 static const AudioStreamBasicDescription kStereoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
@@ -90,8 +91,8 @@ static const AudioStreamBasicDescription* speaker_format(void) {
 // Publish the input only if the host prepared both endpoints for this boot.
 static bool mic_available(void) { return gMic >= 0 && gDemand >= 0; }
 
-// The actuator's: the same but for its one channel.
-static const AudioStreamBasicDescription kActuatorFormat = {
+// The actuator's and the microphone's: the same but for their one channel.
+static const AudioStreamBasicDescription kMonoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
     .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked,
@@ -266,7 +267,7 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
   const int index = input ? kInput : object == kObjActuator || object == kObjActuatorStream ? kActuator : kSpeaker;
   const CFStringRef uid = input ? kMicUID : index == kActuator ? kActuatorUID : kDeviceUID;
   const AudioStreamBasicDescription* format =
-      input ? &kStereoFormat : index == kActuator ? &kActuatorFormat : speaker_format();
+      input || index == kActuator ? &kMonoFormat : speaker_format();
   const UInt32 channels = format->mChannelsPerFrame;
   const AudioObjectID device[1] = {kDevices[index]};
   const AudioObjectID stream[1] = {input ? kObjMic : index == kActuator ? kObjActuatorStream : kObjStream};
@@ -492,7 +493,7 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef driver, AudioObjectID
       if (inDataSize != sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
       const AudioStreamBasicDescription* f = inData;
       const AudioStreamBasicDescription* own =
-          object == kObjMic ? &kStereoFormat : object == kObjActuatorStream ? &kActuatorFormat : speaker_format();
+          object == kObjMic || object == kObjActuatorStream ? &kMonoFormat : speaker_format();
       bool same = f->mSampleRate == own->mSampleRate && f->mFormatID == own->mFormatID &&
                   f->mFormatFlags == own->mFormatFlags && f->mChannelsPerFrame == own->mChannelsPerFrame &&
                   f->mBitsPerChannel == own->mBitsPerChannel;
@@ -661,7 +662,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   if (operation == kAudioServerPlugInIOOperationReadInput && device == kObjInput && stream == kObjMic) {
     if (!mainBuffer || frames == 0) return kAudioHardwareNoError;
     // Never wait for the host on the real-time thread. Missing frames stay silent.
-    size_t size = (size_t)frames * kStereoFormat.mBytesPerFrame;
+    size_t size = (size_t)frames * kMonoFormat.mBytesPerFrame;
     memset(mainBuffer, 0, size);
     if (mic_available()) {
       write(gDemand, "R", 1);
@@ -673,7 +674,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   if (stream == kObjActuatorStream) {
     // A cycle the app has no room for is lost; where there is no app, volume_reader looks for it.
     if (!atomic_load(&gHapticGone) &&
-        write(gHaptic, mainBuffer, (size_t)frames * kActuatorFormat.mBytesPerFrame) < 0 && errno != EAGAIN)
+        write(gHaptic, mainBuffer, (size_t)frames * kMonoFormat.mBytesPerFrame) < 0 && errno != EAGAIN)
       atomic_store(&gHapticGone, true);
     return kAudioHardwareNoError;
   }

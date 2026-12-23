@@ -85,6 +85,18 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn state() -> MutexGuard<'static, Option<State>> { STATE.lock().unwrap_or_else(|e| e.into_inner()) }
 
+pub fn still() -> Option<impl Sized> { Some((STATE.try_lock().ok()?, BRIDGED.try_lock().ok()?, SPARE.try_lock().ok()?, BLOCKED.try_lock().ok()?)) }
+/// In a fork's child: no kqueue is inherited. shortcut: `BRIDGE`'s thread is not there either, so a wait for
+/// descriptors in a child that never execs looks again only after LONGEST.
+pub fn alone() {
+    *state() = None;
+    BRIDGED.lock().unwrap().clear();
+    SPARE.lock().unwrap().clear();
+    *BLOCKED.lock().unwrap() = None;
+    MINE.with(|m| m.borrow_mut().clear());
+    LOOP.with(|l| l.set(0));
+}
+
 /// A message was queued, or a knote changed: waiters look again.
 pub fn wake() { crate::ipc::raise_me() }
 

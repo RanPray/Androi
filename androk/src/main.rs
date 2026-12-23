@@ -81,10 +81,10 @@ pub fn hello(msg: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let mut root = None;
     let (mut trace, mut log, mut env, mut rest) = (false, None, Vec::new(), Vec::new());
-    let (mut shm, mut task, mut kind): (Option<i32>, Option<i32>, u32) = (None, None, 0);
+    let (mut shm, mut task, mut kind, mut argv0): (Option<i32>, Option<i32>, u32, Option<String>) = (None, None, 0, None);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -96,6 +96,7 @@ fn main() {
             "--shm" => { shm = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
             "--task" => { task = args.get(i + 1).and_then(|v| v.parse().ok()); i += 1; }
             "--kind" => { kind = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0); i += 1; }
+            "--argv0" => { argv0 = args.get(i + 1).cloned(); i += 1; }
             "--selftest" => {
                 let dir = std::env::temp_dir().join(format!("androk-selftest-{}", std::process::id()));
                 let _ = std::fs::create_dir_all(dir.join("bin"));
@@ -122,12 +123,12 @@ fn main() {
         }
         // Ask the GPU host for its device now, outside the kernel lock (IOKit asks under it).
         let _ = gpu::present();
-        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, env, shm, task, kind });
+        let r = run::run(run::Options { root: root.into(), trace, log, argv: rest, argv0, env, shm, task, kind });
         if let Err(e) = r { use std::io::Write; let _ = writeln!(std::io::stderr(), "androk: {e}"); std::process::exit(1); }
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
-        let _ = (root, trace, log, env, kind);
+        let _ = (root, trace, log, env, kind, argv0);
         eprintln!("androk runs iOS code natively, so only on arm64");
         std::process::exit(1);
     }

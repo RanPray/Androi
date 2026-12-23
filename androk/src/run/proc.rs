@@ -79,8 +79,38 @@ fn exec_desc() -> Desc {
     Desc { flags: 0x40, sigmask: 0, kind: 0, file_actions: 0, port_actions: 0, persona: None, container: vec![] }
 }
 
+/// The words of a script's first line, its interpreter first (XNU's exec_shell_imgact); None for a file that is no script.
+fn interpreter(head: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let line = head.strip_prefix(b"#!")?.split(|c| matches!(c, b'\n' | b'#')).next()?;
+    let words: Vec<_> = line.split(|c| matches!(c, b' ' | b'\t')).filter(|w| !w.is_empty()).map(<[u8]>::to_vec).collect();
+    (!words.is_empty()).then_some(words)
+}
+
 /// One file action, worked out before the fork (the child only makes system calls).
 enum Act { Open(i32, CString, i32, u32), Close(i32), Dup2(i32, i32), Inherit(i32), Chdir(CString) }
+
+/// fork: a copy of this process with the calling thread alone, as a new task that has only the special
+/// ports; the second result tells the child from its parent. After iDroid's proc.cpp (GPL-3.0).
+pub fn fork() -> Result<(u64, u64), i32> {
+    let task = crate::ipc::spawn_task(&[]).ok_or(35)?; // EAGAIN
+    crate::ipc::set_task(task, 0, &crate::ipc::my_exe());
+    // No other thread is in the middle of a table now: in the child it would never come out.
+    let all = || Some((super::vm::still()?, super::signal::still()?, super::kevent::still()?, super::thread::still()?, super::sys::still()?, crate::ipc::still()?, crate::net::still()?));
+    let still = loop {
+        if let Some(all) = all() { break all; }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    };
+    let child = unsafe { libc::fork() };
+    drop(still);
+    if child < 0 { crate::ipc::drop_task(task); return Err(35); }
+    if child > 0 { crate::ipc::set_pid(task, child); return Ok((child as u64, 0)); }
+    crate::ipc::become_task(task);
+    super::thread::alone();
+    super::kevent::alone();
+    super::sys::alone();
+    unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
+    Ok((unsafe { libc::getppid() } as u64, 1))
+}
 
 /// posix_spawn(pid*, path, adesc, argv, envp)
 #[allow(static_mut_refs)]
@@ -97,9 +127,22 @@ pub fn execve(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i3
 fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, force_exec: bool) -> Result<u64, i32> {
     let Some(sp) = (unsafe { SPAWN.as_ref() }) else { return Err(45) };
     if !super::vm::inside(a[1], 1) { return Err(14); } // EFAULT: the path pointer is not the guest's
-    let path = unsafe { CStr::from_ptr(a[1] as *const libc::c_char) }.to_bytes().to_vec();
-    let hp = host(&path)?;
-    if !hp.is_file() { return Err(2); }
+    // A program that iOS does not have (/bin/sh, which scripts name) may be among the tools in /var/jb.
+    let find = |p: &[u8]| -> Result<(Vec<u8>, Vec<u8>), i32> {
+        let (p, hp) = [p.to_vec(), [b"/var/jb", p].concat()].into_iter().find_map(|p| Some((p.clone(), host(&p).ok().filter(|h| h.is_file())?))).ok_or(2)?;
+        let mut head = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(hp).map_err(|_| 13)?, 512), &mut head).map_err(|_| 5)?;
+        Ok((p, head))
+    };
+    let (mut path, mut head) = find(unsafe { CStr::from_ptr(a[1] as *const libc::c_char) }.to_bytes())?;
+    let mut argv: Vec<CString> = strings(a[3]);
+    if let Some(words) = interpreter(&head) {
+        let script = std::mem::take(&mut path);
+        (path, head) = find(&words[0])?;
+        let own = argv.into_iter().skip(1);
+        argv = words.into_iter().chain([script]).filter_map(|w| CString::new(w).ok()).chain(own).collect();
+    }
+    if !matches!(head.get(..4), Some([0xCF, 0xFA, 0xED, 0xFE] | [0xCA, 0xFE, 0xBA, 0xBE | 0xBF])) { return Err(8); } // ENOEXEC
     let d = if force_exec { exec_desc() } else { desc_of(a[2], super::vm::inside) };
     let (flags, sigmask, fa, pa, persona) = (d.flags, d.sigmask, d.file_actions, d.port_actions, d.persona);
     if let Some(p) = persona {
@@ -155,8 +198,8 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     if sp.trace { args.push(c"--trace".into()); }
     if let Some(l) = &sp.log { args.push(c"--log".into()); args.push(CString::new(l.as_str()).unwrap()); }
     for e in env { args.push(c"-e".into()); args.push(e); }
-    let argv = strings(a[3]);
-    args.push(CString::new(path.clone()).unwrap()); // shortcut: the program's argv[0] becomes its path
+    if let Some(name) = argv.first().filter(|n| n.to_bytes() != path) { args.push(c"--argv0".into()); args.push(name.clone()); }
+    args.push(CString::new(path.clone()).unwrap());
     args.extend(argv.into_iter().skip(1));
     let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
@@ -198,6 +241,14 @@ mod tests {
     /// Stands in for androk's guest range: the tests run on the host, so their stack is "the guest"
     /// and anything below 4 GiB is a pointer the guest never had (the port name 0x1a03 among them).
     fn inside(a: u64, len: u64) -> bool { a >= 0x1_0000_0000 && a.checked_add(len).is_some() }
+
+    #[test]
+    fn a_script_names_its_interpreter() {
+        let words = |head: &[u8]| interpreter(head).map(|w| w.iter().map(|w| String::from_utf8(w.clone()).unwrap()).collect::<Vec<_>>().join("|"));
+        assert_eq!(words(b"#!/bin/sh\necho #!x").as_deref(), Some("/bin/sh"));
+        assert_eq!(words(b"#! /usr/bin/env  sh\t-e # why\n").as_deref(), Some("/usr/bin/env|sh|-e"));
+        assert_eq!((words(b"#!\n/bin/sh"), words(b"echo"), words(b"")), (None, None, None));
+    }
 
     #[test]
     fn a_descriptor_word_that_is_not_a_guest_pointer_is_ignored() {

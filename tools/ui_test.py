@@ -394,12 +394,12 @@ class Body:
         threading.Thread(target=self.feel, daemon=True).start()
 
     def speak(self):
-        tone = b"".join(struct.pack("<2h", *[round(9000 * math.sin(math.tau * 440 * i / 48000))] * 2) for i in range(4800))
+        tone = b"".join(struct.pack("<h", round(9000 * math.sin(math.tau * 440 * i / 48000))) for i in range(4800))
         while select.select([self.demand], [], []):
             os.read(self.demand, 4096)
-            for i in range(0, len(tone), 1920):
+            for i in range(0, len(tone), 960):
                 try:
-                    self.heard += os.write(self.pcm, tone[i:i + 1920]) / 192000
+                    self.heard += os.write(self.pcm, tone[i:i + 960]) / 96000
                 except BlockingIOError:
                     break
             time.sleep(0.05)

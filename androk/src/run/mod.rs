@@ -46,7 +46,7 @@ pub fn log(s: &str) {
     unsafe { libc::write(LOG_FD, line.as_ptr() as _, line.len()) };
 }
 
-pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32>, pub kind: u32 }
+pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Option<String>, pub argv: Vec<String>, pub argv0: Option<String>, pub env: Vec<String>, pub shm: Option<i32>, pub task: Option<i32>, pub kind: u32 }
 
 struct Loaded { mh: u64, entry: u64, end: u64 }
 
@@ -118,7 +118,7 @@ fn open_image(fs: &Fs, guest: &str) -> Result<(std::fs::File, macho::Image), Str
 }
 
 /// The main stack as XNU builds it for dyld: mach_header, argc, argv, envp, apple[], then the strings.
-fn stack(exe: &Loaded, argv: &[String], env: &[String]) -> Result<u64, String> {
+fn stack(exe: &Loaded, argv: &[String], argv0: Option<&String>, env: &[String]) -> Result<u64, String> {
     let lo = vm::STACK_TOP - vm::STACK_SIZE;
     let r = unsafe { libc::mmap(lo as _, vm::STACK_SIZE as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if r == libc::MAP_FAILED { return Err("stack".into()); }
@@ -144,7 +144,7 @@ fn stack(exe: &Loaded, argv: &[String], env: &[String]) -> Result<u64, String> {
         sp
     };
     let mut p = vec![exe.mh, argv.len() as u64];
-    p.extend(argv.iter().map(|a| push(a)));
+    p.extend(argv0.or(argv.first()).into_iter().chain(&argv[1..]).map(|a| push(a)));
     p.push(0);
     p.extend(env.iter().map(|e| push(e)));
     p.push(0);
@@ -159,6 +159,7 @@ fn stack(exe: &Loaded, argv: &[String], env: &[String]) -> Result<u64, String> {
 
 /// Lets androk's own system calls through and traps those made from guest memory.
 fn seccomp() -> Result<(), String> {
+    if crate::rewrite::BRK.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()); }
     let f = |code: u16, k: u32, jt: u8, jf: u8| libc::sock_filter { code, jt, jf, k };
     // seccomp_data: nr, arch, instruction_pointer (u64, little-endian: high word at 12).
     const LD_W_ABS: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
@@ -207,6 +208,10 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     let m = &uc.uc_mcontext;
     let addr = unsafe { (*info).si_addr() } as u64;
     if sig == libc::SIGSEGV && vm::write_held(addr) { return; }
+    if sig == libc::SIGTRAP && crate::rewrite::BRK.load(std::sync::atomic::Ordering::Relaxed) && unsafe { *(m.pc as *const u32) } == crate::rewrite::BRK_WORD {
+        unsafe { (*(ctx as *mut libc::ucontext_t)).uc_mcontext.pc += 4 };
+        return on_sigsys(sig, info, ctx);
+    }
     if signal::fault(sig, addr, unsafe { &mut *(std::ptr::addr_of_mut!((*(ctx as *mut libc::ucontext_t)).uc_mcontext.regs) as *mut fast::Regs) }) { return; }
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
@@ -363,6 +368,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let fs = Fs::new(root);
     let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
     let lse = hw & (1 << 8) != 0; // HWCAP_ATOMICS
+    crate::rewrite::BRK.store(std::env::var_os("ANDROK_BRK").is_some(), std::sync::atomic::Ordering::Relaxed);
     let pac = pac_off();
     log(&format!("androk {}: {} (LSE {lse}, PAC {pac}) at {:.2} s", env!("CARGO_PKG_VERSION"), o.argv.join(" "), crate::ipc::monotonic().as_secs_f64()));
     vm::reserve()?;
@@ -414,7 +420,7 @@ pub fn run(o: Options) -> Result<(), String> {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
     }
     if o.argv[0] == "/usr/libexec/configd" { std::thread::spawn(crate::config::publish); }
-    let sp = stack(&exe, &o.argv, &env)?;
+    let sp = stack(&exe, &o.argv, o.argv0.as_ref(), &env)?;
     handlers();
     seccomp()?;
     let _ = std::io::stdout().flush();

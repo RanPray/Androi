@@ -425,6 +425,20 @@ pub fn init(task: Option<i32>) {
     ME.store(t as i32, Relaxed);
 }
 
+/// A fork's child: from here on this process is that task.
+pub fn become_task(t: i32) {
+    ME.store(t, Relaxed);
+    ENDING.store(0, Relaxed);
+    k().tasks[t as usize].pid = unsafe { libc::getpid() };
+}
+/// The host pid of a task whose process has just been made; and a task whose process could not be.
+pub fn set_pid(t: i32, pid: i32) { let _g = lock(); k().tasks[t as usize].pid = pid; }
+pub fn drop_task(t: i32) { let _g = lock(); task_gone(t as usize); }
+/// This process's path as its task has it, for a fork's child.
+pub fn my_exe() -> String { exe(&k().tasks[me()]).unwrap_or_default() }
+/// Tables a fork must find at rest (proc::fork).
+pub fn still() -> Option<impl Sized> { Some((SHARED.try_lock().ok()?, SNAPSHOTS.try_lock().ok()?)) }
+
 fn new_task_locked() -> Option<usize> {
     let k = k();
     // The slot unused the longest: a message still queued names its sender by its slot.

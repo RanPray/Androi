@@ -134,6 +134,7 @@ pub fn release(a: u64, len: u64) -> i32 {
 
 /// The range `share` holds read-only, and until when (monotonic ns; MAX while held) a write fault
 /// there means only that.
+pub fn still() -> Option<impl Sized> { Some((SHARING.try_lock().ok()?, RANGES.try_lock().ok()?)) }
 static HELD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static SHARING: Mutex<()> = Mutex::new(());
 

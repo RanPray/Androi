@@ -42,6 +42,10 @@ thread_local! {
 
 type Answer = Result<(u64, u64), i32>;
 
+pub fn still() -> Option<impl Sized> { ACTIONS.try_lock().ok() }
+/// In a fork's child: what was sent to its parent is not for it.
+pub fn alone(s: &thread::Stop) { PENDING.store(0, Relaxed); s.signals.pending.store(0, Relaxed); }
+
 impl Signals {
     /// A new thread blocks what its maker does; one of a work queue nearly all.
     pub fn new(worker: bool) -> Signals {
@@ -235,7 +239,10 @@ const NEON: u64 = STATE + 272;
 fn frame(s: &thread::Stop, r: &mut Regs, sig: u32, a: Action, code: u32, addr: u64) -> bool {
     let (alt, size) = ALT.with(|c| c.get());
     let on = r.sp.wrapping_sub(alt) < size;
-    let top = if a.flags & ONSTACK != 0 && size != 0 && !on { alt + size } else { r.sp.wrapping_sub(128) }; // the red zone
+    // Below the red zone, and below the registers when they are in the frame of fast.rs, which reads them from there last.
+    let own = r as *const Regs as u64;
+    let low = r.sp.wrapping_sub(128).min(if vm::inside(own, 1) { own } else { u64::MAX });
+    let top = if a.flags & ONSTACK != 0 && size != 0 && !on { alt + size } else { low };
     let at = top.wrapping_sub(FRAME) & !15;
     if !vm::inside(at, FRAME) { return false; }
     let was = s.signals.blocked.load(Relaxed);
