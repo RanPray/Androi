@@ -298,6 +298,9 @@ fn dynamic_region(dir: &Path, hdr: &[u8], base: u64) -> Result<(), String> {
     p[80..80 + cryptex.len()].copy_from_slice(cryptex);
     let path = format!("/{DIR}/{MAIN}");
     p[256..256 + path.len()].copy_from_slice(path.as_bytes());
+    // dyld asks for the file's path by that number in every program. Not known here, all of the user's folders were
+    // looked through in vain: 120 ms at each start.
+    crate::attrlist::remember(st.st_ino, path.as_bytes());
     unsafe { libc::mprotect(addr as _, len as usize, libc::PROT_READ) };
     Ok(())
 }
