@@ -642,7 +642,16 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             let (sec, ns) = if n == 38 { (a[1], a[2]) } else { ipc::sem_signal(a[1] as u32, false); (a[2], a[3]) };
             ipc::sem_wait(a[0] as u32, Some(std::time::Duration::new(sec as u32 as u64, ns as u32)))
         }
-        61 => { unsafe { libc::sched_yield() }; OK } // thread_switch: a yield
+        // swtch_pri, swtch (sched_yield), thread_switch(port, option, time): a yield. The options that wait, WAIT (2) and
+        // OSLOCK_WAIT (5), stand still for that many ms, DISPATCH_CONTENTION (3) for that many microseconds: whoever
+        // holds the lock may be on this very core.
+        59 | 60 => { unsafe { libc::sched_yield() }; 0 }
+        61 => {
+            let ns = a[2] as u32 as u64 * match a[1] as u32 { 2 | 5 => 1_000_000, 3 => 1000, _ => 0 };
+            // A signal may end it early: the caller tries its lock again either way.
+            unsafe { if ns == 0 { libc::sched_yield(); } else { libc::nanosleep(&libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ }, std::ptr::null_mut()); } }
+            OK
+        }
         46 => match ipc::pid_of_task(a[0] as u32) { // pid_for_task(task, *pid)
             Some(p) => { unsafe { *(a[1] as *mut i32) = guest_pid(p) as i32 }; OK }
             None => 5,
@@ -1672,6 +1681,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         }
         79 => { let (_, g) = ipc::creds(); if a[0] > 0 && a[1] != 0 { put(a[1], g)?; } ok(1) } // getgroups: one
         80 | 243 | 285 | 354 | 358 | 203 | 204 | 250 | 482 | 178 | 179 | 180 | 100 => ok(0), // set*: kept nowhere; mlock, minherit; kdebug; getpriority 0
+        165 => Err(ENOTSUP), // quotactl: APFS has none
         177 | 439 | 491 | 492 => Err(ENOTSUP), // kdebug_typefilter, kas_info, stackshots
         52 => { if a[0] != 0 { put(a[0], super::signal::pending())?; } ok(0) } // sigpending
         53 => super::signal::alt_stack(a[0], a[1], super::thread::me().map_or(0, |s| s.sp())),
@@ -1858,6 +1868,10 @@ fn proc_info(a: [u64; 8]) -> R {
             if unsafe { libc::kill(p, sig) } < 0 { return Err(host_err()); }
             return ok(sig as u64);
         }
+        // PIDORIGINATORINFO: for whom this thread works. Nobody else, as without a voucher (ENOATTR).
+        (10, 1 | 3) => return Err(93),
+        (10, 2) => { if a[4] == 0 || a[5] < 4 { return Err(12); } bytes(a[4], 4).fill(0); return ok(4); } // not in the background
+        (2, 28 | 29) => return ok(0), // LISTTHREADIDS, VMRTFAULTINFO (audiomxd): none told
         (2, 1) => return ok(0), // PIDLISTFDS (runningboardd, before it freezes a process, which we do not): none told
         (9, _) => return ok(0), // proc_pid_rusage: callers zero the buffer, so all-zero usage is left as is
         _ => {}
@@ -2068,6 +2082,13 @@ mod xattr_tests {
 
 #[cfg(test)]
 mod call_tests {
+    #[test]
+    fn a_thread_that_waits_for_a_lock_stands_still() {
+        let took = |option: u64, time: u64| { let t = std::time::Instant::now(); super::mach(61, [0, option, time, 0, 0, 0, 0, 0]); t.elapsed().as_micros() };
+        assert!(took(5, 3) >= 3000 && took(2, 3) >= 3000 && took(3, 900) >= 900);
+        assert_eq!((super::mach(59, [0; 8]), super::mach(60, [0; 8])), (0, 0));
+    }
+
     #[test]
     fn what_changes_in_the_files_app_reaches_fseventsd() {
         let root = std::env::temp_dir().join(format!("androk-news-{}", std::process::id()));

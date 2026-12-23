@@ -256,6 +256,17 @@ pub fn frame() {
     FRAME.with(|f| f.set(true));
     THREADS.lock().unwrap().entry(port()).or_insert((unsafe { libc::gettid() }, None)).1 = Some(FRAME_NICE);
     set_nice(FRAME_NICE);
+    if let Err(e) = fast_core() { log(&format!("androk: this kernel has no floor for the screen's threads: {e}")); }
+}
+/// Asks the scheduler to run this thread where it is fast (a utilization floor, of 1024). A phone whose power
+/// service takes no performance hints (Poco F5) leaves the screen's threads on a small core when all are busy.
+/// 700 is about what a Pixel's gives them while frames run long (reims' frame_hint.hpp); all of a CPU would only heat.
+const FLOOR: u32 = 700;
+fn fast_core() -> std::io::Result<()> {
+    // struct sched_attr: size, policy, flags (keep policy, keep parameters, UTIL_CLAMP_MIN), nice, priority, runtime,
+    // deadline, period, the floor and the ceiling.
+    let a: [u32; 14] = [56, 0, 0x8 | 0x10 | 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, FLOOR, 0];
+    if unsafe { libc::syscall(libc::SYS_sched_setattr, 0, a.as_ptr(), 0) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 fn nice_of(qos: u32) -> i32 { match qos { 1 | 2 => 6, 3 => 2, 5 => -2, 6 => -4, _ => 0 } }
 /// A scheduler priority as niceness. An app's main thread has 47, the compositor's threads 54 and 55.
@@ -533,6 +544,18 @@ pub fn run_for_test(port: u32, pc: u64, sp: u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_floor_is_the_schedulers_to_take() {
+        match super::fast_core() {
+            Ok(()) => {
+                let mut a = [0u32; 14];
+                assert_eq!(unsafe { libc::syscall(libc::SYS_sched_getattr, 0, a.as_mut_ptr(), 56, 0) }, 0);
+                assert_eq!((a[0], a[12]), (56, super::FLOOR));
+            }
+            // A kernel without uclamp, or QEMU: refused as a whole, nothing else changed.
+            Err(e) => assert!(matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS | libc::E2BIG)), "{e}"),
+        }
+    }
     #[test]
     fn a_suspended_thread_stands_still() {
         use super::{fast, vm, Regs, Stop, STOP, STOPS};

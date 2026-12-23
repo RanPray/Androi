@@ -49,7 +49,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport, Eventlink }
+enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport, Eventlink, TaskToken }
 
 const MAXP: usize = 1 << 17;
 pub const MAXT: usize = 512;
@@ -2026,8 +2026,8 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             for i in 0..3 { keep(&mut kt.registered[i], id_of(me(), u32_at(msg, 28 + 12 * i))); }
             Reply::simple(0, &[])
         }
-        // No exception handlers: 32 null port descriptors, NDR, masksCnt 0 (after iDroid).
-        (Kobj::Host | Kobj::HostPriv, 415) | (Kobj::Task, 3414) | (Kobj::Thread, 3614) => {
+        // No exception handlers, now (get) or before (swap): 32 null port descriptors, NDR, masksCnt 0 (after iDroid).
+        (Kobj::Host | Kobj::HostPriv, 415 | 416) | (Kobj::Task, 3414 | 3415) | (Kobj::Thread, 3614 | 3615) => {
             let mut r = Reply::ports(&[0; 32], PORT_SEND);
             r.body.extend(u32s(&[0, 1, 0]));
             r
@@ -2153,17 +2153,38 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if id != 0 { k().ports[id as usize].ctx = msg.get(36..44).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap())); }
             Reply::simple(0, &[])
         }
-        // task_create_identity_token (WidgetRenderer, SpringBoard, for the memory of their pictures):
-        // a port that nothing here asks for its task.
-        (Kobj::Task, 3457) => Reply::port(kernel_port(Kobj::Voucher), PORT_SEND),
+        // task_create_identity_token: a port that names the task, for another process (Core Audio's converters give
+        // shared memory to their client this way); task_identity_token_get_task_port: the task's port again (after iDroid).
+        (Kobj::Task, 3457) => Reply::port(kernel_port_with(Kobj::TaskToken, kdata as u64), PORT_SEND),
+        (Kobj::TaskToken, 3458) => match k().tasks.get(kdata) {
+            Some(t) if t.used != 0 => Reply::port(name_in(me(), t.names[1]), PORT_SEND),
+            _ => Reply::simple(KERN_INVALID_ARGUMENT, &[]),
+        },
+        // mach_memory_entry_ownership(owner, ledger tag, flags): whose memory it counts as. Nothing is counted here, but
+        // Core Audio drops a system sound or a key's click where this fails (after iDroid).
+        (Kobj::MemEntry, 4902) => {
+            let (tag, flags) = (u32_at(msg, 48) as i32, u32_at(msg, 52));
+            Reply::simple(if flags & !3 == 0 && (-1..=5).contains(&tag) { 0 } else { KERN_INVALID_ARGUMENT }, &[])
+        }
+        // task_policy_get(flavor, room, default?): no role, no suppression, no QoS
+        (Kobj::Task, 3421) => {
+            let n = match arg(msg, 0) { 1 => 1, 3 => 16, 8 | 9 => 2, _ => 0 };
+            if n == 0 || arg(msg, 1) < n { Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
+            else { let mut b = counted(vec![0; n as usize], n); b.extend(u32s(&[arg(msg, 2)])); Reply::simple(0, &b) }
+        }
         (Kobj::Task, 3420 | 3407 | 3408 | 3242) => Reply::simple(0, &[]), // task_policy_set, suspend, resume; port attributes
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
         (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context
         #[cfg(target_arch = "aarch64")]
-        (Kobj::Thread, 3603) if kdata == me() && arg(msg, 0) == 6 => { // thread_get_state(ARM_THREAD_STATE64)
+        // thread_get_state: ARM_THREAD_STATE64, alone (6) or behind its flavor and size (1); ARM_EXCEPTION_STATE64 (7): none
+        (Kobj::Thread, 3603) if kdata == me() && matches!(arg(msg, 0), 1 | 6 | 7) => {
             let name = u32_at(msg, 8);
-            match unlocked(|| crate::run::thread::state(name)) { Ok(v) => Reply::simple(0, &counted(v.to_vec(), arg(msg, 1))), Err(e) => Reply::simple(e as i32, &[]) }
+            match unlocked(|| crate::run::thread::state(name)) {
+                Ok(v) => Reply::simple(0, &counted(match arg(msg, 0) { 1 => [&[6, 68], &v[..]].concat(), 7 => vec![0; 4], _ => v.to_vec() }, arg(msg, 1))),
+                Err(e) => Reply::simple(e as i32, &[]),
+            }
         }
+        (Kobj::Thread, 3603) => { log(&format!("androk: thread_get_state flavor {} missing", arg(msg, 0))); Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
         #[cfg(target_arch = "aarch64")]
         (Kobj::Thread, 3605 | 3606) if kdata == me() => { // thread_suspend, thread_resume
             let name = u32_at(msg, 8);
@@ -3208,6 +3229,30 @@ pub(crate) mod tests {
         let p = out.as_mut_ptr() as u64;
         assert_eq!(mach_msg([p, 3, 44, 128, reply as u64, 0, 0, 0]), 0);
         out[7]
+    }
+
+    #[test]
+    fn a_token_leads_to_its_task_and_memory_can_change_hands() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let reply = new_port();
+        let mut out = [0u32; 160];
+        let mut call = |words: &[u32]| {
+            out[..words.len()].copy_from_slice(words);
+            assert_eq!(mach_msg([out.as_mut_ptr() as u64, 3, words.len() as u64 * 4, 640, reply as u64, 0, 0, 0]), 0);
+            out
+        };
+        let token = call(&[19 | 21 << 8, 32, TASK, reply, 0, 3457, 0, 1])[7];
+        let task = call(&[19 | 21 << 8, 36, token, reply, 0, 3458, 0, 1, 1])[7];
+        assert_eq!(pid_of_task(task), Some(unsafe { libc::getpid() }));
+        let entry = entry(anon(0x4000), VM_COPY | 3).0;
+        let mut give = |tag: i32, flags: u32| call(&[19 | 21 << 8 | 1 << 31, 56, entry, reply, 0, 4902, 1, token, 0, 19 << 16, 0, 1, tag as u32, flags])[8];
+        assert_eq!([give(1, 0), give(-1, 1), give(6, 0), give(1, 4)], [0, 0, 4, 4]);
+        release_send(entry);
+        let role = call(&[19 | 21 << 8, 44, TASK, reply, 0, 3421, 0, 1, 1, 1, 0]);
+        assert_eq!(role[8..12], [0, 1, 0, 0]);
+        let old = call(&[19 | 21 << 8 | 1 << 31, 60, TASK, reply, 0, 3415, 1, reply, 0, 20 << 16, 0, 1, 2, 1, 6]);
+        assert_eq!((old[6], old[7], old[6 + 1 + 3 * 32 + 2]), (32, 0, 0));
     }
 
     #[test]
