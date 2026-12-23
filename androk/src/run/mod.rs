@@ -341,6 +341,14 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
         unsafe { (*(ctx as *mut libc::ucontext_t)).uc_mcontext.pc += 4 };
         return on_sigsys(sig, info, ctx);
     }
+    if sig == libc::SIGTRAP && unsafe { *(m.pc as *const u32) } == 0xd420_b400 {
+        let text = |at: u64| { let mut v = vec![]; 'o: for i in 0..24u64 { let Some(w) = peek(at + i * 8) else { break }; for b in w.to_le_bytes() { if b == 0 { break 'o; } v.push(b); } } String::from_utf8_lossy(&v).into_owned() };
+        let class = m.regs[19];
+        let said = match m.pc & 0xfff { 0x868 => text(m.regs[0]), 0x8c0 => text(m.regs[20] + 17), _ => String::new() };
+        if m.regs[0] != 0 { log(&format!("androk: BUNDLE {:#x}: {class:#x} (isa {:#x} data {:#x}) gives {:#x} {said:?}", m.pc, peek(class).unwrap_or(0), peek(class + 32).unwrap_or(0), m.regs[0])); }
+        unsafe { let c = &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext; c.regs[20] = c.regs[0]; c.pc += 4; }
+        return;
+    }
     if signal::fault(sig, addr, unsafe { &mut *(std::ptr::addr_of_mut!((*(ctx as *mut libc::ucontext_t)).uc_mcontext.regs) as *mut fast::Regs) }) { return; }
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
