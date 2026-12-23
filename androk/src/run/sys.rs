@@ -557,7 +557,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         // vm_protect(task, addr, size, set_maximum, protection) takes whole pages: ElleKit names the function it writes to.
         14 => {
             let from = a[1] & !(vm::PAGE - 1);
-            if unsafe { libc::mprotect(from as _, vm::round(a[1] + a[2] - from) as usize, (a[4] & 7) as i32) } == 0 { return OK; }
+            if vm::mprotect(from, vm::round(a[1] + a[2] - from), (a[4] & 7) as i32) == 0 { return OK; }
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOMEM) { 1 } else { 2 } // KERN_INVALID_ADDRESS, KERN_PROTECTION_FAILURE
         }
         16 | 24 => { // port allocate(task, right, *name), construct(task, options, context, *name)
@@ -842,13 +842,13 @@ fn mmap(a: [u64; 8]) -> R {
             // The file's code sections in this mapping; all of it where they are not known.
             let img = crate::codesign::Mapped::new(&f, false).and_then(|m| crate::macho::parse_at(&m, Some(off as u64)));
             let code: Vec<_> = img.map_or(vec![(off as u64, len)], |i| i.code.iter().filter_map(|&c| i.in_file(c)).map(|(o, n)| (o + i.base, n)).collect());
-            unsafe { libc::mprotect(at as _, len as usize, prot | libc::PROT_WRITE) };
+            vm::mprotect(at, len, prot | libc::PROT_WRITE);
             let end = len.min((st.st_size - off).max(0) as u64);
             let n: usize = code.iter().map(|&(o, n)| {
                 let (from, to) = (o.saturating_sub(off as u64), (o + n).saturating_sub(off as u64).min(end));
                 if from < to { super::rewrite(at + from, to - from, pac) } else { 0 }
             }).sum();
-            unsafe { libc::mprotect(at as _, len as usize, prot) };
+            vm::mprotect(at, len, prot);
             if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
         }
     }
@@ -1324,7 +1324,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             ok(n as u64)
         }
         73 => ok(vm::release(a[0], vm::round(a[1])) as u64),
-        74 => host(unsafe { libc::mprotect(a[0] as _, vm::round(a[1]) as usize, a[2] as i32 & 7) } as i64),
+        74 => host(vm::mprotect(a[0], vm::round(a[1]), a[2] as i32 & 7) as i64),
         // madvise: MADV_ZERO (11) promises zeroed pages, which androk does not make, so it fails and malloc clears them itself (after iDroid); other advice is a hint
         75 => match a[2] {
             11 => Err(ENOTSUP),

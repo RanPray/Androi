@@ -81,7 +81,7 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
     let changed: usize = img.code.iter().filter(|_| !done).map(|&(addr, size)| rewrite(addr + slide, size, pac)).sum();
     for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
         let a = s.vmaddr + slide;
-        unsafe { libc::mprotect(a as _, s.vmsize as usize, (s.initprot & 7) as i32) };
+        vm::mprotect(a, s.vmsize, (s.initprot & 7) as i32);
     }
     if mh == 0 { return Err("no Mach-O header mapped".into()); }
     let entry = match (img.thread_pc, img.main_off) { (Some(pc), _) => pc + slide, (None, Some(off)) => mh + off, _ => 0 };
@@ -98,9 +98,10 @@ fn patient(img: &macho::Image, slide: u64) -> bool {
         let Some(i) = crate::rewrite::check_in(words) else { return false };
         let page = (at + i as u64 * 4) & !(vm::PAGE - 1);
         unsafe {
-            libc::mprotect(page as _, 2 * vm::PAGE as usize, libc::PROT_READ | libc::PROT_WRITE);
+            // Code all the while: Android lets no app make a changed page of a file code again (SELinux, execmod).
+            if vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) != 0 { return false; }
             words[i..i + 2].copy_from_slice(&crate::rewrite::CHECK_IN_20_S);
-            libc::mprotect(page as _, 2 * vm::PAGE as usize, libc::PROT_READ | libc::PROT_EXEC);
+            vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_EXEC);
         }
         clear_cache(at + i as u64 * 4, 8);
         true

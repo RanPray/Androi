@@ -223,6 +223,10 @@ switch in Settings is on. Procursus's bootstrap has `libkrw0` without the plugin
 apt refuses every package that needs another ("Depends preferenceloader" in Sileo). `sileo.rs` installs both, and
 `sileo::complete` adds them to a set-up by 0.1.
 
+**Changing code**: Android refuses an app to make a changed page of a file executable again (SELinux, `execmod`). Keep
+PROT_EXEC while writing. The CI's machines do not refuse it: `vm::mprotect` does with `ANDROK_SELINUX` set, as in the UI test.
+A build of 0.2 stopped on every phone at its first second for this.
+
 **Memory** (`tools/ui_test.py::memory`, `b1-memory.txt`): a thread of the guest ends as one of the host
 (`thread.rs`, `androk_thread_run` and `androk_thread_back`). Until 0.2 it left two stacks of 256 KB behind. A function
 that never returns (`-> !`) frees nothing it still holds: `park` kept 3 KB each time a worker rested, and notifyd, logd and

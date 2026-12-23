@@ -209,6 +209,27 @@ fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
     ok
 }
 
+/// mprotect. With ANDROK_SELINUX set, on hosts that are no Android, it refuses what Android refuses an app: code from a
+/// file's own page that was made writable alone before. The CI sets it; without it launchd ran there and on no phone.
+pub fn mprotect(at: u64, len: u64, prot: i32) -> i32 {
+    #[cfg(not(target_os = "android"))]
+    {
+        static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let refused = |l: &str| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let Some((lo, hi)) = f[0].split_once('-').map(|(a, b)| (u64::from_str_radix(a, 16).unwrap_or(0), u64::from_str_radix(b, 16).unwrap_or(0))) else { return false };
+            lo < at + len && at < hi && f[1] == "rw-p" && f.get(5).is_some_and(|p| p.starts_with('/'))
+        };
+        if prot & libc::PROT_EXEC != 0 && *ASK.get_or_init(|| std::env::var_os("ANDROK_SELINUX").is_some())
+            && std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().any(refused)) {
+            super::log(&format!("androk: SELinux would refuse mprotect({at:#x}, {len:#x}, {prot})"));
+            unsafe { *libc::__errno_location() = libc::EACCES };
+            return -1;
+        }
+    }
+    unsafe { libc::mprotect(at as _, len as usize, prot) }
+}
+
 #[cfg(test)]
 mod tests {
     fn ranges() -> super::Ranges { super::Ranges { free: vec![], next: 1000, low: 0 } }
