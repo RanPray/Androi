@@ -110,6 +110,7 @@ fn inject(path: &str, env: &mut Vec<CString>, root: &std::path::Path) {
     if let Some(i) = env.iter().position(|e| e.to_bytes().starts_with(&value)) { value = [&env.remove(i).into_bytes()[..], b":"].concat(); }
     value.extend(format!("/var/jb/{injector}").bytes());
     env.push(CString::new(value).unwrap());
+    log(&format!("androk: tweaks go into {path}"));
 }
 
 /// One file action, worked out before the fork (the child only makes system calls).

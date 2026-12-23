@@ -225,6 +225,9 @@ pub fn fault(host: i32, addr: u64, r: &mut Regs) -> bool {
         _ => return false,
     };
     if s.signals.blocked.load(Relaxed) & 1 << (sig - 1) != 0 || ACTIONS.lock().unwrap()[sig as usize].handler <= 1 { return false; }
+    // Its handler may end it without a word (ElleKit's does, and starts without tweaks): the log has the first ones.
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    if TOLD.fetch_add(1, Relaxed) < 3 { super::log(&format!("androk: the program's own handler takes signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x}", r.pc, r.regs[30])); }
     frame(s, r, sig, taken(sig), code, addr)
 }
 

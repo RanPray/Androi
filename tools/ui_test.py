@@ -592,6 +592,7 @@ def tweaks(scr, p, n):
     ElleKit loaded it and whether its hooks work."""
     step(scr, p, f"b{n}-sileo-page", 350, 450, 60, 450, limit=8)
     step(scr, p, f"b{n}-sileo", 64, 522, quiet=10, limit=60)
+    step(scr, p, f"b{n}-sileo-no", 139, 523)  # its question about notifications: Don't Allow
     step(scr, p, f"b{n}-sileo-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-sileo-back", 60, 450, 350, 450, limit=8)
     step(scr, p, f"b{n}-settings", 351, 627, quiet=6)
@@ -620,7 +621,7 @@ def ipas(scr, p, n):
         if answer != "ok":
             continue
         settle(scr, 3, 10)
-        step(scr, p, f"b{n}-{name}", COLUMNS[spot % 4], 102 + 105 * (spot % 24 // 4), quiet=6, limit=100 if name == "retroarch" else 40)  # it unpacks its files at first
+        step(scr, p, f"b{n}-{name}", COLUMNS[spot % 4], 102 + 105 * (spot % 24 // 4), quiet=25 if name == "retroarch" else 6, limit=100)  # RetroArch unpacks its files at first, black
         step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, quiet=2, limit=8)
         spot += 1
 
