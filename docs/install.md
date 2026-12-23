@@ -72,6 +72,17 @@ Screen. Swipe up from the bottom to unlock, and again to leave an app. The volum
 while it is on screen. To change Androi's settings while iOS runs, hold the Androi icon and tap
 **Settings**. When iOS ends, Androi shows its last lines with **Back** and **Share logs**.
 
+## Updating
+
+Androi asks GitHub for a newer release at its start and once a day, and tells you with a dialog and a
+notification. **Settings › Check for updates** asks at once. **Download** opens the release's page.
+Install the new APK over the old one: iOS, your apps and settings stay. There are no releases yet, so
+until the first one the check finds nothing.
+
+If Android says that the app is *not installed* or that it *conflicts with an existing package*, the
+two APKs have different signatures: builds from before 23 December 2026 each had their own. Uninstall
+Androi once, which removes iOS too, and install the new one.
+
 ## Something went wrong
 
 **Settings › Share logs** makes one ZIP with every log. See [Troubleshooting](troubleshooting.md).

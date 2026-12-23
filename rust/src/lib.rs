@@ -18,6 +18,7 @@ pub mod prep;
 pub mod sileo;
 pub mod sound;
 pub mod ui;
+pub mod update;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -287,6 +288,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     logs::init();
     android::init(&app);
     log::info!("Android SDK {}", android::sdk());
+    update::check(false);
     // The activity came back in a process that already ran one (closed from Recents while a download
     // went on): winit allows one event loop per process, so start a fresh process.
     let event_loop = match EventLoop::builder().with_android_app(app.clone()).handle_volume_keys().build() {

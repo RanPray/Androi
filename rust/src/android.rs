@@ -72,6 +72,8 @@ pub fn cancel_download() { call_s(jni_str!("cancelDownload"), ""); }
 /// Stop: keeps the downloaded part.
 pub fn pause_download() { call_s(jni_str!("pauseDownload"), ""); }
 /// Where the downloaded firmware is.
+/// The newest release's version if it is newer than this app; empty if not, None without an answer.
+pub fn newer_version() -> Option<String> { get_s(jni_str!("newerVersion")) }
 pub fn firmware_path() -> Option<String> { get_s(jni_str!("firmwarePath")) }
 /// Opens a picked document (content URI) as a file; the caller owns the descriptor.
 pub fn open_uri(uri: &str) -> Option<std::fs::File> {

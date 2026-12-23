@@ -65,6 +65,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
 | 🟡 | **Import IPA**: apps that are not encrypted, such as open source ones | works in CI, new on phones |
 | 🟡 | **Sileo**, the rootless bootstrap, tweaks with ElleKit | works in CI, new on phones |
+| 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony, video recording | planned |
 | ❌ | Apps from the App Store: Apple encrypts them for a real device's chip | cannot run |
 | ⬜ | More firmware: other iOS versions, iPadOS | later |

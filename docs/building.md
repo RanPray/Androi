@@ -9,6 +9,11 @@ Every push builds the APK (`.github/workflows/build.yml`):
 3. androk is copied to `app/src/main/jniLibs/arm64-v8a/libandrok.so`.
 4. Gradle builds the APK. Artifact: `Androi-apk`.
 
+Android installs an update only over an app with the same signature. The repository secret
+`ANDROID_KEYSTORE` holds the signing key: a PKCS12 or JKS keystore in base64, with the alias
+`androiddebugkey` and the passwords `android`. Without it (in a fork, for example) the build still
+works, but signs with a key made for that run.
+
 A second job runs on an arm64 Linux runner (`ubuntu-24.04-arm`): androk's tests, `--selftest`,
 then a real iOS program from the ramdisk. It fetches only the ramdisk member from Apple with HTTP
 ranges (`tools/fetch-member.py`). It uploads only the logs, never Apple files.

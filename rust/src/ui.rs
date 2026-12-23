@@ -228,11 +228,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, Update }
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -295,6 +295,8 @@ pub struct Ui {
     /// Open confirmation, its fade and scale (iOS alert: 1.2 -> 1, fade only on dismiss).
     confirm: Option<Confirm>,
     shown: Confirm,
+    /// The newer version Confirm::Update names.
+    newer: String,
     dlg: Fade,
     dlg_scale: Fade,
     /// Tab bar minimised while scrolling down (0 full .. 1 compact), and the drag's progress.
@@ -331,6 +333,7 @@ impl Ui {
             prog: 0.0,
             confirm: None,
             shown: Confirm::RemoveFirmware,
+            newer: String::new(),
             dlg: Fade::new(0.0),
             dlg_scale: Fade::new(1.2),
             compact: Spring::ios(0.0, 0.8, 0.3),
@@ -440,8 +443,13 @@ impl Ui {
         let importing = crate::ipa::busy();
         if let Some(n) = crate::ipa::take_news() { self.toast = Some((n, if importing { 60.0 } else { 5.0 })); }
         if let Some(n) = crate::sileo::take_news() { self.toast = Some((n, 5.0)); }
+        if let Some(n) = crate::update::take_news() { self.toast = Some((n, 5.0)); }
+        // Not over iOS, the setup or another question.
+        if self.confirm.is_none() && matches!(self.screen, Screen::Main | Screen::Panel) {
+            if let Some(v) = crate::update::take_found() { self.newer = v; self.toast = None; self.ask(Confirm::Update); }
+        }
         self.time += dt;
-        let mut moving = importing | crate::sileo::step().is_some() | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
+        let mut moving = importing | crate::update::busy() | crate::sileo::step().is_some() | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
         moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);
         if self.trans.x >= 0.999 { self.prev = None; }
         // Lens lift: held at least 0.22 s, and dropped only once the lens is near its slot.
@@ -603,6 +611,10 @@ impl Ui {
                 if let Some(d) = crate::android::native_dir() { crate::sileo::install(std::path::PathBuf::from(d).join("libandrok.so"), crate::android::fetch_file); }
             }
             Confirm::RemoveSileo => crate::sileo::remove(),
+            Confirm::Update => {
+                #[cfg(target_os = "android")]
+                crate::android::open_url(crate::update::PAGE);
+            }
             Confirm::NewSerial => {
                 let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
                 let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
@@ -674,6 +686,7 @@ impl Ui {
                 println!("{summary}\n{}", crate::logs::path().display());
             }
             Action::RedoSetup => { self.scroll[PAGE_SETUP].y = 0.0; self.nav(Screen::Setup(0), self.tab, Nav::Fade); }
+            Action::CheckUpdate => { self.toast("Asking GitHub…"); crate::update::check(true); }
             Action::Source => {
                 #[cfg(target_os = "android")]
                 crate::android::open_url("https://github.com/RanPray/Androi");
@@ -875,6 +888,7 @@ impl Ui {
         y = self.group(d, x, y, w, "SILEO", &sileo);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
+            Row::Value("download", "Check for updates", crate::VERSION.into(), Action::CheckUpdate),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
         d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", crate::VERSION));
@@ -1351,6 +1365,7 @@ impl Ui {
         ]);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
+            Row::Value("download", "Check for updates", crate::VERSION.into(), Action::CheckUpdate),
             Row::Value("refresh-cw", "Run setup again", String::new(), Action::RedoSetup),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
@@ -1468,7 +1483,10 @@ impl Ui {
     /// iOS 27 alert: scales 1.2 -> 1 while fading in over 0.404 s; dismissal only fades.
     fn dialog(&mut self, d: &mut Draw) {
         let k = self.dlg.value().clamp(0.0, 1.0);
+        let newer = format!("Androi {} is out", self.newer);
+        let update = self.shown == Confirm::Update;
         let (title, msg, yes) = match self.shown {
+            Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
             Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
@@ -1499,13 +1517,14 @@ impl Ui {
         }
         let bw = (w - 48.0) / 2.0;
         let by = oy + h - 64.0;
-        for (i, (label, c, a)) in [("Cancel", INK, Action::CloseDialog), (yes, RED, Action::Yes)].into_iter().enumerate() {
+        let main = if update { GREEN } else { RED };
+        for (i, (label, c, a)) in [(if update { "Later" } else { "Cancel" }, INK, Action::CloseDialog), (yes, main, Action::Yes)].into_iter().enumerate() {
             let bx0 = (self.w - w) / 2.0 + 18.0 + i as f32 * (bw + 12.0);
             if self.confirm.is_some() { self.hit(bx0, by, bw, 46.0, a); }
             let p = self.pressed(a);
             let g = press_scale(bw, 46.0, p) * sc;
             let (bcx, bcy) = (cx + (bx0 + bw / 2.0 - cx) * sc, at(by + 23.0));
-            let st = if i == 1 { GlassStyle::tinted(RED, 0.3) } else { GlassStyle::tinted(0xFFFFFF, 0.1) };
+            let st = if i == 1 { GlassStyle::tinted(main, 0.3) } else { GlassStyle::tinted(0xFFFFFF, 0.1) };
             d.glass_top(bcx - bw * g / 2.0, bcy - 23.0 * g, bw * g, 46.0 * g, 23.0 * g, GlassStyle { press: p.clamp(0.0, 1.0), ..st });
             d.text_center(Layer::Top, bcx, bcy - 9.5 * sc, 15.5 * sc, FontW::Bold, rgba(c, 1.0), label);
         }

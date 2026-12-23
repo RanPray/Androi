@@ -126,6 +126,7 @@ jobs:
 
       - name: Build release APK
         run: |
+          java app/src/main/java/com/androi/Version.java
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
 

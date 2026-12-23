@@ -101,6 +101,11 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 10));
     }
 
+    /** A newer release's version, "" when there is none, null when GitHub did not answer. */
+    public String newerVersion() {
+        try { return Updates.newer(this); } catch (Exception e) { return null; }
+    }
+
     /** Starts the firmware download, or goes on from where Stop left it. */
     public void startDownload(String url) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -228,7 +233,7 @@ public class MainActivity extends NativeActivity {
     }
 
     @Override
-    protected void onCreate(android.os.Bundle b) { super.onCreate(b); takeShortcut(getIntent()); }
+    protected void onCreate(android.os.Bundle b) { super.onCreate(b); takeShortcut(getIntent()); Updates.schedule(this); }
 
     @Override
     protected void onNewIntent(Intent i) { super.onNewIntent(i); takeShortcut(i); }
