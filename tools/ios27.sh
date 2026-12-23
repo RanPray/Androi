@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rounds start with a push that changes this file; see .github/workflows/ios27.yml.
+# A push that changes this file starts a job with a fresh system; see .github/workflows/ios27.yml.
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   old=$(git rev-parse HEAD)
