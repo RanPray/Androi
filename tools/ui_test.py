@@ -136,7 +136,8 @@ class Screen:
 def kept(n):
     """What iOS keeps for its next start: the app database and the icons, with their sizes and times."""
     lines = []
-    for d in glob.glob(f"{ROOT}/private/var/containers/Shared/SystemGroup/*lsd*") + glob.glob(f"{ROOT}/private/var/mobile/Library/Caches/com.apple.*con*"):
+    for d in glob.glob(f"{ROOT}/private/var/containers/Shared/SystemGroup/*lsd*") + [os.path.dirname(f) for data in ("mobile/Containers/Data/InternalDaemon", "containers/Data/System")
+            for f in glob.glob(f"{ROOT}/private/var/{data}/*/Library/Caches/com.apple.LaunchServices*")][:1]:
         for at, _, files in os.walk(d):
             sizes = [(f, os.lstat(os.path.join(at, f))) for f in sorted(files)]
             lines.append(f"{os.path.relpath(at, ROOT)}: {len(files)} files, {sum(s.st_size for _, s in sizes)} bytes")
