@@ -1,6 +1,6 @@
 # iOS 27 on Androi: what the firmware needs
 
-Notes for 0.3, read out of Apple's file. Nothing here is built yet. Compared with iOS 18.7.2 (22H124) for the
+Notes for 0.3, read out of Apple's file and seen in CI. Not in a release yet. Compared with iOS 18.7.2 (22H124) for the
 iPhone XR, which Androi runs now.
 
 | | |
@@ -45,9 +45,8 @@ the same masks over 79 million words of 18.7.2 show what is only data that looks
 - `run/cache.rs` (`x1_prepare`) does it once for the files and writes the gaps' code into `.androk-rooms`. It changes only sections
   that hold instructions: a constant can look like one. Tried on six of the 81 files.
 - Programs outside the cache get the same as they are mapped (`run/mod.rs`, `x1_rewrite`), with the longer pieces right after them.
-  Libraries that `dyld` maps itself too (`x1_library`); not run yet.
-- First run: iOS 27's own `dyld` starts `backboardd`, reads its load commands and ends with "Library not loaded: … no dyld cache".
-  That is right, as the cache (6.3 GB) was not there. Next is a CI job that has it.
+  Libraries that `dyld` maps itself too (`x1_library`).
+- The whole cache is prepared in 37 seconds in the CI, once.
 - Without pointer authentication everywhere (`pac = false`, as on phones that lack it) nothing has to match the new signatures,
   which also hold the address of the code.
 - Six samples (3.1 million words), disassembled whole, show no other new kind. SVE, SME, `bc.cond` and the memory copy
@@ -95,9 +94,23 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 - Something that runs the model. There is no Neural Engine; open whether Core ML takes the CPU or the GPU instead, and how long it needs.
 - The phone's motion. On 18.7.2 the log is still full of `CLIoHidInterface Could not set all properties`.
 
+## Seen in the CI
+
+`.github/workflows/ios27.yml` starts it under androk on the GPU's path (lavapipe), then tries each next commit within minutes.
+
+- `launchd`, `backboardd` and `SpringBoard` run, and the Apple logo is drawn: 887 programs started in ten minutes.
+- The hash tree of the sealed system image is SHA3-256 (hash type 0x106), not SHA-256.
+- `cc_fips_test` checks the CPU's new instructions, and its failure ends the boot ("boot task failure: fips"). It is left out.
+- The state of a screen swap is at least 0x830 bytes and its surface ids lie 0x40 further on (0xd8) than in 18.7.2.
+- For a display with extended colours the frame is `b3a8`: 10 bits a colour, the alpha in a plane of its own. A patch gives `BGRA`.
+- The words changed in the cache are in `CODE_27` of `androk/src/run/cache.rs`, each with its reason.
+- `cloudd` and `fileindexerd` ended again and again and stay off (`OFF_27` in `rust/src/ios.rs`), as in iDroid.
+- Open: `nsurlsessiond` ends as a download is completed: it gets no path for the file.
+
 ## In which order
 
 1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it: done.
-2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up.
+2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up: done.
 3. New calls and messages as the log asks for them; the lists of services.
-4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)).
+4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)): the app's part is
+   written, the screen stops at the logo.
