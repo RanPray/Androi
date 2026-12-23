@@ -4,13 +4,15 @@
 //! IOMobileFramebuffer's SwapEnd only queues the picture here, as a phone's framebuffer driver
 //! does; a thread of the compositor's process has the GPU's host show it. iOS 18.7.2's compositor
 //! draws into two surfaces in turn and leaves the waiting to the driver, so the next SwapEnd waits
-//! until the picture before it is off its surface.
+//! until the picture before it is off its surface. iOS 27's names a shared event of the GPU's to wait for (the
+//! picture is drawn) and one to signal (its surface is off the glass) with each swap, and waits for the second itself.
 //!
 //! Each swap shown is reported back ("Presentation_time", by a data queue, client type 3): the
 //! compositor's timer keeps to the screen's refresh by it. The time told is when Android's
 //! compositor took the picture, a lead before the panel lit it: that is the deadline iOS's frames
 //! have to meet.
 
+use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -86,21 +88,26 @@ fn mach_of(ns: u64) -> u64 { let (n, m) = (now_ns(), mach_now()); if n > ns { m.
 fn ns_of(mach: u64) -> u64 { let (n, m) = (now_ns(), mach_now()); if m > mach { n.saturating_sub((m - mach) * 125 / 3) } else { n + (mach - m) * 125 / 3 } }
 
 /// A swap as SwapEnd gave it, at `given` (ns); `asked`: the presentation time it asks for (mach).
-struct Swap { id: u32, surface: u32, asked: u64, given: u64 }
-struct Queue { started: bool, next: Option<Swap>, busy: bool }
-static QUEUE: Mutex<Queue> = Mutex::new(Queue { started: false, next: None, busy: false });
+/// `waits`, `signals`: the events it names and their values.
+struct Swap { id: u32, surface: u32, asked: u64, given: u64, waits: Vec<(u64, u64)>, signals: Vec<(u64, u64)> }
+struct Queue { started: bool, next: VecDeque<Swap>, busy: bool }
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { started: false, next: VecDeque::new(), busy: false });
+/// How long a swap waits for its picture before it is shown as it is (ms).
+const PICTURE_WAIT: u64 = 1000;
 static CHANGED: Condvar = Condvar::new();
 
 /// SwapEnd: queues the surface for the screen. Without the kernel lock: it can wait.
-pub fn swap_end(id: u32, surface: u32, asked: u64) {
-    if !iosurface::retain(surface) { return; }
+pub fn swap_end(id: u32, surface: u32, asked: u64, waits: Vec<(u64, u64)>, signals: Vec<(u64, u64)>) {
+    let events = !waits.is_empty() || !signals.is_empty();
+    let surface = if iosurface::retain(surface) { surface } else if events { 0 } else { return };
     info().ask(id, asked);
     note_rate(asked, now_ns());
     let mut q = QUEUE.lock().unwrap();
     if !q.started { q.started = true; std::thread::Builder::new().name("display-swap".into()).spawn(show_swaps).unwrap(); }
     // Past the time a picture may take (the host's own wait is 50 ms) the compositor goes on.
-    let (mut q, _) = CHANGED.wait_timeout_while(q, Duration::from_millis(100), |q| q.next.is_some() || q.busy).unwrap();
-    let late = q.next.replace(Swap { id, surface, asked, given: now_ns() });
+    if !events { q = CHANGED.wait_timeout_while(q, Duration::from_millis(100), |q| !q.next.is_empty() || q.busy).unwrap().0; }
+    let late = if events { None } else { q.next.pop_back_if(|s| s.waits.is_empty() && s.signals.is_empty()) };
+    q.next.push_back(Swap { id, surface, asked, given: now_ns(), waits, signals });
     drop(q);
     if let Some(s) = late { iosurface::release(s.surface); }
     CHANGED.notify_all();
@@ -127,15 +134,17 @@ fn note_rate(asked: u64, now: u64) {
 fn show_swaps() {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) }; // this thread
     let (mut on_host, mut held) = (false, 0);
+    let mut owed = vec![]; // the signals of the swap on the glass
     loop {
-        let s = {
-            let mut q = CHANGED.wait_while(QUEUE.lock().unwrap(), |q| q.next.is_none()).unwrap();
+        let mut s = {
+            let mut q = CHANGED.wait_while(QUEUE.lock().unwrap(), |q| q.next.is_empty()).unwrap();
             q.busy = true;
-            q.next.take().unwrap()
+            q.next.pop_front().unwrap()
         };
         let not_before = info().not_before(&s);
-        let shown = if gpu::present() { gpu::present_surface(s.surface, s.given, period(), s.id, not_before) } else { None };
+        let shown = put(&mut s, not_before, on_host && owed.is_empty());
         match shown {
+            _ if s.surface == 0 => {}
             Some(copied) => {
                 on_host = true;
                 if not_before != 0 && copied { info().pace.returned(s.id, now_ns()); }
@@ -149,10 +158,32 @@ fn show_swaps() {
         if shown.is_none() || info().untold { tell(Shown { swap: s.id, glass: 0, lead: 0, age: 0, transit: 0 }); }
         // A surface the host shows itself is on the glass until the next one.
         let kept = if shown == Some(false) { s.surface } else { 0 };
+        for (e, value) in std::mem::replace(&mut owed, std::mem::take(&mut s.signals)) { gpu::event_signal(e, value); }
+        if kept == 0 { for (e, value) in owed.drain(..) { gpu::event_signal(e, value); } }
         for id in [std::mem::replace(&mut held, kept), if kept == 0 { s.surface } else { 0 }] { if id != 0 { iosurface::release(id); } }
         QUEUE.lock().unwrap().busy = false;
         CHANGED.notify_all();
     }
+}
+
+/// Has the host show the swap once its picture is drawn, as gpu::present_surface. `alone`: no swap before it has a
+/// signal left, so the host may give this one's itself (the swap then has none any more).
+fn put(s: &mut Swap, not_before: u64, alone: bool) -> Option<bool> {
+    if !gpu::present() { return None; }
+    if let (true, [wait], [signal]) = (alone && s.surface != 0, &s.waits[..], &s.signals[..]) {
+        match gpu::swap(s.surface, s.given, period(), s.id, not_before, *wait, PICTURE_WAIT, *signal) {
+            gpu::Swapped::Separate => {}
+            gpu::Swapped::Panel => return None,
+            gpu::Swapped::Held => return Some(false),
+            gpu::Swapped::Copied => return Some(true),
+            gpu::Swapped::Released => { s.signals.clear(); return Some(true); }
+        }
+    }
+    for &(e, value) in &s.waits {
+        if !gpu::event_wait(e, value, PICTURE_WAIT) { crate::ipc::log(&format!("androk: swap {} is shown before its event {e} reached {value}", s.id)); }
+    }
+    if s.surface == 0 { return Some(true); }
+    gpu::present_surface(s.surface, s.given, period(), s.id, not_before)
 }
 
 /// A surface's own pages to the app's view. shortcut: 32-bit pixels only; convert the others when iOS shows one

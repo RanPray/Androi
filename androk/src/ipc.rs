@@ -49,7 +49,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport, Eventlink, TaskToken }
+enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport, Eventlink, TaskToken, IoEvent }
 
 const MAXP: usize = 1 << 17;
 pub const MAXT: usize = 512;
@@ -79,7 +79,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], dyld: [u64; 2], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32, costs: [crate::jetsam::Cost; crate::jetsam::COSTS] }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32, gone_events: [u64; 512], costs: [crate::jetsam::Cost; crate::jetsam::COSTS] }
 /// The last battery reading (none while `readings` is 0).
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report }
@@ -219,6 +219,8 @@ fn sweep_ports() -> u32 {
             freed += 1;
             if p.kobj == Kobj::IoSurface { crate::iosurface::port_gone(p.kdata as u32); }
             if p.kobj == Kobj::Eventlink { end_link(id as u32); }
+            // shortcut: past 512 names the host keeps the events until it ends
+            if let (Kobj::IoEvent, Some(e)) = (p.kobj, k.gone_events.iter_mut().find(|e| **e == 0)) { *e = p.kdata; }
             if p.kobj == Kobj::MemEntry { k.entries[p.kdata as usize].port = 0; } // collect takes its pages back
         }
     }
@@ -727,11 +729,12 @@ fn kernel_port_with(kind: Kobj, data: u64) -> u32 {
     let key = (kind as u8, data);
     let mut seen = SEEN.lock().unwrap();
     let seen = seen.get_or_insert_with(HashMap::new);
+    let own = matches!(kind, Kobj::IoIterator | Kobj::IoEvent); // one of a kind, never looked up again
     let id = match seen.get(&key) {
-        Some(&id) if kind != Kobj::IoIterator && { let p = &k().ports[id as usize]; p.used != 0 && p.kobj == kind && p.kdata == data } => id,
+        Some(&id) if !own && { let p = &k().ports[id as usize]; p.used != 0 && p.kobj == kind && p.kdata == data } => id,
         _ => {
             let id = new_id(kind, data, -1);
-            if kind != Kobj::IoIterator { seen.insert(key, id); }
+            if !own { seen.insert(key, id); }
             if kind == Kobj::IoSurface { crate::iosurface::port_made(data as u32); } // held for as long as the port lives (sweep_ports)
             id
         }
@@ -847,6 +850,10 @@ pub fn surfaces() -> &'static mut crate::iosurface::Table { &mut k().surfaces }
 pub fn surface_port(id: u32) -> u32 { kernel_port_with(Kobj::IoSurface, id as u64) }
 /// The surface a port of this task stands for. The caller holds the lock (serve).
 pub fn surface_of_port(name: u32) -> Option<u32> { match kobject(me(), name) { Some((Kobj::IoSurface, id)) => Some(id as u32), _ => None } }
+/// The shared event a port of this task stands for (gpu.rs). The caller holds the lock (serve).
+pub fn event_of_port(name: u32) -> Option<u64> { match kobject(me(), name) { Some((Kobj::IoEvent, e)) => Some(e as u64), _ => None } }
+/// The shared events whose ports nobody holds any more, once: the host is yet to hear of them.
+pub fn gone_events() -> Vec<u64> { let _g = lock(); k().gone_events.iter_mut().map(std::mem::take).filter(|&e| e != 0).collect() }
 /// The registry node and type of a user client's port (iokit_user_client_trap).
 /// Without the lock, as every IOSurface call asks it: this task's name holds the port.
 pub fn connection(name: u32) -> Option<(usize, u32)> {
@@ -2142,6 +2149,10 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             Reply::simple(r, &[])
         }
         (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
+        // io_connect_add_client: the GPU bundle asks whether a port it was handed is a shared event's.
+        (Kobj::IoConnect, 2820) => Reply::simple(if event_of_port(first_port(msg)).is_some() { 0 } else { crate::iokit::BAD_ARGUMENT }, &[]),
+        (Kobj::IoEvent, 2816) => Reply::simple(0, &[]), // io_service_close
+        (Kobj::IoEvent, 2865) => { let o = crate::iokit::event_call(kdata as u64, data_of(msg)); Reply::simple(o.ret, if o.ret == 0 { &o.data } else { &[] }) }
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
         (Kobj::Task, 4817 | 3825) => make_entry(kdata, msg), // _mach_make_memory_entry, mach_make_memory_entry_64
         // mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
@@ -2338,6 +2349,7 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
             Obj::Entry(i) => kernel_port_with(Kobj::IoEntry, i as u64),
             Obj::Iter(v) => { iters.push((v, 0)); kernel_port_with(Kobj::IoIterator, iters.len() as u64 - 1) }
             Obj::Connect(n, t) => kernel_port_with(Kobj::IoConnect, n as u64 | (t as u64) << 32),
+            Obj::Event(e) => kernel_port_with(Kobj::IoEvent, e),
         };
         if let Some(n) = watched { watch_service(n, id_of(me(), first_port(msg)), id_of(me(), name), id == 2869, data_of(msg)); }
         body.extend(u32s(&[name, 0, PORT_SEND << 16]));
@@ -3154,6 +3166,27 @@ pub(crate) mod tests {
         sweep_ports();
     }
     fn has(e: &Entry) -> bool { let _g = lock(); k().entries.iter().any(|x| x.serial == e.serial) }
+
+    #[test]
+    fn a_shared_events_port_is_known_until_nobody_holds_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (a, b, gpu) = { let _g = lock(); (kernel_port_with(Kobj::IoEvent, 71), kernel_port_with(Kobj::IoEvent, 72), kernel_port_with(Kobj::IoConnect, 1)) };
+        assert_eq!((event_of_port(a), event_of_port(b), event_of_port(gpu)), (Some(71), Some(72), None));
+        // io_connect_add_client says which port is an event's.
+        let asked = |port: u32| {
+            let _g = lock();
+            let r = serve(Kobj::IoConnect, 1, 0, 0, 2820, bytemuck(&[COMPLEX, 0, 0, 0, 0, 2820, 1, port, 0, 0]));
+            get32(&r, 32)
+        };
+        assert_eq!((asked(a), asked(gpu)), (0, crate::iokit::BAD_ARGUMENT as u32));
+        release_send(a);
+        forget_ports();
+        assert_eq!((gone_events(), gone_events()), (vec![71], vec![]));
+        release_send(b);
+        forget_ports();
+        gone_events();
+    }
 
     #[test]
     fn memory_entry_outlives_one_holders_release() {

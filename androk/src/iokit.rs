@@ -440,7 +440,7 @@ pub fn match_all(m: &V) -> Vec<usize> { (0..reg().len()).filter(|&i| matches(i, 
 /// What a request on an IOKit port asks the IPC layer to send back.
 pub struct Out { pub ret: i32, pub ports: Vec<Obj>, pub ool: Option<Vec<u8>>, pub data: Vec<u8> }
 /// An object a reply hands out: a registry entry, an iterator over entries, a user client.
-pub enum Obj { Null, Entry(usize), Iter(Vec<usize>), Connect(usize, u32) }
+pub enum Obj { Null, Entry(usize), Iter(Vec<usize>), Connect(usize, u32), Event(u64) }
 impl Out {
     fn ok() -> Out { Out { ret: 0, ports: vec![], ool: None, data: vec![] } }
     fn err(r: i32) -> Out { Out { ret: r, ..Out::ok() } }
@@ -454,7 +454,7 @@ impl Out {
 }
 
 const NOT_FOUND: i32 = 0xe00002f0u32 as i32;
-const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
+pub const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
 const NO_RESOURCES: i32 = 0xe00002beu32 as i32;
 const IPC_ERROR: i32 = 0xe00002bfu32 as i32;
 const NO_SPACE: i32 = 0xe00002dbu32 as i32;
@@ -607,6 +607,10 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             let t = data_of_open(d);
             log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
             if reg()[n].cls.starts_with("IO80211") { return Out::err(UNSUPPORTED); } // the Wi-Fi card has its ioctls (wifi.rs)
+            if reg()[n].cls == "RgfxAccelerator" && t == crate::gpu::RGSE {
+                let Some(e) = crate::ipc::unlocked(crate::gpu::event_open) else { return Out::err(UNSUPPORTED) };
+                return Out::port(Obj::Event(e)).u32(0);
+            }
             if reg()[n].cls == "RgfxAccelerator" { let r = crate::ipc::unlocked(|| crate::gpu::open(t)); if r != 0 { return Out::err(r); } }
             Out { ret: 0, ports: vec![Obj::Connect(n, t)], ool: None, data: 0u32.to_le_bytes().to_vec() }
         }),
@@ -644,6 +648,18 @@ fn prop_reply(buf_call: bool, bytes: Vec<u8>, rd: &mut Rd) -> Out {
     }
     let n = bytes.len() as u32;
     Out { ool: Some(bytes), ..Out::ok() }.u32(n)
+}
+
+/// io_connect_method on a shared event's port (gpu.rs).
+pub fn event_call(name: u64, d: &[u8]) -> Out {
+    let mut rd = Rd { d, p: 0 };
+    let (sel, scalars, _) = (rd.u32(), rd.scalars(), rd.inband());
+    let _ool_in = (rd.u64(), rd.u64());
+    let (_, n) = (rd.u32(), rd.u32().min(16));
+    let mut out = vec![0u64; n as usize];
+    let r = crate::ipc::unlocked(|| crate::gpu::event_method(name, sel, &scalars, &mut out));
+    if r != 0 { crate::ipc::log(&format!("androk: GPU event {name} method {sel}: {r:#x}")); return Out::err(r); }
+    out.into_iter().fold(Out::ok().inband(&[]).u32(n), Out::u64).u64(0)
 }
 
 /// io_connect_method(selector, scalars, inband, ool in, out counts, ool out) of a user client.
@@ -757,12 +773,17 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             crate::panel::SWAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::panel::serve(); // touches come over it, also when no frame does
             let mut layers = (1..=4).map(|l| w(ids + 4 * l)).filter(|&id| id != 0);
-            if let Some(id) = layers.next() {
+            // Its 5 slots of events: the values to wait for and to signal, and the events' ports (after iDroid).
+            let v = |o: usize| w(o) as u64 | (w(o + 4) as u64) << 32;
+            let events = |ports: usize, values: usize| (0..5).filter_map(|i| Some((crate::ipc::event_of_port(w(ports + ids - 0x98 + 4 * i))?, v(values + 8 * i)))).collect::<Vec<_>>();
+            let (waits, signals) = (events(0x2a8, 0x50), events(0x2bc, 0x78));
+            let first = layers.next();
+            if first.is_some() || !waits.is_empty() || !signals.is_empty() {
                 if layers.next().is_some() {
                     static SAID: std::sync::Once = std::sync::Once::new();
                     SAID.call_once(|| log("androk: a swap of several layers: only the first is shown"));
                 }
-                crate::ipc::unlocked(|| crate::display::swap_end(w(ids), id, w(0) as u64 | (w(4) as u64) << 32));
+                crate::ipc::unlocked(|| crate::display::swap_end(w(ids), first.unwrap_or(0), v(0), waits, signals));
             }
         }
         // The frame info (display.rs): a value's name, the values wanted, on or off. No names without the GPU's

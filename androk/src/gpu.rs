@@ -6,8 +6,8 @@
 //! the blocks of the device's region it hands out into the caller's window.
 //! The IOSurfaces' memory is the host's too (surface_ram), so the GPU works on them in place.
 //! A port of iDroid's kernel/gpu.cpp (GPL-3.0) host path; the wire is its kernel/gpu_link.h.
-//! shortcut: no shared events across processes ('RGSE'): iOS 18.7.2's CoreAnimation has them off
-//! (CADeviceUseSharedEvents); add them for an iOS that opens that client.
+//! Shared events across processes and with the display ('RGSE'): iOS 27's compositor waits for them before
+//! it draws into a surface again; iOS 18.7.2's has them off (CADeviceUseSharedEvents).
 
 use std::collections::BTreeMap;
 use std::os::fd::RawFd;
@@ -20,9 +20,16 @@ const HELLO: u32 = 1;
 const OPEN: u32 = 2;
 const ATTACH: u32 = 3;
 const METHOD: u32 = 4;
+const EVENT_PORT: u32 = 5;
+const EVENT_EXPORT: u32 = 6;
+const EVENT_IMPORT: u32 = 7;
+const EVENT_UNNAME: u32 = 8;
+const EVENT_WAIT: u32 = 9;
+const EVENT_SIGNAL: u32 = 10;
 const PRESENT: u32 = 11;
 const SURFACE_RAM: u32 = 12;
 const SURFACE_LOCK: u32 = 13;
+const SWAP: u32 = 15;
 const SHOWN: u32 = 16;
 const FRAME_THREAD: u32 = 17;
 const SURFACE_POLL: u32 = 18;
@@ -31,6 +38,7 @@ const RECORD_MAGIC: u32 = 0x56444749; // "IGDV"
 const WIRE_VERSION: u32 = 3;
 
 pub const RGFX: u32 = 0x52474658; // 'RGFX': the bundle's own client
+pub const RGSE: u32 = 0x52475345; // 'RGSE': a shared event's port, a kernel object of its own (ipc.rs, Kobj::IoEvent)
 const IOGPU_DEVICE: u32 = 1;
 const SEL_OPEN_CONTEXT: u32 = 0x100;
 const SEL_FREE: u32 = 0x102;
@@ -264,6 +272,42 @@ pub fn released_surfaces(ids: &[u32]) -> u64 {
 pub fn present_surface(id: u32, since: u64, period: u64, swap: u32, not_before: u64) -> Option<bool> {
     let (rp, _) = plain(PRESENT, &[id as u64, since, period, swap as u64, not_before], 1)?;
     (rp.result == 0).then_some(rp.out[0] == 1)
+}
+
+/// A new shared event's port: the host's name for it, None where the device makes none.
+pub fn event_open() -> Option<u64> {
+    for gone in crate::ipc::gone_events() { plain(EVENT_UNNAME, &[gone], 0); }
+    plain(EVENT_PORT, &[], 1).filter(|(rp, _)| rp.result == 0 && rp.out[0] != 0).map(|(rp, _)| rp.out[0])
+}
+
+/// A call on the event port `name`: Export (10) names the caller's event by it, Import (11) makes the caller
+/// an event of its own of it. In: the context, the event's id, its listen queue's. Out: the device's status, and for Import the value.
+pub fn event_method(name: u64, sel: u32, inp: &[u64], out: &mut [u64]) -> i32 {
+    let (op, n) = match sel { 10 => (EVENT_EXPORT, 1), 11 => (EVENT_IMPORT, 2), _ => return UNSUPPORTED };
+    if inp.len() != 3 || out.len() != n { return UNSUPPORTED; }
+    if me().opens == 0 { return BAD_ARGUMENT; }
+    let Some((fd, generation)) = device().and_then(take) else { return NOT_READY };
+    let r = exchange(fd, &request(op, 0, 0, 0, 4, n, 0, 0, &[name, inp[0], inp[1], inp[2]]), &[]);
+    give(fd, generation, r.is_some());
+    let Some((rp, _)) = r else { return ABORTED };
+    out.copy_from_slice(&rp.out[..n]);
+    rp.result
+}
+
+/// The display's part in a swap: waits up to `ms` until the event is at least `value`, or sets it to `value`.
+pub fn event_wait(name: u64, value: u64, ms: u64) -> bool { plain(EVENT_WAIT, &[name, value, ms], 1).is_some_and(|(rp, _)| rp.result == 0) }
+pub fn event_signal(name: u64, value: u64) { plain(EVENT_SIGNAL, &[name, value], 0); }
+
+/// What became of `swap`: the host waits, shows and signals in one request.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Swapped { Separate, Panel, Held, Copied, Released }
+/// present_surface with an event to wait for and one to signal once the surface is off the glass (name, value).
+pub fn swap(id: u32, since: u64, period: u64, swap: u32, not_before: u64, wait: (u64, u64), ms: u64, signal: (u64, u64)) -> Swapped {
+    match plain(SWAP, &[id as u64, since, period, wait.0, wait.1, ms, signal.0, signal.1, swap as u64, not_before], 1) {
+        Some((rp, _)) if rp.result != 0 => Swapped::Separate,
+        Some((rp, _)) => match rp.out[0] { 0 | 1 => Swapped::Separate, 3 => Swapped::Held, 4 => Swapped::Copied, 5 => Swapped::Released, _ => Swapped::Panel },
+        None => Swapped::Panel, // the host is gone
+    }
 }
 
 /// A swap the screen has shown: on the glass at `glass` (CLOCK_MONOTONIC ns), taken by Android's
