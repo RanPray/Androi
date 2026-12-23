@@ -699,15 +699,16 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     match (cls, sel) {
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
-        // An error without one, as XNU: backboardd takes an empty answer for the last one it got, and ElleKit, which
-        // asks this for the volume key, took the ring switch for it and left every tweak out.
+        // An error without one, as XNU: backboardd takes an empty answer for the last one it got.
         ("IOHIDEventDriver", 2) => {
             obytes = crate::hid::now_at(&reg()[n].name, scalars.first().copied().unwrap_or(0), &inband);
             if obytes.is_empty() { return Out::err(NO_EVENT); }
             obytes.truncate(inband_out as usize);
         }
-        // aks_get_lock_state: no passcode (2), unlocked since boot (4).
-        ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
+        ("AppleKeyStore", 3 | 5 | 7 | 8 | 9 | 15 | 17 | 32 | 35 | 42) => match crate::passcode::call(sel, &scalars) {
+            Ok((n, b)) => { if let Some(s) = oscal.first_mut() { *s = n; } obytes = b; }
+            Err(e) => return Out::err(e),
+        },
         // aks_wrap_key: no SEP keeps the class keys here; a wrapped key is the key in an
         // envelope (magic 'IDKW', class) that only unwraps as that class (iDroid's way).
         ("AppleKeyStore", 10) if !inband.is_empty() && inband.len() <= 64 => {
@@ -724,9 +725,6 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             if !ok || (inband_out as usize) < inband.len() - 8 { return Out::err(BAD_ARGUMENT); }
             obytes = inband[8..].to_vec();
         }
-        // aks_get_device_state (17), aks_get_extended_device_state (35): a DER SET with "sls" (lock
-        // state) 3, disabled: no passcode. SpringBoard takes zeroes (state 0) for a phone with one.
-        ("AppleKeyStore", 17 | 35) => obytes = vec![0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3],
         // The panel, as iBoot leaves it: the XR's 828 x 1792 at 326 ppi, on, the main display.
         ("IOMobileFramebufferShim", 8) => { if oscal.len() >= 2 { oscal[0] = 828; oscal[1] = 1792; } }
         ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }

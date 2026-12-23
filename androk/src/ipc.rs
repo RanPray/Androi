@@ -74,15 +74,21 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, net: crate::net::Shared }
-/// The last battery reading (none while `readings` is 0) and who is told of a new one.
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared }
+/// The last battery reading (none while `readings` is 0).
 #[repr(C)]
-struct Battery { readings: u32, last: crate::battery::Report, clients: [BatteryClient; 64] }
-/// `wake`: the notification port; `notifier`: the iterator port the client holds while interested,
-/// with its data (0: a free slot); `task`, `pid`: whose they are.
+struct Battery { readings: u32, last: crate::battery::Report }
+/// Who is told of a change of an IOKit service (`node`). `wake`: the notification port; `notifier`: the iterator
+/// port the client holds while interested, with its data (0: a free slot); `task`, `pid`: whose they are.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct BatteryClient { wake: u32, notifier: u32, data: u64, task: u32, pid: i32, refs: [u64; 8] }
+struct Watcher { node: u32, wake: u32, notifier: u32, data: u64, task: u32, pid: i32, refs: [u64; 8] }
+impl Watcher {
+    fn there(&self) -> bool {
+        let (n, w, t) = (&k().ports[self.notifier as usize], &k().ports[self.wake as usize], &k().tasks[self.task as usize]);
+        self.notifier != 0 && t.used != 0 && t.pid == self.pid && w.used != 0 && w.recv_task == self.task as i32 && n.used != 0 && n.kobj == Kobj::IoIterator && n.kdata == self.data
+    }
+}
 const _: () = assert!(0x1000 + std::mem::size_of::<Kernel>() < 64 << 20); // below the arena's allocations
 /// A memory entry: [off, off + size) of the kernel memory file, inside the run of pages it came with
 /// (shm::alloc_pages), which other entries may stand for too. `serial`: the run's, never used
@@ -1112,31 +1118,37 @@ pub fn battery() -> Option<crate::battery::Report> {
     std::env::var("ANDROI_BATTERY").ok().and_then(|s| crate::battery::parse(&s))
 }
 
-/// A new reading: kept, and told to every client still there, as XNU's
-/// IOServiceMessageUserNotification does (id 53: the service, an OSNotificationHeader64, the message).
+/// A new reading: kept, and told to every client.
 pub fn battery_report(r: crate::battery::Report) {
     let _g = lock();
     k().battery.last = r;
     k().battery.readings = k().battery.readings.wrapping_add(1).max(1);
-    let Some(node) = crate::iokit::reg().iter().position(|n| n.cls == "AppleSmartBattery") else { return };
+    tell("AppleSmartBattery", 0xe002_4100, 0); // kIOPMMessageBatteryStatusHasChanged
+}
+
+/// The passcode's state (passcode.rs), with the lock held.
+pub fn passcode() -> &'static mut crate::passcode::State { &mut k().passcode }
+
+/// Tells every client still interested in the service of class `cls` that it changed, as XNU's
+/// IOServiceMessageUserNotification does (id 53: the service, an OSNotificationHeader64, the message).
+/// With the lock held.
+pub fn tell(cls: &str, what: u32, argument: u64) {
+    let Some(node) = crate::iokit::reg().iter().position(|n| n.cls == cls) else { return };
     let service = id_of(me(), kernel_port_with(Kobj::IoEntry, node as u64));
-    for i in 0..k().battery.clients.len() {
-        let c = k().battery.clients[i];
-        if c.notifier == 0 { continue; }
-        let (n, w, t) = (&k().ports[c.notifier as usize], &k().ports[c.wake as usize], &k().tasks[c.task as usize]);
-        let there = t.used != 0 && t.pid == c.pid && w.used != 0 && w.recv_task == c.task as i32 && n.used != 0 && n.kobj == Kobj::IoIterator && n.kdata == c.data;
-        if !there { k().battery.clients[i].notifier = 0; continue; }
-        const STATUS_HAS_CHANGED: u32 = 0xe002_4100; // kIOPMMessageBatteryStatusHasChanged
+    for i in 0..k().watchers.len() {
+        let c = k().watchers[i];
+        if c.notifier == 0 || c.node != node as u32 { continue; }
+        if !c.there() { k().watchers[i].notifier = 0; continue; }
         let mut msg = bytemuck(&[COMPLEX | PORT_SEND << 8, 124, 0, c.wake, 0, 53]).to_vec();
         msg.extend(u32s(&[1, service, 0, PORT_SEND << 16, 12, 160])); // 160: kIOServiceMessageNotificationType
         for v in c.refs { msg.extend(v.to_le_bytes()); }
-        msg.extend(u32s(&[STATUS_HAS_CHANGED, 0, 0]));
+        msg.extend(u32s(&[what, argument as u32, (argument >> 32) as u32]));
         enqueue_from(c.wake, msg, -1);
     }
 }
 
-/// io_service_add_interest_notification(_64) on the battery: `data` is type, count, references.
-fn battery_interest(wake: u32, notifier: u32, wide: bool, data: &[u8]) {
+/// io_service_add_interest_notification(_64) on a service that changes: `data` is type, count, references.
+fn watch_service(node: usize, wake: u32, notifier: u32, wide: bool, data: &[u8]) {
     let len = get32(data, 4) as usize;
     if wake == 0 || notifier == 0 || len > 128 || !data.get(8..).is_some_and(|d| d.starts_with(b"IOGeneralInterest\0")) { return; }
     let at = 8 + ((len + 3) & !3);
@@ -1145,10 +1157,8 @@ fn battery_interest(wake: u32, notifier: u32, wide: bool, data: &[u8]) {
         *r = if wide { get64(data, at + 4 + i * 8) } else { get32(data, at + 4 + i * 4) as u64 };
     }
     let (task, pid) = (me() as u32, k().tasks[me()].pid);
-    let c = BatteryClient { wake, notifier, data: k().ports[notifier as usize].kdata, task, pid, refs };
-    let b = &mut k().battery;
-    // A slot of a client that ended frees at the next reading.
-    match b.clients.iter_mut().find(|c| c.notifier == 0) { Some(s) => *s = c, None => log("androk: too many battery clients") }
+    let c = Watcher { node: node as u32, wake, notifier, data: k().ports[notifier as usize].kdata, task, pid, refs };
+    match k().watchers.iter_mut().find(|c| !c.there()) { Some(s) => *s = c, None => log("androk: too many clients watch a service") }
 }
 
 /// A new receive right (with a send right under the same name), as XNU names them: index << 8 | 3.
@@ -2219,7 +2229,7 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         iokit::serve(k, node, ctype, &mut none, id, data_of(msg), &|s| log(s))
     };
     if out.ret != 0 { return Reply::simple(out.ret, &[]); }
-    let interest = matches!(id, 2850 | 2869) && node.is_some_and(|n| iokit::reg()[n].cls == "AppleSmartBattery");
+    let watched = node.filter(|&n| matches!(id, 2850 | 2869) && matches!(iokit::reg()[n].cls.as_str(), "AppleSmartBattery" | "AppleKeyStore"));
     let mut iters = iokit::ITERS.lock().unwrap();
     if out.ports.is_empty() && out.ool.is_none() { return Reply::simple(0, &out.data); }
     let mut body = ((out.ports.len() + out.ool.is_some() as usize) as u32).to_le_bytes().to_vec();
@@ -2230,7 +2240,7 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
             Obj::Iter(v) => { iters.push((v, 0)); kernel_port_with(Kobj::IoIterator, iters.len() as u64 - 1) }
             Obj::Connect(n, t) => kernel_port_with(Kobj::IoConnect, n as u64 | (t as u64) << 32),
         };
-        if interest { battery_interest(id_of(me(), first_port(msg)), id_of(me(), name), id == 2869, data_of(msg)); }
+        if let Some(n) = watched { watch_service(n, id_of(me(), first_port(msg)), id_of(me(), name), id == 2869, data_of(msg)); }
         body.extend(u32s(&[name, 0, PORT_SEND << 16]));
     }
     if let Some(b) = out.ool {
@@ -2534,7 +2544,7 @@ pub(crate) mod tests {
         d.extend(b"IOGeneralInterest\0\0\0");
         d.extend(u32s(&[1, 0x1234, 1]));
         let (w, n) = (id_of(me(), wake), id_of(me(), notifier));
-        battery_interest(w, n, true, &d);
+        watch_service(crate::iokit::reg().iter().position(|n| n.cls == "AppleSmartBattery").unwrap(), w, n, true, &d);
         drop(_g);
         battery_report([85, 3, 0, 1, 300, 4100, -400, 4000, -1]);
         let _g = lock();

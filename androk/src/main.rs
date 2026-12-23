@@ -6,6 +6,7 @@
 //!   androk --selftest      a tiny built-in Mach-O prints a line through `svc #0x80`
 
 mod battery;
+mod passcode;
 mod net;
 mod wifi;
 mod config;
