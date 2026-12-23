@@ -241,9 +241,10 @@ fn first_boot_done(root: &std::path::Path) {
         <key>HSA2UpgradeMiniBuddy3Ran</key><true/><key>PaymentMiniBuddy4Ran</key><true/><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")).is_ok();
     // As a configuration profile leaves them: an 8-bit framebuffer, which the CPU renderer and the
     // app's screen read (the firmware's deep one keeps alpha in a plane of its own). After iDroid.
+    // And a Lock Screen that stays lit for 30 s: iOS's 10 s can end before a first start has drawn its wallpaper.
     let managed = root.join("private/var/Managed Preferences/mobile");
     ok &= std::fs::create_dir_all(&managed).is_ok();
-    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDisallowGlassTime</key><true/>")).is_ok();
+    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>")).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");

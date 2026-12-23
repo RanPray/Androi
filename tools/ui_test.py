@@ -375,6 +375,11 @@ def wait_ui(scr, p, t0):
         if scr.lit() > 0.03:  # the Lock Screen's clock alone is 4 %, the Apple logo 2 %
             say(f"UI after {time.monotonic() - t0:.0f} s")
             return True
+        if not scr.awake:  # gone dark before its wallpaper came: the side button, as one would press it
+            scr.key(0x30, 1)
+            time.sleep(0.1)
+            scr.key(0x30, 0)
+            time.sleep(3)
         time.sleep(0.5)
     say(f"no UI after {time.monotonic() - t0:.0f} s, androk {p.poll()}, {len(scr.changes)} pictures, {scr.lit():.2f} lit")
     scr.shot("no-ui")
