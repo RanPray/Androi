@@ -488,6 +488,8 @@ class Lenses:
             return self.torch(c)
         if which == b"\3":
             return self.encoder(c)
+        if which == b"\4":
+            return self.decoder(c)
         front = which == b"\1"
         me = {"lens": "front" if front else "back", "frames": 0, "stills": 0}
         self.seen.append(me)
@@ -567,6 +569,47 @@ class Lenses:
         except (OSError, TypeError) as e:
             me["error"] = repr(e)
         x.kill()
+        me["closed"] = True
+
+    def decoder(self, c):
+        """The phone's video decoders (androvideo/AndroiDecoder.m has the protocol), here FFmpeg's."""
+        me = {"lens": "decoder", "samples": 0, "pictures": 0}
+        self.seen.append(me)
+        io = c.makefile("rwb")
+        words = lambda n: struct.unpack(f"<{n}I", io.read(4 * n))
+        try:
+            import av
+            codec, w, h, n = words(4)
+            me["codec"], me["size"] = ("h264", "hevc")[codec - 1], (w, h)
+            sets = b"".join(b"\0\0\0\1" + io.read(words(1)[0]) for _ in range(n))
+            x = av.CodecContext.create(me["codec"], "r")
+            x.thread_count, x.flags = 1, x.flags | 0x80000  # low delay
+            io.write(struct.pack("<I", 1))
+            io.flush()
+            while True:
+                size, = words(1)
+                s, units, at = io.read(size), b"", 0
+                while at < size:
+                    n = int.from_bytes(s[at:at + 4], "big")
+                    units, at = units + b"\0\0\0\1" + s[at + 4:at + 4 + n], at + 4 + n
+                packet = None
+                if size:
+                    me["samples"] += 1
+                    packet = av.Packet((sets if me["samples"] == 1 else b"") + units)
+                    packet.pts = me["samples"]
+                for f in x.decode(packet):
+                    me["pictures"] += 1
+                    io.write(struct.pack("<2I", f.pts, 1))
+                    for i, p in enumerate(f.reformat(format="nv12").planes):
+                        b, row = bytes(p), p.line_size
+                        io.write(b"".join(b[y * row:y * row + w] for y in range(h >> i)))
+                if not size:
+                    x.flush_buffers()
+                io.write(bytes(4))
+                io.flush()
+        except (OSError, struct.error, ImportError, ValueError) as e:
+            me["ended"] = repr(e)[:90]
+        c.close()
         me["closed"] = True
 
     def asked(self, name):

@@ -1,14 +1,15 @@
 #!/bin/sh
-# Builds out/Slim.videoencoder for iOS (arm64e) with clang and lld; no Mac and no Xcode. It goes into
-# the root's /System/Library/VideoEncoders (rust/ios-drivers).
+# Builds out/Slim.videoencoder and out/Slim.videodecoder for iOS (arm64e) with clang and lld; no Mac and no
+# Xcode. They go into the root's /System/Library/VideoEncoders and VideoDecoders (rust/ios-drivers).
 set -eu
 cd "$(dirname "$0")"
 rm -rf out && mkdir -p out
-clang -x objective-c -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -nostdlibinc -fno-objc-arc \
-    -fvisibility=hidden -O2 -Wall -Werror -Wno-unused-parameter \
-    -c AndroiVideo.m -o out/video.o
+for f in AndroiVideo AndroiDecoder; do
+    clang -x objective-c -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -nostdlibinc -fno-objc-arc \
+        -fvisibility=hidden -O2 -Wall -Werror -Wno-unused-parameter -Wno-unused-function -c $f.m -o out/$f.o
+done
 
-# What the libraries export, as far as the plug-in uses it.
+# What the libraries export, as far as the plug-ins use it.
 lib() {
     cat > "out/$1.tbd" <<TBD
 --- !tapi-tbd
@@ -30,16 +31,25 @@ lib CoreFoundation $F/CoreFoundation.framework/CoreFoundation "_CFArrayGetValueA
     ___CFConstantStringClassReference _OBJC_CLASS_\$_NSDictionary"
 lib Foundation $F/Foundation.framework/Foundation "_OBJC_CLASS_\$_NSNumber"
 lib CoreMedia $F/CoreMedia.framework/CoreMedia "_CMBaseObjectGetDerivedStorage _CMDerivedObjectCreate _CMBlockBufferCreateWithMemoryBlock
+    _CMBlockBufferCopyDataBytes _CMBlockBufferGetDataLength _CMFormatDescriptionGetExtension _CMSampleBufferGetDataBuffer
+    _CMVideoFormatDescriptionGetDimensions _CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+    _CMVideoFormatDescriptionGetHEVCParameterSetAtIndex _kCMFormatDescriptionExtension_FullRangeVideo
     _CMBlockBufferGetDataPointer _CMSampleBufferCreateReady _CMSampleBufferGetSampleAttachmentsArray
     _CMVideoFormatDescriptionCreateFromH264ParameterSets _kCMSampleAttachmentKey_NotSync"
-lib CoreVideo $F/CoreVideo.framework/CoreVideo "_CVPixelBufferGetBaseAddressOfPlane _CVPixelBufferGetBytesPerRowOfPlane
+lib CoreVideo $F/CoreVideo.framework/CoreVideo "_CVPixelBufferPoolCreatePixelBuffer _CVPixelBufferGetBaseAddressOfPlane _CVPixelBufferGetBytesPerRowOfPlane
     _CVPixelBufferGetHeight _CVPixelBufferGetPixelFormatType _CVPixelBufferGetWidth _CVPixelBufferLockBaseAddress
     _CVPixelBufferUnlockBaseAddress _kCVPixelBufferHeightKey _kCVPixelBufferIOSurfacePropertiesKey
     _kCVPixelBufferPixelFormatTypeKey _kCVPixelBufferWidthKey"
 lib VideoToolbox $F/VideoToolbox.framework/VideoToolbox "_VTVideoEncoderGetClassID _VTRegisterVideoEncoderWithInfo
-    _VTEncoderSessionSetPixelBufferAttributes _VTEncoderSessionEmitEncodedFrame _kVTEncodeFrameOptionKey_ForceKeyFrame"
+    _VTEncoderSessionSetPixelBufferAttributes _VTEncoderSessionEmitEncodedFrame _kVTEncodeFrameOptionKey_ForceKeyFrame
+    _VTVideoDecoderGetClassID _VTRegisterVideoDecoderWithInfo _VTDecoderSessionSetPixelBufferAttributes
+    _VTDecoderSessionGetPixelBufferPool _VTDecoderSessionEmitDecodedFrame"
 
 LD=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
-"$LD" -arch arm64 -platform_version ios 18.0 18.0 -dylib -install_name /System/Library/VideoEncoders/Slim.videoencoder \
-    -fixup_chains -adhoc_codesign out/video.o out/*.tbd -o out/Slim.videoencoder
-python3 ../androaudio/arm64e.py out/Slim.videoencoder
+plugin() {
+    "$LD" -arch arm64 -platform_version ios 18.0 18.0 -dylib -install_name "/System/Library/$2" \
+        -fixup_chains -adhoc_codesign "out/$1.o" out/*.tbd -o "out/$(basename "$2")"
+    python3 ../androaudio/arm64e.py "out/$(basename "$2")"
+}
+plugin AndroiVideo VideoEncoders/Slim.videoencoder
+plugin AndroiDecoder VideoDecoders/Slim.videodecoder

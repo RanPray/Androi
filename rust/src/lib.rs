@@ -6,6 +6,7 @@ pub mod android;
 pub mod display;
 pub mod atlas;
 pub mod camera;
+mod decoder;
 mod encoder;
 pub mod device;
 pub mod firmware;

@@ -9,14 +9,11 @@
 // width and height, go out; the sizes of the SPS and the PPS and both come back. Then for each picture
 // a byte (1: a key frame) and NV12 go out, and an i32 comes back, the size of the sample, negative when
 // it depends on others, with the sample: units that each follow their size.
-#include "../androcam/apple.h"
+#include "link.h"
 
 typedef struct { CMTime duration, pts, dts; } CMSampleTimingInfo;
-typedef struct OpaqueCMBlockBuffer* CMBlockBufferRef;
 typedef struct dispatch_queue_s* dispatch_queue_t;
 typedef struct dispatch_semaphore_s* dispatch_semaphore_t;
-extern int CMDerivedObjectCreate(CFAllocatorRef, const void* table, const void* classID, CFTypeRef*);
-extern void* CMBaseObjectGetDerivedStorage(CFTypeRef);
 extern const void* VTVideoEncoderGetClassID(void);
 extern OSStatus VTRegisterVideoEncoderWithInfo(uint32_t codec, CFDictionaryRef, int (*)(uint32_t, CFAllocatorRef, CFTypeRef*));
 extern OSStatus VTEncoderSessionSetPixelBufferAttributes(void* session, CFDictionaryRef);
@@ -41,17 +38,6 @@ extern long dispatch_semaphore_wait(dispatch_semaphore_t, uint64_t);
 extern long dispatch_semaphore_signal(dispatch_semaphore_t);
 extern void dispatch_release(void*);
 
-// CMBaseObject's tables, as for the camera (androcam/AndroiCamera.m).
-struct Base {
-  uintptr_t version;
-  size_t storage;
-  void* equal;
-  int (*invalidate)(CFTypeRef);
-  void (*finalize)(CFTypeRef);
-  void *description, *copy, *set, *barrier, *more[3];
-};
-struct Table { const void* reserved; const struct Base* base; const void* methods; };
-
 enum { kMalfunction = -12912, kNotNow = -12915, kAsynchronous = 1, kH264 = 0x61766331, kMostBytes = 4 << 20, kWaiting = 6 };
 
 struct Encoder {
@@ -64,26 +50,6 @@ struct Encoder {
   dispatch_semaphore_t places;  // pictures on their way: a session sends more while the first is encoded
   int failure;
 };
-
-static bool put(int fd, const void* bytes, size_t n) {
-  for (const char* p = bytes; n;) {
-    long k = send(fd, p, n, 0);
-    if (k < 0 && errno == EINTR) continue;
-    if (k <= 0) return false;
-    p += k, n -= k;
-  }
-  return true;
-}
-
-static bool get(int fd, void* bytes, size_t n) {
-  for (char* p = bytes; n;) {
-    long k = read(fd, p, n);
-    if (k < 0 && errno == EINTR) continue;
-    if (k <= 0) return false;
-    p += k, n -= k;
-  }
-  return true;
-}
 
 // Samples carry no number: after a part of one the next cannot be told from it.
 static int fail(struct Encoder* e, int status) {
