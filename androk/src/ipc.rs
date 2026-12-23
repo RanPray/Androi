@@ -49,7 +49,7 @@ const PORT_SEND_ONCE: u32 = 18;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport }
+enum Kobj { None, Set, Task, Host, HostPriv, Thread, Clock, Semaphore, MemEntry, IoMain, IoIterator, IoEntry, IoConnect, Voucher, IoSurface, Fileport, Eventlink }
 
 const MAXP: usize = 1 << 17;
 pub const MAXT: usize = 512;
@@ -218,6 +218,7 @@ fn sweep_ports() -> u32 {
             while let Some(d) = unsafe { (p.dn as *mut DeadS).as_ref() } { let next = d.next; shm::free(p.dn as *mut u8); p.dn = next; }
             freed += 1;
             if p.kobj == Kobj::IoSurface { crate::iosurface::port_gone(p.kdata as u32); }
+            if p.kobj == Kobj::Eventlink { end_link(id as u32); }
             if p.kobj == Kobj::MemEntry { k.entries[p.kdata as usize].port = 0; } // collect takes its pages back
         }
     }
@@ -255,6 +256,8 @@ fn end_names(t: usize) {
     for i in 6..MAXN {
         let id = k().tasks[t].names[i];
         let p = &k().ports[id as usize];
+        // Who waits at the other end in another process is told at once.
+        if id != 0 && p.kobj == Kobj::Eventlink { end_link(id); }
         if id == 0 || p.recv_task != t as i32 { continue; }
         match p.kobj { Kobj::None => destroy_receive_id(id), Kobj::Set => destroy_set_id(id), _ => {} }
     }
@@ -1472,6 +1475,7 @@ fn send(m: &Msg) -> u64 {
         let (kind, kdata) = (p.kobj, p.kdata as usize);
         let reply = serve(kind, kdata, bits, local, id, &msg);
         enqueue_from(id_of(me(), local), globalize(reply), -1);
+        if bits & 0x1f == PORT_SEND { drop_ref(remote); } // moved to the kernel, which keeps none
         return 0;
     }
     // Received header: remote = the sender's reply port, local = this port.
@@ -2094,6 +2098,29 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3419) => { // semaphore_destroy(semaphore), a moved right
             if kdata == me() { drop_ref(u32_at(msg, 28)); }
             Reply::simple(0, &[])
+        }
+        (Kobj::Task, 716200) => { // mach_eventlink_create(task, option) -> its two ends
+            let ids = [0u32; 2].map(|_| new_id(Kobj::Eventlink, 0, -1));
+            for (end, other) in [(ids[0], ids[1]), (ids[1], ids[0])] {
+                let p = &mut k().ports[end as usize];
+                (p.kdata, p.count, p.limit) = (other as u64, 0, 0);
+            }
+            Reply::ports(&ids.map(|id| name_in(me(), id)), PORT_SEND)
+        }
+        // mach_eventlink_destroy, _associate (thread, ..., option), _disassociate. An end's `kdata` is the other end.
+        (Kobj::Eventlink, 716201..=716203) => {
+            let end = k().ports[kdata].kdata as u32;
+            let p = &mut k().ports[end as usize];
+            let taken = p.limit & 1 != 0;
+            let r = match id {
+                _ if kdata == 0 => 37, // KERN_TERMINATED
+                716201 => { end_link(end); 0 }
+                716202 if taken => 13, // KERN_NAME_EXISTS
+                716203 if !taken => KERN_INVALID_ARGUMENT,
+                // `limit` is odd while a thread may wait there; which one is not kept.
+                _ => { p.limit += 1; wake_link(end); 0 }
+            };
+            Reply::simple(r, &[])
         }
         (Kobj::Host | Kobj::HostPriv, 205) => Reply::port(kernel_port(Kobj::IoMain), PORT_SEND), // host_get_io_main
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
@@ -3184,6 +3211,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_ends_of_an_event_link_wake_each_other() {
+        use std::time::Duration;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let reply = new_port();
+        let mut out = [0u32; 32];
+        let mut call = |words: &[u32]| {
+            out[..words.len()].copy_from_slice(words);
+            assert_eq!(mach_msg([out.as_mut_ptr() as u64, 3, words.len() as u64 * 4, 128, reply as u64, 0, 0, 0]), 0);
+            out
+        };
+        let made = call(&[19 | 21 << 8, 36, TASK, reply, 0, 716200, 0, 1, 1]);
+        let (a, b) = (made[7], made[10]);
+        assert!(made[6] == 2 && a != 0 && b != 0 && a != b, "{made:?}");
+        let mut on = |end: u32, id: u32| call(&[19 | 21 << 8, 36, end, reply, 0, id, 0, 1, 0])[8];
+        let soon = Some(Duration::from_millis(20));
+        assert_eq!(eventlink_wait(a, 0, false, soon).0, 4); // no thread yet
+        assert_eq!([on(a, 716202), on(a, 716202), on(b, 716203), on(b, 716202)], [0, 13, 4, 0]);
+        assert_eq!(eventlink_wait(a, 0, false, soon), (49, 0));
+        assert_eq!((eventlink_signal(b), eventlink_signal(b)), (0, 0));
+        assert_eq!([eventlink_wait(a, 0, false, None), eventlink_wait(a, 1, false, None)], [(0, 2); 2]);
+        assert_eq!(eventlink_wait(a, 2, false, Some(Duration::ZERO)), (49, 2));
+        // Two threads that take turns, then the end of the link while one waits.
+        std::thread::scope(|s| {
+            s.spawn(|| { for n in 0..500 { assert_eq!(eventlink_wait(b, n, false, None), (0, n + 1)); assert_eq!(eventlink_signal(b), 0); } });
+            for n in 0..500 { assert_eq!(eventlink_wait(a, 2 + n, true, None), (0, 3 + n)); }
+        });
+        std::thread::scope(|s| {
+            let waits = s.spawn(|| eventlink_wait(a, 502, false, None).0);
+            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(call(&[17 | 21 << 8, 36, b, reply, 0, 716201, 0, 1, 0])[8], 0);
+            assert_eq!(waits.join().unwrap(), 37);
+        });
+        assert_eq!((eventlink_signal(a), eventlink_signal(b)), (37, 15)); // the call took the right to b
+    }
+
+    #[test]
     fn vm_region_tells_a_mapping_and_what_follows_a_gap() {
         // Low addresses, as the guest's: three pages with a hole in the middle.
         let at = 0x7_0000_0000u64;
@@ -3343,6 +3407,66 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             Ok(0)
         }
         op => { log(&format!("androk: persona op {op} missing")); Err(45) }
+    }
+}
+
+/// Event links (mach_eventlink), by which Core Audio's converters work in a process of their own; after iDroid's
+/// ipc.cpp (GPL-3.0). A link has two ends, each a port: a signal at one counts on the other (`count`) and wakes
+/// the thread that waits there. The port's `kdata` is the other end, 0 once the link ended.
+fn wake_link(end: u32) {
+    let word = &k().ports[end as usize].seq;
+    word.fetch_add(1, Release);
+    shm::wake_all(word);
+}
+fn end_link(end: u32) {
+    let other = std::mem::take(&mut k().ports[end as usize].kdata) as u32;
+    if other == 0 { return; }
+    k().ports[other as usize].kdata = 0;
+    wake_link(end);
+    wake_link(other);
+}
+/// The end a name stands for, and the other one. Err: KERN_INVALID_NAME, KERN_TERMINATED.
+fn link_ends(name: u32) -> Result<(u32, u32), u64> {
+    let id = id_of(me(), name);
+    let p = &k().ports[id as usize];
+    if id == 0 || p.kobj != Kobj::Eventlink { return Err(15); }
+    if p.kdata == 0 { Err(37) } else { Ok((id, p.kdata as u32)) }
+}
+fn signal_link(end: u32) {
+    let p = &mut k().ports[end as usize];
+    p.count = p.count.wrapping_add(1);
+    wake_link(end);
+}
+
+/// mach_eventlink_signal.
+pub fn eventlink_signal(name: u32) -> u64 {
+    let _g = lock();
+    match link_ends(name) { Ok((_, other)) => { signal_link(other); 0 } Err(e) => e }
+}
+
+/// mach_eventlink_wait_until, and _signal_wait_until with `signal`: until this end counted more than `known`.
+/// A kern_return_t and the count.
+pub fn eventlink_wait(name: u32, known: u64, signal: bool, timeout: Option<std::time::Duration>) -> (u64, u64) {
+    let until = timeout.map(|t| std::time::Instant::now() + t);
+    let mut began = None;
+    loop {
+        let (word, seen) = {
+            let _g = lock();
+            let (end, other) = match link_ends(name) { Ok(l) => l, Err(e) => return (if began.is_some() { 37 } else { e }, known) };
+            let p = &k().ports[end as usize];
+            match began {
+                None if p.limit & 1 == 0 => return (KERN_INVALID_ARGUMENT as u64, known), // no thread is associated
+                None => { began = Some(p.limit); if signal { signal_link(other); } }
+                Some(limit) if limit != p.limit => return (37, known), // disassociated meanwhile
+                _ => {}
+            }
+            if p.count as u64 > known { return (0, p.count as u64); }
+            (&p.seq, p.seq.load(Acquire))
+        };
+        let left = until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
+        if left.is_some_and(|l| l.is_zero()) { return (49, known); } // KERN_OPERATION_TIMED_OUT
+        shm::wait(word, seen, left);
+        if unsafe { shm::SIGNALLED }() { return (14, known); } // KERN_ABORTED
     }
 }
 

@@ -90,9 +90,42 @@ pub fn code(words: &mut [u32], pac: bool) -> usize {
     n
 }
 
+/// The function that the call before `lr` went to, through its stub, and what the stub left in x1 (an Objective-C selector).
+/// `at` reads the program's memory. None for a call through a register: that is gone.
+pub fn called(lr: u64, at: impl Fn(u64) -> Option<u64>) -> Option<(u64, u64)> {
+    let word = |a: u64| at(a & !7).map(|v| (v >> (8 * (a & 4))) as u32);
+    let mut pc = lr.wrapping_sub(4);
+    let bl = word(pc)?;
+    if bl >> 26 != 0x25 { return None; }
+    pc = pc.wrapping_add_signed(((bl << 6) as i32 >> 4) as i64);
+    let (start, mut x) = (pc, [0u64; 32]);
+    for _ in 0..6 {
+        let w = word(pc)?;
+        let (d, n, imm) = (w as usize & 31, w as usize >> 5 & 31, w as u64 >> 10 & 0xFFF);
+        if w & 0x9F00_0000 == 0x9000_0000 { x[d] = (pc & !0xFFF).wrapping_add_signed(((w << 8) as i32 >> 13) as i64 * 0x4000 + ((w >> 29 & 3) as i64) * 0x1000); }
+        else if w & 0xFFC0_0000 == 0x9100_0000 { x[d] = x[n].wrapping_add(imm); }
+        else if w & 0xFFC0_0000 == 0xF940_0000 { x[d] = at(x[n].wrapping_add(8 * imm) & !7)?; }
+        else if w & 0xFFFF_FC1F == 0xD61F_0000 || w & 0xFFFF_FC00 == 0xD71F_0800 { return Some((x[n] & 0xFF_FFFF_FFFF, x[1])); } // br, braa
+        else { break }
+        pc += 4;
+    }
+    Some((start, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_function_called_last() {
+        // bl #8 past a nop, to: adrp x1, +1 page; ldr x1, [x1, #16]; adrp x16, +1 page; ldr x16, [x16, #24]; br x16
+        let code = [0x9400_0002u32, NOP, 0xB000_0001, 0xF940_0821, 0xB000_0010, 0xF940_0E10, 0xD61F_0200, NOP];
+        let at = |a: u64| match a {
+            0x5000..0x5020 => Some(code[(a - 0x5000) as usize / 4] as u64 | (code[(a - 0x5000) as usize / 4 + 1] as u64) << 32),
+            0x6010 => Some(0x1111), 0x6018 => Some(0x8012_3401_9000_1000), _ => None };
+        assert_eq!(called(0x5004, at), Some((0x01_9000_1000, 0x1111)));
+        assert_eq!(called(0x5008, at), None); // a nop
+        assert_eq!(called(0x9000, at), None);
+    }
     #[test]
     fn words() {
         assert_eq!(tls_word(0xD53B_D063), Some(0xAA12_03E3)); // mrs x3, tpidrro_el0 -> mov x3, x18

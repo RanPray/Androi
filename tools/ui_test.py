@@ -486,6 +486,8 @@ class Lenses:
         which = c.recv(1)
         if which == b"\2":
             return self.torch(c)
+        if which == b"\3":
+            return self.encoder(c)
         front = which == b"\1"
         me = {"lens": "front" if front else "back", "frames": 0, "stills": 0}
         self.seen.append(me)
@@ -512,6 +514,58 @@ class Lenses:
         self.seen.append(me)
         while more := c.recv(16):
             me["levels"] += more
+        me["closed"] = True
+
+    def encoder(self, c):
+        """The phone's video encoder (androvideo/AndroiVideo.m has the protocol), here x264. FLV has the samples as a movie
+        does, each after its size: a tag's byte 0 is 0x17 for a key frame, and byte 1 is 0 for the sets, 1 for a picture."""
+        me = {"lens": "encoder", "pictures": 0, "samples": 0, "bytes": 0}
+        self.seen.append(me)
+        take = lambda f, n: f.read(n) if n else b""
+        io = c.makefile("rwb")
+        w, h = struct.unpack("<2I", take(io, 8))
+        me["size"] = (w, h)
+        x = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", f"{w}x{h}", "-r", "30", "-i", "-", "-c:v", "libx264",
+            "-preset", "ultrafast", "-tune", "zerolatency", "-bf", "0", "-g", "30", "-force_key_frames", "expr:eq(n,1)", "-flush_packets", "1", "-f", "flv", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+        def tag():
+            while True:
+                head = take(x.stdout, 11)
+                if len(head) < 11:
+                    return None
+                body = take(x.stdout, int.from_bytes(head[1:4], "big"))
+                take(x.stdout, 4)
+                if head[0] == 9:
+                    return body
+
+        def pictures():
+            size = w * h * 3 // 2
+            while len(b := take(io, 1 + size)) == 1 + size:
+                me["pictures"] += 1
+                x.stdin.write(b[1:])
+                x.stdin.flush()
+            x.stdin.close()
+
+        try:
+            x.stdin.write(bytes([16]) * (w * h) + bytes([128]) * (w * h // 2))
+            x.stdin.flush()
+            take(x.stdout, 13)
+            config = tag()[5:]
+            n = int.from_bytes(config[6:8], "big")
+            sps, rest = config[8:8 + n], config[9 + n:]
+            pps = rest[2:2 + int.from_bytes(rest[:2], "big")]
+            tag()  # the black picture
+            c.sendall(struct.pack("<2I", len(sps), len(pps)) + sps + pps)
+            threading.Thread(target=pictures, daemon=True).start()
+            while t := tag():
+                if t[1] != 1:
+                    continue
+                me["samples"] += 1
+                me["bytes"] += len(t) - 5
+                c.sendall(struct.pack("<i", (len(t) - 5) * (1 if t[0] == 0x17 else -1)) + t[5:])
+        except (OSError, TypeError) as e:
+            me["error"] = repr(e)
+        x.kill()
         me["closed"] = True
 
     def asked(self, name):
@@ -676,7 +730,17 @@ def ipas(scr, p, n, only=""):
         spot += 1
 
 
-def do(scr, p, n, steps):
+def movies(n):
+    """What iOS recorded, as another program reads it: whole movies with pictures in them."""
+    for at in sorted(glob.glob(f"{ROOT}/private/var/mobile/Media/DCIM/*/*.MOV") + glob.glob(f"{ROOT}/private/var/mobile/Containers/Shared/AppGroup/*/Recordings/*.m4a")):
+        got = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=codec_name,width,height,nb_read_frames,duration", "-of", "csv=p=0", at],
+                             capture_output=True, text=True)
+        say(f"b{n}: {os.path.basename(at)}, {os.path.getsize(at)} bytes: {' | '.join((got.stdout + got.stderr).split())[:300]}")
+        if os.path.getsize(at) < 20 << 20:
+            shutil.copy(at, f"{OUT}/b{n}-{os.path.basename(at)}")
+
+
+def do(scr, p, n, steps, speaker):
     """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48] [turn=3] [boot=1]", with ";" between them. Of steps in a row
     whose names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
     found = False
@@ -688,6 +752,7 @@ def do(scr, p, n, steps):
             continue
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
         step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k in ("key", "turn") else float(v) for k, v in (m.split("=") for m in more) if k != "boot"})
+        speaker.heard(f"b{n}-{name}")
         found = name[0] == "?" and len(scr.changes) > changes and not same(was, b"".join(scr.rows(6)))
 
 
@@ -790,7 +855,7 @@ def main():
                 step(scr, p, f"b{n}-unlock-again", 207, 890, 207, 300, quiet=6)
             speaker.heard(f"b{n}-unlock")
             if os.environ.get("DO"):
-                do(scr, p, n, os.environ["DO"])
+                do(scr, p, n, os.environ["DO"], speaker)
                 lenses.asked("do")
                 body.asked("do")
                 continue
@@ -849,6 +914,7 @@ def main():
             memory(n)
             stop(p)
             kept(n)
+            movies(n)
             report("start")
             for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):
                 shutil.copy(f, f"{OUT}/b{n}-{os.path.basename(f)}")

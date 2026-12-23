@@ -415,6 +415,41 @@ thread_local! {
     /// The guest's pc, lr, frame pointer and x16 at its last system call (for the dump).
     pub static LAST: std::cell::Cell<(u64, u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) };
     pub static WAIT: std::cell::Cell<Option<WaitDetails>> = const { std::cell::Cell::new(None) };
+    static BUSY: std::cell::RefCell<Busy> = const { std::cell::RefCell::new(Busy { n: 0, since: 0.0, told: 0, calls: [0; 768], messages: [(0, 0); 32] }) };
+}
+
+/// The calls of a thread since `since`: Mach's from 640, and by the id of the message the most frequent ones.
+struct Busy { n: u32, since: f64, told: u8, calls: [u32; 768], messages: [(u32, u32); 32] }
+
+/// A thread that does little but call: what it calls goes into the log, the first times.
+fn count(x: &[u64; 31]) {
+    const MANY: u32 = 1 << 16;
+    let line = BUSY.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.told == 3 { return None; }
+        let call = x[16] as i64;
+        let i = if call < 0 { 640 + call.unsigned_abs() as usize } else if call == 0 { x[0] as usize } else { call as usize };
+        if let Some(c) = b.calls.get_mut(i) { *c += 1; }
+        if call == -47 && x[1] & 1 != 0 {
+            let id = (x[4] >> 32) as u32;
+            let m = &mut b.messages[id as usize % 32];
+            // One that comes more often takes the place of one that shares it.
+            if m.0 == id { m.1 += 1 } else if m.1 == 0 { *m = (id, 1) } else { m.1 -= 1 }
+        }
+        b.n += 1;
+        if b.n % MANY != 0 { return None; }
+        let now = crate::ipc::monotonic().as_secs_f64();
+        let took = now - std::mem::replace(&mut b.since, now);
+        let mut all: Vec<(u32, String)> = b.calls.iter().enumerate().map(|(i, &c)| (c, if i < 640 { crate::names::bsd(i as u64).into() } else { crate::names::mach(i as u64 - 640).to_string() })).collect();
+        all.extend(b.messages.iter().map(|m| (m.1, format!("message {} ({})", m.0, crate::names::mig(m.0)))));
+        all.sort_by(|a, b| b.0.cmp(&a.0));
+        (b.calls, b.messages) = ([0; 768], [(0, 0); 32]);
+        if took > 10.0 { return None; }
+        b.told += 1;
+        let most: Vec<String> = all.iter().take(8).filter(|c| c.0 > 0).map(|c| format!("{} {}", c.1, c.0)).collect();
+        Some(format!("androk: thread {} made {MANY} calls in {took:.1} s: {}", unsafe { libc::gettid() }, most.join(", ")))
+    });
+    if let Some(l) = line { log(&(l + &super::frames(x[29]))); }
 }
 
 pub fn call(m: &mut super::fast::Regs) {
@@ -430,6 +465,7 @@ fn dispatch(m: &mut super::fast::Regs) {
     commpage::tick();
     WAIT.with(|c| c.set(None));
     LAST.with(|c| c.set((m.pc, m.regs[30], m.regs[29], m.regs[16])));
+    count(&m.regs);
     let x = &mut m.regs;
     let num = x[16];
     if num as u32 as i32 == -3 || num as u32 as i32 == -4 {
@@ -1662,6 +1698,15 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         // cvsignal and cvbroad wake every waiter: a spurious wakeup is allowed, a lost one is not.
         303 | 304 => { unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) }; ok(0) }
         312 => ok(0), // cvclrprepost
+        // mach_eventlink_signal, _wait_until, _signal_wait_until: the count in the low 56 bits, a kern_return_t above.
+        496 => ok(ipc::eventlink_signal(a[0] as u32) << 56),
+        497 | 498 => {
+            let (deadline, option) = if n == 498 { (a[3], a[5]) } else { (a[2], a[4]) };
+            let ns = (deadline.saturating_sub(super::commpage::absolute_time()) as u128 * 125 / 3).min(i64::MAX as u128) as u64;
+            let left = if option & 1 != 0 { Some(0) } else if deadline == 0 { None } else { Some(ns) }; // 1: do not wait
+            let (r, count) = ipc::eventlink_wait(a[0] as u32, a[1], n == 498, left.map(std::time::Duration::from_nanos));
+            ok(r << 56 | count & ((1 << 56) - 1))
+        }
         117 => { if a[1] != 0 { bytes(a[1], 144).fill(0); } ok(0) } // getrusage: nothing counted
         // work_interval_ctl(op, id, params, len): a joinable work interval is a port (libdispatch's
         // workgroups trap "Invalid workgroup port" on a null one), as iDroid's bsd_misc.cpp.

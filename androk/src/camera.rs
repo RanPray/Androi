@@ -1,5 +1,6 @@
 //! The camera: /dev/androi-camera (back) and /dev/androi-camera-front, which iOS's capture plug-in
-//! (androcam/) opens for each lens it runs, and /dev/androi-torch, the LED beside them. Every open is a connection of its own to the app's Unix
+//! (androcam/) opens for each lens it runs, /dev/androi-torch, the LED beside them, and /dev/androi-encoder, the phone's video
+//! encoder (androvideo/). Every open is a connection of its own to the app's Unix
 //! socket, named in ANDROI_CAMERA (unset or empty: no camera), after one byte for which of them; the
 //! plug-in and the app then talk without androk.
 
@@ -8,7 +9,7 @@ use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 
 /// Their place here is that byte.
-const DEVICES: [&[u8]; 3] = [b"/dev/androi-camera", b"/dev/androi-camera-front", b"/dev/androi-torch"];
+const DEVICES: [&[u8]; 4] = [b"/dev/androi-camera", b"/dev/androi-camera-front", b"/dev/androi-torch", b"/dev/androi-encoder"];
 
 /// Which of them `path` is.
 pub fn device(path: &[u8]) -> Option<u8> { DEVICES.iter().position(|&d| d == path).map(|i| i as u8) }

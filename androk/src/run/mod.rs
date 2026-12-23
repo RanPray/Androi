@@ -97,12 +97,10 @@ fn patient(img: &macho::Image, slide: u64) -> bool {
         let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (size / 4) as usize) };
         let Some(i) = crate::rewrite::check_in(words) else { return false };
         let page = (at + i as u64 * 4) & !(vm::PAGE - 1);
-        unsafe {
-            // Code all the while: Android lets no app make a changed page of a file code again (SELinux, execmod).
-            if vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) != 0 { return false; }
-            words[i..i + 2].copy_from_slice(&crate::rewrite::CHECK_IN_20_S);
-            vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_EXEC);
-        }
+        // Code all the while: Android lets no app make a changed page of a file code again (SELinux, execmod).
+        if vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) != 0 { return false; }
+        words[i..i + 2].copy_from_slice(&crate::rewrite::CHECK_IN_20_S);
+        vm::mprotect(page, 2 * vm::PAGE, libc::PROT_READ | libc::PROT_EXEC);
         clear_cache(at + i as u64 * 4, 8);
         true
     })
@@ -224,6 +222,29 @@ pub fn frames(mut fp: u64) -> String {
     s
 }
 
+/// The program's memory, or None where nothing can be read.
+fn peek(at: u64) -> Option<u64> {
+    let mut v = 0u64;
+    let local = libc::iovec { iov_base: std::ptr::from_mut(&mut v).cast(), iov_len: 8 };
+    let remote = libc::iovec { iov_base: at as *mut libc::c_void, iov_len: 8 };
+    (unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) } == 8).then_some(v)
+}
+
+/// What a crash is read from without the program at hand: the registers, its code up to there, the function called last
+/// (often the one whose answer it could not take) and the callers.
+fn state(regs: &[u64], pc: u64) -> String {
+    let mut s = String::new();
+    for (i, r) in regs.iter().take(31).enumerate() { s += &format!("{}x{i}={r:#x}", if i % 4 == 0 { "\n" } else { " " }); }
+    s += "\ncode before and at pc:";
+    let from = (pc & !7).wrapping_sub(48);
+    for i in 0..8 { s += &peek(from + 8 * i).map_or(" ?".into(), |v| format!(" {:08x} {:08x}", v as u32, v >> 32)); }
+    if let Some((f, x1)) = crate::rewrite::called(regs[30] & 0xFF_FFFF_FFFF, peek) {
+        let text: Vec<u8> = (0..8).map_while(|i| peek(x1 + 8 * i).filter(|_| x1 != 0)).flat_map(u64::to_le_bytes).take_while(|b| (32..127).contains(b)).collect();
+        s += &format!("\ncalled last: {f:#x} {}", String::from_utf8_lossy(&text));
+    }
+    s + &frames(regs[29])
+}
+
 /// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
 extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
@@ -236,9 +257,8 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     }
     if signal::fault(sig, addr, unsafe { &mut *(std::ptr::addr_of_mut!((*(ctx as *mut libc::ucontext_t)).uc_mcontext.regs) as *mut fast::Regs) }) { return; }
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
-    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
-    for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
-    s += &frames(m.regs[29]);
+    let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
+    s += &state(&m.regs, m.pc);
     log(&s);
     crate::ipc::task_end();
     unsafe {

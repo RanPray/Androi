@@ -192,6 +192,7 @@ fn torch(mut s: UnixStream, src: &Source) {
 fn run(mut s: UnixStream) -> Option<()> {
     let mut device = [0u8];
     s.read_exact(&mut device).ok()?;
+    if device[0] == 3 { crate::encoder::run(s); return None; }
     let m = manager()?;
     let mut src = m.sources().into_iter().find(|s| if device[0] == 2 { s.lens.flash } else { s.front == (device[0] == 1) })?;
     if device[0] == 2 { torch(s, &src); return None; }
