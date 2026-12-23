@@ -52,6 +52,8 @@ pub fn open_flags(f: u64) -> i32 {
 /// the flag along. No other file flag is kept.
 pub const UF_DATAVAULT: u32 = 0x80;
 pub const VAULT: u32 = 0o4000;
+/// The file has a document id (attrlist.rs).
+pub const UF_TRACKED: u32 = 0x40;
 /// A mode as the guest sees it, and the file's flags.
 pub fn mode_flags(mode: u32) -> (u32, u32) {
     if mode & (libc::S_IFMT | VAULT) == libc::S_IFDIR | VAULT { (mode & !VAULT, UF_DATAVAULT) } else { (mode, 0) }

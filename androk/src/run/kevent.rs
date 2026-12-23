@@ -6,7 +6,7 @@
 
 use super::{commpage, log, thread};
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::{AtomicI32, Ordering::{Acquire, Release}};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,11 +31,19 @@ const USER: i16 = -10;
 const WORKLOOP: i16 = -17;
 const PROC: i16 = -5;
 const SOCK: i16 = -13;
+const VNODE: i16 = -4;
 /// What an EVFILT_SOCK knote tells (NOTE_*), once each.
 const READ_CLOSED: u32 = 0x2;
 const WRITE_CLOSED: u32 = 0x4;
 const CONNECTED: u32 = 0x800;
 const DISCONNECTED: u32 = 0x1000;
+/// What an EVFILT_VNODE knote tells of its file (NOTE_*).
+const DELETED: u32 = 0x1;
+const WRITTEN: u32 = 0x2;
+const EXTENDED: u32 = 0x4;
+const ATTRIB: u32 = 0x8;
+const LINK: u32 = 0x10;
+const RENAMED: u32 = 0x20;
 const NOTE_EXIT: u32 = 0x8000_0000;
 const NOTE_EXEC: u32 = 0x2000_0000;
 const EV_EOF: u16 = 0x8000;
@@ -60,7 +68,15 @@ struct Knote {
     pidfd: Option<std::os::fd::OwnedFd>, // EVFILT_PROC: readable once the process has exited
     revents: i16, // what poll last said of its descriptor (refresh)
     sock: (u32, u32), // EVFILT_SOCK: what the socket has come to, and what of it was told
+    file: Option<File>, // EVFILT_VNODE
 }
+/// A watched file: its length and links when last looked at, and what came to it and was not told yet.
+struct File { watch: std::sync::Arc<Watch>, len: i64, links: u64, news: u32 }
+/// A watch of INOTIFY's, which one file's knotes share.
+struct Watch(i32);
+impl Drop for Watch { fn drop(&mut self) { unsafe { libc::inotify_rm_watch(INOTIFY.load(Acquire), self.0 as _) }; } }
+/// This process's inotify, once it watches a file.
+static INOTIFY: AtomicI32 = AtomicI32::new(-1);
 
 /// An IPC handoff is a passive knote attached to the port object. It carries no drain event.
 #[derive(Debug)]
@@ -89,6 +105,7 @@ pub fn still() -> Option<impl Sized> { Some((STATE.try_lock().ok()?, BRIDGED.try
 /// In a fork's child: no kqueue is inherited. shortcut: `BRIDGE`'s thread is not there either, so a wait for
 /// descriptors in a child that never execs looks again only after LONGEST.
 pub fn alone() {
+    unsafe { libc::close(INOTIFY.swap(-1, Release)) }; // its queue is the parent's too
     *state() = None;
     BRIDGED.lock().unwrap().clear();
     SPARE.lock().unwrap().clear();
@@ -175,19 +192,74 @@ fn pollfd(k: &Knote) -> Option<libc::pollfd> {
         SOCK if k.sock.0 & DISCONNECTED != 0 => return None,
         SOCK => (k.ev.ident as i32, if k.sock.0 & CONNECTED == 0 { libc::POLLOUT } else { 0 } | if k.sock.0 & READ_CLOSED == 0 && k.ev.fflags & READ_CLOSED != 0 { libc::POLLRDHUP } else { 0 }),
         PROC if k.ev.fflags & NOTE_EXIT != 0 => (k.pidfd.as_ref()?.as_raw_fd(), libc::POLLIN),
+        VNODE if k.file.is_some() => (INOTIFY.load(Acquire), libc::POLLIN),
         _ => return None,
     };
     (fd >= 0).then_some(libc::pollfd { fd, events, revents: 0 })
 }
+/// Watches the file of a descriptor for what the knote wants to hear. None: Linux has no watch left, or this is no file.
+fn watch(s: &State, fd: i32, wants: u32) -> Option<File> {
+    if INOTIFY.load(Acquire) < 0 {
+        // Out of the way of the guest's own numbers.
+        let new = unsafe { let f = libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK); let up = libc::fcntl(f, libc::F_DUPFD_CLOEXEC, 4096); if up >= 0 { libc::close(f); up } else { f } };
+        INOTIFY.store(new, Release);
+    }
+    let on = |notes: u32, mask: u32| if wants & notes != 0 { mask } else { 0 };
+    let mask = libc::IN_MASK_ADD | on(WRITTEN | EXTENDED, libc::IN_MODIFY) | on(WRITTEN | LINK, ENTRIES)
+        | on(DELETED | ATTRIB | LINK, libc::IN_ATTRIB) | on(RENAMED, libc::IN_MOVE_SELF);
+    let at = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).ok()?;
+    let wd = unsafe { libc::inotify_add_watch(INOTIFY.load(Acquire), at.as_ptr(), mask) };
+    if wd < 0 { return None; }
+    let same = s.kqs.values().flatten().filter_map(|k| k.file.as_ref()).find(|f| f.watch.0 == wd);
+    let watch = same.map_or_else(|| std::sync::Arc::new(Watch(wd)), |f| f.watch.clone());
+    let (len, links) = measure(fd);
+    Some(File { watch, len, links, news: 0 })
+}
+const ENTRIES: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
+fn measure(fd: i32) -> (i64, u64) {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) };
+    (st.st_size, st.st_nlink as u64)
+}
+/// Takes what inotify has to all knotes it is about, and has every wait look again.
+/// shortcut: a folder that is itself removed while watched tells only its parent's knotes.
+fn news(s: &mut State) {
+    let mut buf = [0u32; 1024];
+    loop {
+        let n = unsafe { libc::read(INOTIFY.load(Acquire), buf.as_mut_ptr() as _, 4096) };
+        if n <= 0 { return; }
+        let mut at = 0;
+        while at + 4 <= n as usize / 4 {
+            // wd, mask, cookie, the length of the name of the entry it is about
+            let (wd, mask, entry) = (buf[at] as i32, buf[at + 1], buf[at + 3] != 0);
+            at += 4 + buf[at + 3] as usize / 4;
+            for k in s.kqs.values_mut().flatten() {
+                let Some(f) = k.file.as_mut().filter(|f| f.watch.0 == wd) else { continue };
+                if mask & ENTRIES != 0 { f.news |= WRITTEN | if mask & libc::IN_ISDIR != 0 { LINK } else { 0 }; }
+                if entry { continue; } // an entry's own changes are not the folder's
+                let (len, links) = measure(k.ev.ident as i32);
+                if mask & libc::IN_MODIFY != 0 { f.news |= WRITTEN | if len > f.len { EXTENDED } else { 0 }; }
+                if mask & libc::IN_ATTRIB != 0 { f.news |= if links == f.links { ATTRIB } else if links == 0 { DELETED | LINK } else { LINK }; }
+                if mask & libc::IN_MOVE_SELF != 0 { f.news |= RENAMED; }
+                (f.len, f.links) = (len, links);
+            }
+        }
+        wake();
+    }
+}
 /// Asks once for all of a queue's descriptors.
-fn refresh(list: &mut [Knote]) {
+fn refresh(s: &mut State, kq: i64) {
+    let Some(list) = s.kqs.get_mut(&kq) else { return };
     let (at, mut fds): (Vec<usize>, Vec<libc::pollfd>) = list.iter().enumerate().filter(|(_, k)| k.enabled && !k.inflight).filter_map(|(i, k)| Some((i, pollfd(k)?))).unzip();
     if fds.is_empty() { return; }
     unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
+    let mut told = false;
     for (i, p) in at.into_iter().zip(fds) {
         list[i].revents = p.revents;
         if list[i].ev.filter == SOCK { list[i].sock.0 |= come_to(p.revents); }
+        told |= list[i].ev.filter == VNODE && p.revents != 0;
     }
+    if told { news(s); }
 }
 /// A socket's state from what poll says of it.
 fn come_to(r: i16) -> u32 {
@@ -309,7 +381,7 @@ pub fn closed(fd: i32) {
     if let Some(s) = state().as_mut() { drop_fd(s, fd); }
 }
 fn drop_fd(s: &mut State, fd: i32) {
-    for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE | SOCK) && k.ev.ident == fd as u64)); }
+    for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE | SOCK | VNODE) && k.ev.ident == fd as u64)); }
 }
 
 /// Release any workloop ownership before its thread port name can be reused.
@@ -385,7 +457,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
     };
@@ -405,6 +477,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
 
 /// Applies one change; the error code (0 for none).
 fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
+    let file = if e.filter == VNODE && e.flags & EV_ADD != 0 { watch(s, e.ident as i32, e.fflags) } else { None };
     let list = s.kqs.entry(kq).or_default();
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
     let at = list.iter().position(same);
@@ -422,7 +495,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             // Only the stored flags lose the control bits: NOTE_TRIGGER in the adding change fires below.
             let ev = if e.filter == USER { Ev { fflags: e.fflags & 0x00ff_ffff, ..e } } else { e };
             s.next += 1;
-            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) });
+            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -455,7 +528,8 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             }
         }
     }
-    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC, SOCK].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
+    if k.file.is_none() { k.file = file; }
+    if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC, SOCK, VNODE].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
     if unsafe { super::TRACE } && e.filter == MACHPORT {
@@ -516,6 +590,11 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
             e.fflags = k.sock.0 & k.ev.fflags;
             e.data = if k.sock.0 & DISCONNECTED != 0 { 2 } else { 1 };
         }
+        VNODE => {
+            e.fflags = k.file.as_ref()?.news & k.ev.fflags;
+            if e.fflags == 0 { return None; }
+            e.data = 0;
+        }
         TIMER => { if k.deadline? > now { return None; } e.data = 1; }
         USER => { if !k.triggered { return None; } }
         WORKLOOP => {
@@ -565,6 +644,7 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
     else if workq { k.inflight = true; }
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
     if f & EV_CLEAR != 0 || k.ev.filter == USER || k.ev.filter == WORKLOOP { k.triggered = false; }
+    if let (true, Some(f)) = (f & EV_CLEAR != 0, &mut k.file) { f.news = 0; }
     false
 }
 
@@ -576,8 +656,8 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
     // MGR: the workqueue's event manager knotes (qos with the manager flag), for the manager thread only.
     let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
     let kq = home(kq);
+    refresh(s, kq);
     let Some(list) = s.kqs.get_mut(&kq) else { return out };
-    refresh(list);
     let mut i = 0;
     while i < list.len() && out.len() < max {
         if lane.is_some_and(|m| is_manager(&list[i]) != m) { i += 1; continue; }
@@ -738,7 +818,7 @@ fn poller() {
         let mut started = false;
         for &kq in &kqs {
             let (real, lane) = match kq { MGR => (-1, Some(true)), -1 => (-1, Some(false)), k => (k, None) };
-            if let Some(l) = s.kqs.get_mut(&real) { refresh(l); }
+            refresh(s, real);
             if !s.kqs.get(&real).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some())) { continue; }
             let Some((stack, list, data)) = thread::kevent_stack() else { break };
             let (mut buf, mut left) = (data, list - 16 - data);
@@ -949,9 +1029,38 @@ mod workloop_tests {
     }
 
     #[test]
+    fn a_file_tells_what_came_to_it() {
+        use std::os::fd::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("androk-vnode-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), b"one").unwrap();
+        let (file, folder) = (std::fs::File::open(dir.join("a")).unwrap(), std::fs::File::open(&dir).unwrap());
+        let mut s = State::default();
+        for (kq, f) in [(8, &file), (9, &file), (9, &folder)] {
+            assert_eq!(change(&mut s, kq, Ev { ident: f.as_raw_fd() as u64, filter: VNODE, flags: EV_ADD | EV_CLEAR, fflags: 0x3f, ..Ev::default() }), 0);
+        }
+        let mut told = |kq: i64| collect(&mut s, kq, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.ident as i32, e.fflags)).collect::<Vec<_>>();
+        let (a, d) = (file.as_raw_fd(), folder.as_raw_fd());
+        assert!(told(9).is_empty());
+        std::fs::write(dir.join("a"), b"longer").unwrap(); // cut to nothing, then written: nothing to the folder
+        assert_eq!(told(9), [(a, WRITTEN | EXTENDED)]);
+        assert!(told(9).is_empty());
+        assert_eq!(told(8), [(a, WRITTEN | EXTENDED)]); // the other queue's knote, of the same watch
+        std::fs::create_dir(dir.join("b")).unwrap();
+        assert_eq!(told(9), [(d, WRITTEN | LINK)]);
+        std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
+        assert_eq!(told(9), [(a, RENAMED), (d, WRITTEN)]);
+        std::fs::remove_file(dir.join("c")).unwrap();
+        assert_eq!(told(9), [(a, DELETED | LINK), (d, WRITTEN)]);
+        drop_fd(&mut s, a);
+        assert_eq!((s.kqs[&8].len(), s.kqs[&9].len()), (0, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn close_drops_the_descriptors_knotes_only() {
         let mut s = State::default();
-        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0) };
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None };
         s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
         drop_fd(&mut s, 5);
         assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);

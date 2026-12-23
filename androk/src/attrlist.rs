@@ -72,8 +72,21 @@ pub fn find(fs: &crate::path::Fs, ino: u64) -> Option<Vec<u8>> {
     None
 }
 
+/// The files that iOS gave a document id (UF_TRACKED), by their numbers, which are the ids too: a list on the disk, for
+/// the Files app knows its documents by them the next time also.
+/// shortcut: a file that replaces another in a safe save does not take over its id; do so if iOS loses sight of one.
+const DOCUMENTS: &str = "private/var/db/androi-documents";
+pub fn is_document(root: &std::path::Path, ino: u64) -> bool {
+    std::fs::read(root.join(DOCUMENTS)).is_ok_and(|b| b.chunks_exact(4).any(|c| c == (ino as u32).to_le_bytes()))
+}
+pub fn make_document(root: &std::path::Path, ino: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    if is_document(root, ino) { return Ok(()); }
+    std::fs::OpenOptions::new().append(true).create(true).open(root.join(DOCUMENTS))?.write_all(&(ino as u32).to_le_bytes())
+}
+
 /// `host` is the file on the host, `guest` its path as the guest names it. Err is an errno.
-pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, size: u64, opts: u64, follow: bool) -> Result<u64, i32> {
+pub fn getattrlist(root: &std::path::Path, host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, size: u64, opts: u64, follow: bool) -> Result<u64, i32> {
     let al = unsafe { std::slice::from_raw_parts(alist as *const u32, 6) };
     let (common, vol, dir, file) = (al[1], al[2], al[3], al[4]);
     let dir_only = guest.last() == Some(&b'/');
@@ -83,6 +96,7 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
     let returned = common & 0x8000_0000 != 0;
     if !returned && (common & !CMN_KNOWN != 0 || dir & !DIR_KNOWN != 0 || file & !FILE_KNOWN != 0 || vol & !VOL_KNOWN != 0) { return Err(22); }
     let (rc, rv) = (common & CMN_KNOWN, vol & VOL_KNOWN);
+    let document = rc & 0x10_0000 != 0 && is_document(root, md.ino());
     let (rd, rf) = if md.is_dir() { (dir & DIR_KNOWN, 0) } else { (0, file & FILE_KNOWN) };
     let mut fixed = 4 + if returned { 20 } else { 0 };
     let sum = |set: u32, sizes: &[u32]| sizes.iter().enumerate().filter(|(b, _)| set & (1 << b) != 0).map(|(_, s)| (s + 3) & !3).sum::<u32>();
@@ -123,8 +137,10 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
             0x8000 => o.u32(md.uid()),
             0x10000 => o.u32(md.gid()),
             0x20000 => o.u32(crate::darwin::mode_flags(md.mode()).0 & 0o177777),
-            0x40000 => o.u32(crate::darwin::mode_flags(md.mode()).1),
-            0x80000 | 0x100000 => o.u32(0),
+            // shortcut: UF_TRACKED only for who asks for the document id too, and not in stat's flags.
+            0x40000 => o.u32(crate::darwin::mode_flags(md.mode()).1 | if document { crate::darwin::UF_TRACKED } else { 0 }),
+            0x80000 => o.u32(0),
+            0x100000 => o.u32(if document { md.ino() as u32 } else { 0 }),
             0x200000 => o.u32(7), // user access: R|W|X
             0x400000 => o.reference(&[]),
             0x800000 | 0x100_0000 => o.put(&[0; 16]),
@@ -274,11 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn a_document_has_an_id_once_it_got_one() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("androk-documents-test-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("private/var/db")).unwrap();
+        let ino = std::fs::metadata(&root).unwrap().ino();
+        // FLAGS | DOCUMENT_ID, as GenerationalStorage asks
+        let ask = || {
+            let (al, mut buf) = ([5u32, 0x14_0000, 0, 0, 0, 0], [0u32; 3]);
+            super::getattrlist(&root, &root, b"/", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 12, 0x20, true).unwrap();
+            buf
+        };
+        assert_eq!(ask(), [12, 0, 0]);
+        for _ in 0..2 { super::make_document(&root, ino).unwrap(); }
+        assert_eq!(ask(), [12, crate::darwin::UF_TRACKED, ino as u32]);
+        assert_eq!(std::fs::read(root.join(super::DOCUMENTS)).unwrap().len(), 4);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_volume_is_a_local_one() {
         // volume INFO | MOUNTFLAGS, what statfs_ext reads f_flags from
         let al = [5u32, 0, 0x8000_0000 | 0x4000, 0, 0, 0];
         let mut buf = [0u8; 16];
-        super::getattrlist(&std::env::temp_dir(), b"/tmp", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 16, 0, true).unwrap();
+        super::getattrlist("/".as_ref(), &std::env::temp_dir(), b"/tmp", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 16, 0, true).unwrap();
         assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()) & 0x1001, 0x1000); // MNT_LOCAL, not MNT_RDONLY
     }
 
@@ -291,7 +326,7 @@ mod tests {
         // common NAME | OBJTYPE, file TOTALSIZE
         let al = [5u32, 0x1 | 0x8, 0, 0, 0x2, 0];
         let mut buf = [0u8; 64];
-        super::getattrlist(&f, b"/x/file.txt", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 64, 0, true).unwrap();
+        super::getattrlist("/".as_ref(), &f, b"/x/file.txt", al.as_ptr() as u64, buf.as_mut_ptr() as u64, 64, 0, true).unwrap();
         let w = |i: usize| u32::from_le_bytes(buf[i..i + 4].try_into().unwrap());
         assert_eq!(w(0), 4 + 8 + 4 + 8 + 12); // length, then "file.txt\0" padded
         let (off, len) = (w(4) as usize, w(8));

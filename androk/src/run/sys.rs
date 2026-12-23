@@ -203,6 +203,11 @@ fn chmod(p: Result<&CStr, i32>, mode: u64) -> R {
     remode(p, |was| if darwin::mode_flags(was).1 != 0 { mode as u32 | darwin::VAULT } else { mode as u32 })
 }
 fn chflags(p: Result<&CStr, i32>, flags: u64) -> R {
+    if flags as u32 & darwin::UF_TRACKED != 0 {
+        let at = match p { Ok(p) => std::path::PathBuf::from(std::ffi::OsStr::from_bytes(p.to_bytes())), Err(fd) => format!("/proc/self/fd/{fd}").into() };
+        let m = std::fs::metadata(at).map_err(|e| darwin::errno(e.raw_os_error().unwrap_or(2)))?;
+        crate::attrlist::make_document(&fs().root, std::os::unix::fs::MetadataExt::ino(&m)).map_err(|_| 5)?; // EIO
+    }
     remode(p, |was| if was & libc::S_IFMT != libc::S_IFDIR { was } else if flags as u32 & darwin::UF_DATAVAULT != 0 { was | darwin::VAULT } else { was & !darwin::VAULT })
 }
 
@@ -973,9 +978,9 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             let h = if n == 476 { at(a[0], a[1], follow)? } else { path(a[0], follow)? };
             let hp = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(h.as_bytes()));
             let g = fs().guest(&hp);
-            crate::attrlist::getattrlist(&hp, &g, a[i + 1], a[i + 2], a[i + 3], a[i + 4], follow).map(|v| (v, 0))
+            crate::attrlist::getattrlist(&fs().root, &hp, &g, a[i + 1], a[i + 2], a[i + 3], a[i + 4], follow).map(|v| (v, 0))
         }
-        228 => { let hp = fd_path(fd)?; let g = fs().guest(&hp); crate::attrlist::getattrlist(&hp, &g, a[1], a[2], a[3], a[4], true).map(|v| (v, 0)) }
+        228 => { let hp = fd_path(fd)?; let g = fs().guest(&hp); crate::attrlist::getattrlist(&fs().root, &hp, &g, a[1], a[2], a[3], a[4], true).map(|v| (v, 0)) }
         221 | 524 => { // setattrlist(path, alist, buf, size, opts), setattrlistat(fd, path, ...)
             let i = if n == 524 { 1 } else { 0 };
             let follow = a[i + 4] & 0x1 == 0; // FSOPT_NOFOLLOW
@@ -1028,7 +1033,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                     let mut cg = if g == b"/" { Vec::new() } else { g.to_vec() };
                     cg.push(b'/'); cg.extend_from_slice(name);
                     // Built aside: an entry goes in whole or not at all.
-                    let r = crate::attrlist::getattrlist(&ch, &cg, a[1], rec.as_mut_ptr() as u64, rec.len() as u64 - 8, 1 | (a[4] & 8), false);
+                    let r = crate::attrlist::getattrlist(&fs().root, &ch, &cg, a[1], rec.as_mut_ptr() as u64, rec.len() as u64 - 8, 1 | (a[4] & 8), false);
                     let len = u32::from_le_bytes(rec[..4].try_into().unwrap()) as u64;
                     if r.is_err() || len < 4 || len > rec.len() as u64 - 8 { pos = off; continue; } // gone meanwhile
                     let adv = (len + 7) & !7;
@@ -1168,6 +1173,24 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         6 | 399 => { super::kevent::closed(fd); host(unsafe { libc::close(fd) } as i64) }
         20 => ok(pid() as u64),
         39 => ok(ppid() as u64),
+        // The number of the file with a document id, as APFS answers {id, 1, the number}: the same one here (attrlist.rs).
+        242 | 245 if a[1] as u32 == 0xc010_4a5d => {
+            let b = bytes(a[2], 16);
+            let id = u32::from_le_bytes(b[..4].try_into().unwrap()) as u64;
+            if !crate::attrlist::is_document(&fs().root, id) { return Err(2); }
+            b[8..].copy_from_slice(&id.to_le_bytes());
+            ok(0)
+        }
+        // FSIOC_CAS_BSDFLAGS {the flags expected, the new ones, those found}: chflags, unless someone else was faster.
+        242 | 245 if a[1] as u32 == 0xc00c_4114 => {
+            let (named, b) = (if n == 242 { Some(path(a[0], true)?) } else { None }, bytes(a[2], 12));
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            host(unsafe { match &named { Some(p) => libc::stat(p.as_ptr(), &mut st), None => libc::fstat(fd, &mut st) } } as i64)?;
+            let found = darwin::mode_flags(st.st_mode).1.to_le_bytes();
+            if b[..4] == found { chflags(named.as_deref().ok_or(fd), u32::from_le_bytes(b[4..8].try_into().unwrap()) as u64)?; }
+            b[8..].copy_from_slice(&found);
+            ok(0)
+        }
         242 | 245 => { // fsctl/ffsctl: reads answer zeroes (no snapshot or device status), after iDroid
             let len = (a[1] >> 16) & 0x1FFF;
             if a[1] & 0x4000_0000 != 0 && a[2] != 0 && len != 0 { bytes(a[2], len).fill(0); }
