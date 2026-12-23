@@ -31,6 +31,9 @@ if [ ! -e iosroot/Applications/PosterBoard.app/PosterBoard ]; then
   rm -f os.aea os.dmg; ls iosroot/Applications | wc -l; df -h / | tail -1
 fi
 rust/target/release/androi-ci ready iosroot
+# The app database remembers what an earlier round's kernel could run: iOS makes it anew.
+find iosroot/private/var -name '*.csstore*' -print -delete | head
+ls -la iosroot/System/Library/PrivateFrameworks/EmailDaemon.framework | grep -i 'mom\|plist'
 run tzinit 180 /usr/libexec/tzinit
 # iOS on the GPU's path (lavapipe), with pictures of the screen.
 GPU_HOST=tools/gpu-linux/out/gpu-host timeout 1700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 600 | tee logs27/watch.txt
