@@ -58,6 +58,19 @@ loads tweaks. **Enable tweak injection** loads the tweaks into iOS at its next s
 rootless tweaks for iOS 18. A tweak that ends the Home Screen again and again puts ElleKit into its
 safe mode; switching the injection off starts iOS without any.
 
+### Does iOS's passcode work?
+
+Yes: set it in iOS, **Settings › Face ID & Passcode**. The Lock Screen then asks for it, after a
+restart too, and wrong codes make you wait as on an iPhone. It locks the screen; it does not encrypt
+the files Androi keeps. Forgotten? **Remove iOS passcode** in Androi's own settings. There is no Face ID.
+
+### What does the power button do?
+
+While iOS is in front it is iOS's side button: iOS goes dark and locks together with the phone, and
+wakes with it. You see iOS's Lock Screen first if iOS has a passcode or the phone has no screen lock
+of its own; otherwise the phone's lock comes first, so Androi is no way around it. With Androi closed
+or in the background, the button is Android's again.
+
 ### Will it be fast?
 
 iOS code runs at the CPU's own speed. Graphics go from Metal to Vulkan, which costs some speed; the
