@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 27] = [
+const CODE: [(u64, u32, u32); 28] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -75,6 +75,9 @@ const CODE: [(u64, u32, u32); 27] = [
     // other state SpringBoard also hides the status bar's time.
     (0x1_d896_a43c, 0x3400_00e0, 0x1400_0004),
     (0x1_d881_4bc8, 0xb940_0800, 0x5280_0040),
+    // SBTelephonyManager: when the cellular daemon does not answer (there is none here), SpringBoard asks
+    // for everything again after a second, for ever. Its performSelector:withObject:afterDelay:inModes: goes.
+    (0x1_d875_33bc, 0x9432_29e9, 0xd503_201f),
     // UIKit: a screen as wide as no iPhone's (display.rs, Interface size) gets no status bar but a red
     // band with a bug number, _UIStatusBarVisualProvider_Fallback. It gets the one of an iPhone 13
     // (Split1170_Wide), whose notch leaves the most room beside it: adrp, add of the class.

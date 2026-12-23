@@ -358,7 +358,7 @@ def told(n):
     exe, dead = {}, collections.Counter()
     for l in open(os.path.join(OUT, f"boot{n}.log"), errors="replace"):
         pid, _, t = l.rstrip().partition("] ")
-        if m := re.match(r"androk 1\.0\.0: (\S+)", t):
+        if m := re.match(r"androk [\d.]+: (/\S+)", t):
             exe[pid] = os.path.basename(m[1])
         elif " swaps at " in t:
             say(f"{exe.get(pid)}: {t}")
@@ -757,6 +757,8 @@ def main():
         if os.environ.get("ANDROI_HZ") == "120":
             open(f"{ROOT}/private/var/db/androi-camera-nv12", "w").close()
         p = boot(n, gpu)
+        if n == 1:
+            profile("start", 60)
         global CRASHES
         CRASHES = Crashes(os.path.join(OUT, f"boot{n}.log"))
         speaker, lenses, body = Speaker(p), Lenses(), Body()
@@ -835,6 +837,8 @@ def main():
                 host.terminate()
                 host.wait()
         told(n)
+        if n == 1:
+            report("start")
         report("pages")
         report_sleeps("unlock")
         report_sleeps("pages")
