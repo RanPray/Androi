@@ -3,6 +3,7 @@
 //! the IOService plane holds the services androk answers for (key store, power, storage, the
 //! display). After iDroid's kernel/iokit.cpp and tools/fwprep/registry.go (GPL-3.0), much reduced.
 
+use crate::identity::phone;
 use std::sync::{Mutex, OnceLock};
 
 // ---- values (OSObject trees) ----
@@ -143,10 +144,10 @@ const BASE: [&str; 3] = ["IOService", "IORegistryEntry", "OSObject"];
 
 /// Values iBoot fills in from the phone's syscfg; other placeholders are left out. Made up for
 /// this phone, not any real one's.
-const FILLS: [(&str, &[u8]); 9] = [
+const FILLS: [(&str, &[u8]); 7] = [
     ("serial-number", b"F2LZA0N0KXKN\0"), ("mlb-serial-number", b"C07Z20000000000AB\0"), ("region-info", b"LL/A\0"),
     ("model-number", b"MRY42\0"), ("regulatory-model-number", b"A1984\0"), ("unique-chip-id", &0x0012_3456_789A_BCDEu64.to_le_bytes()),
-    ("chip-id", &0x8020u32.to_le_bytes()), ("board-id", &0x0Cu32.to_le_bytes()), ("config-number", &[0; 16]),
+    ("config-number", &[0; 16]),
 ];
 
 /// The network card's address, a locally administered one; Bluetooth and Ethernet have the next two.
@@ -180,6 +181,7 @@ impl Builder {
             let val = b.get(off + 36..off + 36 + len)?;
             off += 36 + ((len + 3) & !3);
             if placeholder {
+                if let Some((_, n)) = [("chip-id", phone().chip), ("board-id", phone().board_id)].iter().find(|(k, _)| *k == name) { props.set(&name, data(&n.to_le_bytes())); }
                 if let Some((_, f)) = FILLS.iter().find(|(k, _)| *k == name) { props.set(&name, data(f)); }
             } else {
                 props.set(&name, data(val));
@@ -232,11 +234,11 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     let mut b = Builder { nodes: vec![], next_id: 0x1_0000_0100 };
     let planes = dict(&[("IOService", st("IOService")), ("IODeviceTree", st("IODeviceTree"))]);
     let root = b.add("Root", "IORegistryEntry", &["IORegistryEntry", "OSObject"], 3,
-        dict(&[("IOKitBuildVersion", st("Darwin Kernel Version 24.6.0")), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(2, 32)), ("IORegistryPlanes", planes)]), None);
+        dict(&[("IOKitBuildVersion", V::Str(format!("Darwin Kernel Version {}", phone().darwin))), ("OSKernelCPUType", V::Num(0x0100_000C, 32)), ("OSKernelCPUSubtype", V::Num(2, 32)), ("IORegistryPlanes", planes)]), None);
     // IOPlatformExpertDevice in its chain: libMobileGestalt and WiFi match that class for the serial and model (iDroid's configure_platform).
-    let pf = b.add("N841AP", "AppleARMPE", &["AppleARMPE", "IODTPlatformExpert", "IOPlatformExpert", "IOPlatformExpertDevice", "IOService", "IORegistryEntry", "OSObject"], 1,
+    let pf = b.add(phone().board, "AppleARMPE", &["AppleARMPE", "IODTPlatformExpert", "IOPlatformExpert", "IOPlatformExpertDevice", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOPlatformSerialNumber", st("F2LZA0N0KXKN")), ("IOPlatformUUID", st("6B0E3C9A-0841-4F2A-9C11-A1984A000001")),
-            ("model", data(b"iPhone11,8\0")), ("compatible", data(b"N841AP\0iPhone11,8\0AppleARM\0")), ("IOPolledInterface", st(""))]), Some(root));
+            ("model", data(format!("{}\0", phone().model).as_bytes())), ("compatible", data(format!("{}\0{}\0AppleARM\0", phone().board, phone().model).as_bytes())), ("IOPolledInterface", st(""))]), Some(root));
     b.service("IOResources", "IOResources", &[("IOKit", V::Bool(true)), ("IOBSD", V::Bool(true)), ("IOConsoleUsers", V::Bool(true))], pf);
     b.service("AppleMobileFileIntegrity", "AppleMobileFileIntegrity", &[], pf);
     b.service("IOPMrootDomain", "IOPMrootDomain", &[("SleepSupported", V::Bool(false)), ("System Capabilities", num(0x1f))], pf);

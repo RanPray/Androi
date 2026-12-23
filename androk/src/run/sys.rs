@@ -797,12 +797,13 @@ fn start_time(host: i32) -> Option<Vec<u8>> {
 fn hwcap(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP) } & bit != 0) as i32 }
 fn hwcap2(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP2) } & bit != 0) as i32 }
 
+use crate::identity::phone;
 /// Named sysctls; name2oid gives each the oid [0x7fff, index]. Values for an iPhone XR on iOS 18.7.2;
 /// the list after iDroid's kernel/bsd_sysctl.cpp (GPL-3.0).
 const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
-    ("kern.ostype", || st("Darwin")), ("kern.osrelease", || st("24.6.0")), ("kern.osrevision", || i32v(199506)),
-    ("kern.version", || st("Darwin Kernel Version 24.6.0: root:xnu-11417.140.69/RELEASE_ARM64_T8020")),
-    ("kern.osversion", || st("22H124")), ("kern.osproductversion", || st("18.7.2")), ("kern.osproductversioncompat", || st("18.7.2")),
+    ("kern.ostype", || st("Darwin")), ("kern.osrelease", || st(phone().darwin)), ("kern.osrevision", || i32v(199506)),
+    ("kern.version", || st(phone().kernel)),
+    ("kern.osversion", || st(phone().build)), ("kern.osproductversion", || st(phone().ios)), ("kern.osproductversioncompat", || st(phone().ios)),
     // Without a controller bluetoothd exits at chip boot and launchd restarts it for ever; in a VM it
     // stays up, idle (after iDroid's bsd_sysctl.cpp).
     ("kern.hv_vmm_present", || i32v(ipc::exe_of(std::process::id() as i32).is_some_and(|p| format!("{p:?}").contains("bluetoothd")) as i32)),
@@ -823,10 +824,12 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("kern.waketime", || vec![0; 16]), ("kern.boottime", boottime),
     ("kern.clockrate", || [100, 10000, 0, 100, 100].into_iter().flat_map(i32::to_le_bytes).collect()), ("kern.memorystatus_vm_pressure_level", || i32v(1)),
     ("kern.monotonicclock_usecs", || i64v(std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_micros() as i64))),
-    ("hw.osenvironment", || st("")), ("hw.target", || st("N841AP")), ("hw.targettype", || st("N841")),
-    ("hw.jetsam_properties_product_type", || st("N841")), ("hw.ephemeral_storage", || i32v(0)),
-    ("hw.features.allows_security_research", || i32v(0)), ("hw.machine", || st("iPhone11,8")), ("hw.model", || st("N841AP")),
-    ("hw.product", || st("iPhone11,8")), ("hw.ncpu", || i32v(ncpu())), ("hw.availcpu", || i32v(ncpu())), ("hw.activecpu", || i32v(ncpu())),
+    ("hw.osenvironment", || st("")), ("hw.target", || st(phone().board)), ("hw.targettype", || st(phone().target)),
+    ("hw.jetsam_properties_product_type", || st(phone().target)), ("hw.ephemeral_storage", || i32v(0)),
+    ("hw.features.allows_security_research", || i32v(0)), ("hw.machine", || st(phone().model)), ("hw.model", || st(phone().board)),
+    // shortcut: launchd of iOS 27 sets it and ends if it cannot; what it sets is not kept, until something reads it.
+    ("hw.mempath", || st("")),
+    ("hw.product", || st(phone().model)), ("hw.ncpu", || i32v(ncpu())), ("hw.availcpu", || i32v(ncpu())), ("hw.activecpu", || i32v(ncpu())),
     ("hw.physicalcpu", || i32v(ncpu())), ("hw.physicalcpu_max", || i32v(ncpu())), ("hw.logicalcpu", || i32v(ncpu())),
     ("hw.logicalcpu_max", || i32v(ncpu())), ("hw.byteorder", || i32v(1234)), ("hw.pagesize", || i64v(16384)),
     ("hw.pagesize32", || i64v(16384)), ("vm.pagesize", || i32v(16384)), ("hw.memsize", || i64v(memsize())),

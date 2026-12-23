@@ -1,0 +1,15 @@
+//! The iPhone and the iOS that androk says it is: the ones of the firmware that it runs.
+
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+pub struct Phone { pub ios: &'static str, pub build: &'static str, pub darwin: &'static str, pub kernel: &'static str, pub model: &'static str, pub board: &'static str, pub target: &'static str, pub chip: u32, pub board_id: u32 }
+
+const XR: Phone = Phone { ios: "18.7.2", build: "22H124", darwin: "24.6.0", kernel: "Darwin Kernel Version 24.6.0: root:xnu-11417.140.69/RELEASE_ARM64_T8020",
+    model: "iPhone11,8", board: "N841AP", target: "N841", chip: 0x8020, board_id: 0x0C };
+const PRO_18: Phone = Phone { ios: "27.3", build: "24C69", darwin: "27.3.0", kernel: "Darwin Kernel Version 27.3.0: Sat Nov 14 17:38:01 PST 2026; root:xnu-13432.62.1~10/RELEASE_ARM64_T8160",
+    model: "iPhone19,2", board: "V63AP", target: "V63", chip: 0x8160, board_id: 0x0A };
+
+/// Whether the shared cache is the one for the A20 (run/cache.rs): iOS 27 on an iPhone 18 Pro.
+pub static A20: AtomicBool = AtomicBool::new(false);
+
+pub fn phone() -> &'static Phone { if A20.load(Relaxed) { &PRO_18 } else { &XR } }

@@ -341,6 +341,7 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize)
 pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
     if !dir.join(main(&dir)).is_file() { return Ok(0); }
+    crate::identity::A20.store(main(&dir) == MAIN_X1, Relaxed);
     if first { patch(&dir, pac)?; }
     let mut base = 0;
     let mut hdr = Vec::new();

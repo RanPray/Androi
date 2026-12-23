@@ -15,6 +15,7 @@ mod macho;
 mod ipc;
 mod shm;
 mod codesign;
+mod identity;
 mod iokit;
 mod iosurface;
 mod jetsam;
