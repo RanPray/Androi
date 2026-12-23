@@ -344,6 +344,7 @@ jobs:
           if [ $UI_TEST = ui-tweaks ]; then
             time rust/target/release/androi-ipa sileo parts iosroot androk/target/release/androk
             tools/testtweak/build.sh && cp tools/testtweak/out/AndroiTest.{dylib,plist} iosroot/private/var/jb/usr/lib/TweakInject/
+            cp tools/testtweak/com.androi.test.plist iosroot/private/var/jb/Library/LaunchDaemons/
           fi
           # A photo to make a wallpaper of.
           mkdir -p iosroot/private/var/mobile/Media/DCIM/100APPLE && cp tools/wallpaper.jpg iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG

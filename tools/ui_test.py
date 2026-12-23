@@ -645,6 +645,7 @@ def tweaks(scr, p, n):
     step(scr, p, f"b{n}-sileo-back", 60, 450, 350, 450, limit=8)
     step(scr, p, f"b{n}-settings", 351, 627, quiet=6)
     step(scr, p, f"b{n}-settings-home", 207, 892, 207, 450, 0.2, limit=8)
+    say("a package's daemon:", "ran" if os.path.exists(f"{ROOT}/private/var/mobile/androi-daemon-ran") else "DID NOT RUN")
     with open(os.path.join(OUT, f"boot{n}.log"), errors="replace") as f:
         for l in sorted({l[l.index("androi-tweak: "):].strip() for l in f if "androi-tweak: " in l}) or ["NO TWEAK LOADED"]:
             say(l)

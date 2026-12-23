@@ -117,15 +117,28 @@ static void take(id fm) {
     }
 }
 
+/// Runs a tool of the bootstrap. 0: it is happy.
+static int run(char *const *args) {
+    int pid, status = -1;
+    if (!posix_spawn(&pid, args[0], 0, 0, args, environment)) waitpid(pid, &status, 0);
+    return status;
+}
+
+/// The daemons of the packages in /var/jb: launchd forgets them with each start.
+static void daemons(void) {
+    // The bootstrap's own one sends an iPhone's identity to a server that keeps firmware signatures: here is no iPhone.
+    unlink("/var/jb/Library/LaunchDaemons/us.diatr.shshd.plist");
+    char *args[] = {"/var/jb/usr/bin/launchctl", "bootstrap", "system", "/var/jb/Library/LaunchDaemons", 0};
+    if (!access(args[0], 0)) say(run(args) ? "lsrebuild: launchd refused daemons of /var/jb\n" : "lsrebuild: launchd knows the daemons of /var/jb\n");
+}
+
 /// The apps in /var/jb, which the bootstrap or a package put there, are made known; those that went with it are forgotten.
 static void sileo(id fm) {
     id folder = str("/var/jb/Applications"), apps = m2(fm, "contentsOfDirectoryAtPath:error:", folder, 0);
     for (unsigned long i = 0; i < count(apps); i++) {
         if (!ask(at(apps, i), "hasSuffix:", str(".app"))) continue;
-        char *args[] = {"uicache", "-p", (char *)m0(join(folder, at(apps, i)), "fileSystemRepresentation"), 0};
-        int pid, status = -1;
-        if (!posix_spawn(&pid, "/var/jb/usr/bin/uicache", 0, 0, args, environment)) waitpid(pid, &status, 0);
-        say(status ? "lsrebuild: uicache failed for " : "lsrebuild: registered "), say(args[2]), say("\n");
+        char *args[] = {"/var/jb/usr/bin/uicache", "-p", (char *)m0(join(folder, at(apps, i)), "fileSystemRepresentation"), 0};
+        say(run(args) ? "lsrebuild: uicache failed for " : "lsrebuild: registered "), say(args[2]), say("\n");
     }
     if (!access("/var/jb", 0)) return;
     id all = m0(ws, "allInstalledApplications");
@@ -171,6 +184,7 @@ int main(int argc, char **argv, char **envp) {
     }
     take(fm);
     if (access(AUTO_LOCK, 0)) auto_lock();
+    daemons();
     pop(pool);
     for (;; sleep(1)) {
         int ipa = !unlink(INBOX "/.new"), jb = !unlink(INBOX "/.sileo") || forgot;

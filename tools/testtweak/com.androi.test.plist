@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.androi.test</string>
+<key>ProgramArguments</key><array><string>/var/jb/usr/bin/touch</string><string>/private/var/mobile/androi-daemon-ran</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
