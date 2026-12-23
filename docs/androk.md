@@ -5,10 +5,10 @@ normal Linux processes inside the Androi app. It does not boot a machine: Linux 
 kernel. androk loads iOS programs, traps the system calls they make and answers them the way XNU
 would.
 
-> **State:** iOS command-line programs from the restore ramdisk run to their end under androk:
-> `expr 6 '*' 7` prints `42`, and `cat`, `sed`, `mkdir`, `mv`, `rm -r` and `ln -s` work. They run
-> in CI on an arm64 Linux machine on every push, and the self-test runs on phones (Poco F7). One
-> process with one thread; launchd and the Home Screen need more (see [Next](#next)).
+> **State:** iOS 18.7.2 runs under androk, from launchd to the Home Screen and its apps: about 360
+> programs. On every push CI runs androk's tests and boots iOS on an arm64 Linux machine; on phones it is
+> tested on a Poco F7. What is missing is under [What works](#what-works), last points, and
+> [Next](#next).
 
 androk follows the design of iDroid's kernel, `ikernel` (GPL-3.0), ported to Rust. See
 [Licenses](../README.md#licenses).
@@ -108,7 +108,8 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   battery come from it (`panel.rs`, `gpu.rs`), sound and volume pass both ways (`audio.rs`).
 - **Network:** iOS sees the phone's Wi-Fi or mobile data as `en0` (`net.rs`, `config.rs`, `wifi.rs`); its sockets are the phone's.
 - **Hardware:** camera, flashlight, microphone, vibration motor and motion sensors come from the app over sockets (`camera.rs`, `audio.rs`, `hid.rs`).
-- **Not yet:** video recording, Bluetooth, telephony, `kevent` for files and signals, Mach exception ports.
+- **File events:** fseventsd hears of changes in the folders the Files app shows (`fsevents.rs`).
+- **Not yet:** video recording, Bluetooth, telephony, `kevent` for signals, Mach exception ports.
   Every missing call is written to the log with its name.
 
 ## Running androk
@@ -124,6 +125,6 @@ androk runs only on arm64 Linux (an Android phone, or an arm64 computer). In the
 
 ## Next
 
-- androgpu: the accelerator's own user client and the command ring, so iOS's Metal creates a
-  device and QuartzCore draws its first frame.
-- The first frame shown in the app, then touch.
+- `kevent` for signals, Mach exception ports.
+- Video recording, through Android's encoder.
+- More is in the [Roadmap](roadmap.md).

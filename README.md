@@ -20,9 +20,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/androi-screens.png" alt="Androi: setup, device check, firmware, Home, Device, Settings" width="100%">
+  <img src="docs/images/ios-screens.webp" alt="iOS 18.7.2 on a Poco F7: the Lock Screen and the Home Screen with a photo as wallpaper" width="62%">
 </p>
-<p align="center"><sub>Every screen is rendered by the app itself. Example phone: Snapdragon 680, 6 GB RAM.</sub></p>
+<p align="center"><sub>iOS 18.7.2 on a Poco F7. Both pictures are screenshots from the phone.</sub></p>
+
+<p align="center">
+  <img src="docs/images/androi-app.webp" alt="The Androi app: the check of the phone, Home, Settings" width="100%">
+</p>
+<p align="center"><sub>The Androi app: the check of the phone, Home and Settings.</sub></p>
 
 ## What Androi is
 
@@ -33,15 +38,16 @@ iOS process is an ordinary Linux process inside the app; androk answers its syst
 The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 0.1: iOS boots to its Home Screen and uses the phone's hardware.** On a Poco F7 iOS starts,
-> unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with touch, the keyboard,
-> sound, the battery and the volume keys. Internet, camera, microphone, IPA import and Sileo are new:
-> they work in CI and have yet to prove themselves on phones. What works and what does not is under
-> [Progress](#progress).
+> **Version 0.1, the first release: iOS boots to its Home Screen and uses the phone's hardware.** On a
+> Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
+> touch, the keyboard, sound, the battery, the volume keys and your photo as wallpaper. Internet,
+> camera, microphone, IPA import and Sileo are new: they work in CI and have yet to prove themselves on
+> phones. What works and what does not is under [Progress](#progress), and everything in one page in the
+> [release notes](RELEASE.md).
 
 ## Quick start
 
-1. Download `Androi.apk` from the latest [GitHub Actions build](../../actions) (artifact `Androi-apk`).
+1. Download `Androi.apk` from the [latest release](../../releases/latest).
 2. Follow the setup: the app checks your phone and asks to allow background processes.
 3. Get the firmware: **Download** from Apple (8.68 GB, Stop and Resume) or **Import IPSW**.
 4. Tap **Prepare iOS**: the firmware is decrypted and unpacked on the phone (about 20 GB).
@@ -60,14 +66,17 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **The system**: launchd, about 360 programs, SpringBoard, backboardd | done |
 | ✅ | **Display and GPU**: IOSurface, the framebuffer, Metal on the phone's Vulkan, 30, 60 or 120 Hz | done (Poco F7) |
 | ✅ | **Touch, keyboard, sound, volume, battery** | done (Poco F7) |
-| 🟡 | **Internet** over the phone's Wi-Fi or mobile data; iOS shows the phone's Wi-Fi | works in CI, new on phones |
+| ✅ | **Your photo as wallpaper**, on the Lock Screen and the Home Screen | done (Poco F7) |
+| 🟡 | **Internet** over the phone's Wi-Fi or mobile data | works in CI; the Poco F7's iOS shows the Wi-Fi |
 | 🟡 | **Camera** (both sides, photos), **flashlight**, **microphone** | works in CI, new on phones; no video recording yet |
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
+| 🟡 | **Files**: "On My iPhone" and new folders | works in CI, new on phones |
+| 🟡 | **The power button** as iOS's side button | new |
 | 🟡 | **Import IPA**: apps that are not encrypted, such as open source ones | works in CI, new on phones |
 | 🟡 | **Sileo**, the rootless bootstrap, tweaks with ElleKit | works in CI, new on phones |
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony, video recording | planned |
-| ❌ | Apps from the App Store: Apple encrypts them for a real device's chip | cannot run |
+| ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
 | ⬜ | More firmware: other iOS versions, iPadOS | later |
 
 "CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
@@ -117,6 +126,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
+| [Release notes](RELEASE.md) | Version 0.1 from beginning to end |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW: download, check, decryption, unpacking |

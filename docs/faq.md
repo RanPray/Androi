@@ -41,9 +41,10 @@ The firmware is 8.68 GB. The prepared system is about 20 GB. Keep 50 GB free.
 
 ### Can I use the App Store and iCloud?
 
-The App Store opens, but its apps are encrypted for the chip of a real device. Androi does not break
-that, so they cannot run. Signing in to an Apple Account needs Apple's servers to trust the device,
-and Androi does not pretend to be a real, signed iPhone: expect a refusal.
+No. The App Store opens and says "Cannot Connect": its servers ask for a token that only a real device's
+chip can make. Its apps are encrypted for such a chip too. Androi does not break that protection. Signing
+in to an Apple Account, and with it iCloud, iMessage and FaceTime, needs the same proof, and Androi does
+not pretend to be a real, signed iPhone.
 
 ### Can I install other apps?
 

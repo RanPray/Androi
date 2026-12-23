@@ -180,7 +180,7 @@ impl Info {
         });
         let gpu = if self.gpu.is_empty() { "-".to_string() } else { self.gpu.clone() };
         v.push(if self.vulkan {
-            Row { icon: "monitor-smartphone", title: "GPU", value: gpu, note: "Vulkan available (Metal through Vulkan later).", level: Level::Ok }
+            Row { icon: "monitor-smartphone", title: "GPU", value: gpu, note: "Vulkan available: iOS draws with the GPU.", level: Level::Ok }
         } else {
             Row { icon: "monitor-smartphone", title: "GPU", value: gpu, note: "No Vulkan: the screen is drawn by the CPU.", level: Level::Warn }
         });

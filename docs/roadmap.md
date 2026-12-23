@@ -68,4 +68,5 @@
   app no access to the chip, only to its own Bluetooth API. Both ends must be translated.
 - [ ] **Photo flash:** the flashlight works, photos are taken without it.
 - [ ] Opening an `.ipa` from another app with Androi.
-- [ ] `kevent` for files and signals, Mach exception ports.
+- [ ] `kevent` for signals, Mach exception ports.
+- [ ] File events (`/dev/fsevents`) beyond the folders the Files app shows.

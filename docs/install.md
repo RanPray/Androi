@@ -7,11 +7,11 @@ Androi runs iOS inside an Android app. This page takes you from the APK to the f
 
 ## 1. Get the APK
 
-1. Open the [Actions tab](../../../actions) of the repository and pick the newest green run.
-2. Scroll to **Artifacts** and download `Androi-apk`. It is a ZIP with `Androi.apk` inside.
-3. Open `Androi.apk` on the phone. Allow installs from your browser or file manager when Android asks.
+1. Open the [latest release](../../../releases/latest) and download `Androi.apk` under **Assets**.
+2. Open it on the phone. Allow installs from your browser or file manager when Android asks.
 
-Only arm64 phones are supported (`arm64-v8a`). There are no releases yet.
+Only arm64 phones are supported (`arm64-v8a`). Newer builds between two releases are in the
+[Actions tab](../../../actions): the artifact `Androi-apk` of a green run is a ZIP with `Androi.apk` inside.
 
 ## 2. Setup
 
@@ -76,8 +76,7 @@ while it is on screen. To change Androi's settings while iOS runs, hold the Andr
 
 Androi asks GitHub for a newer release at its start and once a day, and tells you with a dialog and a
 notification. **Settings › Check for updates** asks at once. **Download** opens the release's page.
-Install the new APK over the old one: iOS, your apps and settings stay. There are no releases yet, so
-until the first one the check finds nothing.
+Install the new APK over the old one: iOS, your apps and settings stay.
 
 If Android says that the app is *not installed* or that it *conflicts with an existing package*, the
 two APKs have different signatures: builds from before 23 December 2026 each had their own. Uninstall
