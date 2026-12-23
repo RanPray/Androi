@@ -2048,6 +2048,19 @@ fn posix_sem(n: u64, a: [u64; 8]) -> R {
 
 fn ok_fd(fd: i32) -> R { ok(fd as u64) }
 
+/// Tells who holds a record lock that a thread is refused again and again: SQLite gives up after ten seconds of it
+/// ("locking protocol"), and its program may end then.
+fn lock_refused(fd: i32, mut fl: libc::flock, lc: i32, refused: bool) {
+    thread_local!(static LAST: std::cell::Cell<(i64, u32)> = const { std::cell::Cell::new((0, 0)) }); // the first byte, and how often
+    let (at, n) = LAST.get();
+    if refused { LAST.set((fl.l_start as i64, if at == fl.l_start as i64 { n + 1 } else { 1 })); } else if at == fl.l_start as i64 { LAST.set((0, 0)); }
+    if LAST.get().1 != 64 || !refused { return; }
+    let get = if lc == libc::F_SETLK { libc::F_GETLK } else { libc::F_OFD_GETLK };
+    if unsafe { libc::fcntl(fd, get, &mut fl) } < 0 { return; }
+    let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_default();
+    log(&format!("androk: a lock of {} was refused 64 times: bytes {}+{} are held by pid {} (-1: by an open file), type {}", path.display(), fl.l_start, fl.l_len, fl.l_pid, fl.l_type));
+}
+
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
         63 => ok(4), // F_GETPROTECTIONCLASS: class D, no data protection (after iDroid)
@@ -2063,7 +2076,9 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             (fl.l_whence, fl.l_start, fl.l_len) = (whence, start as _, len as _);
             // shortcut: the timeout forms (10, 93) wait without a limit
             let lc = match cmd { 7 => libc::F_GETLK, 92 => libc::F_OFD_GETLK, 8 => libc::F_SETLK, 90 => libc::F_OFD_SETLK, 9 | 10 => libc::F_SETLKW, _ => libc::F_OFD_SETLKW };
-            if unsafe { libc::fcntl(fd, lc, &mut fl) } < 0 { return Err(host_err()); }
+            let e = (unsafe { libc::fcntl(fd, lc, &mut fl) } < 0).then(host_err);
+            if (lc == libc::F_SETLK || lc == libc::F_OFD_SETLK) && ty != 2 { lock_refused(fd, fl, lc, e == Some(35)); }
+            if let Some(e) = e { return Err(e); }
             if lc == libc::F_GETLK || lc == libc::F_OFD_GETLK {
                 let ty = match fl.l_type as i32 { libc::F_RDLCK => 1i16, libc::F_WRLCK => 3, _ => 2 };
                 let d = bytes(arg, 24);
