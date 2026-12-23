@@ -30,6 +30,8 @@ const ST_BULK: u64 = 0x30;
 const BULK: usize = 0x74;
 /// (offset, size) of what each bit of a change stands for, as IOSurface.framework's _getDirtyMask compares them.
 const BULK_FIELDS: [(usize, usize); 18] = [(0, 32), (32, 16), (48, 8), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 24), (88, 4), (92, 8), (100, 1), (104, 8), (112, 4), (101, 1)];
+/// The YCbCr matrix in the bulk attachments, by its number in H.273 (_IOSurfaceClientGetYCbCrMatrix).
+const MATRIX: usize = 58;
 const STATE2: u64 = 0x2000;
 /// androk's own word at the state page's end: set once the GPU works on the surface in place, so CPU locks go to the host.
 const ST_ON_GPU: u64 = STATE - 8;
@@ -373,6 +375,9 @@ fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Resul
         if changed >> bit & 1 == 0 || o + n > have { continue; }
         match from { Some(f) => at[o..o + n].copy_from_slice(&f[o..o + n]), None => at[o..o + n].fill(0) }
     }
+    // Android's encoders write 5, whose numbers are BT.601's; iOS has a name for them only as 6. The GPU driver in
+    // iOS makes no texture with a matrix without a name, and the video is black.
+    if at[MATRIX] == 5 { at[MATRIX] = 6; }
     // QuartzCore looks a key up in IOSurfaceCopyAllValues' result of such a surface without checking it:
     // NULL while the size is 0. An empty dictionary takes 8 bytes.
     if from.is_some() && changed != 0 && word(s, ST_ATTACH_SIZE).load(Relaxed) == 0 {
@@ -380,18 +385,6 @@ fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Resul
         let _ = word(s, ST_ATTACH_SEED).compare_exchange(0, 3, Relaxed, Relaxed);
     }
     Ok(vec![])
-}
-
-/// A video's YCbCr matrix by a name that the GPU driver in iOS knows; it makes no texture with another, and
-/// the video is black. Android's encoders write 5, whose numbers are BT.601's, which iOS has a name for only as 6.
-fn known_matrix(k: &str, v: V) -> V {
-    match v {
-        V::Str(s) if k == "IOSurfaceYCbCrMatrix" && s.starts_with("YCbCrMatrix#") => {
-            crate::ipc::log(&format!("IOSurface: a video with {s}, shown as BT.601"));
-            V::Str("ITU_R_601_4".into())
-        }
-        v => v,
-    }
 }
 
 fn key_of(b: &[u8]) -> String { String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned() }
@@ -429,7 +422,7 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             let t = table();
             let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
             let mut d = values(s);
-            for (k, v) in ups { let v = known_matrix(&k, v); match d.iter_mut().find(|(n, _)| *n == k) { Some(e) => e.1 = v, None => d.push((k, v)) } }
+            for (k, v) in ups { match d.iter_mut().find(|(n, _)| *n == k) { Some(e) => e.1 = v, None => d.push((k, v)) } }
             store(s, d)?;
             let seed = (word(s, ST_ATTACH_SEED).load(Relaxed) | 1) + 2;
             word(s, ST_ATTACH_SEED).store(seed, Relaxed);
@@ -521,13 +514,6 @@ mod tests {
 
     /// The call as iOS 18.7.2's IOSurfaceClientSetBulkAttachments makes it (0x90 bytes).
     #[test]
-    fn a_matrix_has_a_name_the_gpu_knows() {
-        for (k, v, want) in [("IOSurfaceYCbCrMatrix", "YCbCrMatrix#5", "ITU_R_601_4"), ("IOSurfaceYCbCrMatrix", "ITU_R_709_2", "ITU_R_709_2"), ("Other", "YCbCrMatrix#5", "YCbCrMatrix#5")] {
-            assert!(matches!(known_matrix(k, V::Str(v.into())), V::Str(s) if s == want));
-        }
-    }
-
-    #[test]
     fn bulk_attachments() {
         let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         crate::ipc::init(None);
@@ -547,6 +533,12 @@ mod tests {
         assert_eq!(word(s, ST_ATTACH_SIZE).load(Relaxed), 8);
         assert_eq!(trap(9, &[id as u64, 1 << 1, 0]), 0);
         assert_eq!((at(32), at(101)), (0, 7));
+        for (given, kept) in [(5, 6), (1, 1), (9, 9)] {
+            arg[MATRIX] = given;
+            arg[0x80..0x88].copy_from_slice(&(1u64 << 5).to_le_bytes());
+            method(27, &[], &arg, &mut []).unwrap();
+            assert_eq!(at(MATRIX), kept);
+        }
         assert_eq!((trap(5, &[id as u64, 0, 0]), trap(5, &[id as u64, 0, 0])), (0, NOT_FOUND));
     }
 
