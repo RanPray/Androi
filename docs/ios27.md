@@ -43,8 +43,11 @@ the same masks over 79 million words of 18.7.2 show what is only data that looks
   128 MB, a part's code is up to 131 MB, and between two of them 2.6 to 3.4 MB of addresses are free. Parts 01, 03 and 05 need
   0.3 to 0.5 MB each. Registers are put away 144 to 160 bytes under `sp`: a signal's frame must stay below that.
 - `run/cache.rs` (`x1_prepare`) does it once for the files and writes the gaps' code into `.androk-rooms`. It changes only sections
-  that hold instructions: a constant can look like one. Tried on six of the 81 files; nothing of iOS 27 has run yet.
-- Open: programs outside the cache have no such gaps, and `min`, `ctz` and the like in them are not translated yet.
+  that hold instructions: a constant can look like one. Tried on six of the 81 files.
+- Programs outside the cache get the same as they are mapped (`run/mod.rs`, `x1_rewrite`), with the longer pieces right after them.
+  Open: libraries that `dyld` maps itself (`run/sys.rs`).
+- First run: iOS 27's own `dyld` starts `backboardd`, reads its load commands and ends with "Library not loaded: … no dyld cache".
+  That is right, as the cache (6.3 GB) was not there. Next is a CI job that has it.
 - Without pointer authentication everywhere (`pac = false`, as on phones that lack it) nothing has to match the new signatures,
   which also hold the address of the code.
 - Six samples (3.1 million words), disassembled whole, show no other new kind. SVE, SME, `bc.cond` and the memory copy
@@ -94,7 +97,7 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 
 ## In which order
 
-1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it: done but for programs outside the cache.
+1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it: done but for libraries outside the cache.
 2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up.
 3. New calls and messages as the log asks for them; the lists of services.
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)).

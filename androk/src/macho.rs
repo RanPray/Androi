@@ -31,6 +31,8 @@ pub struct Image {
     pub dylinker: Option<String>,
     /// Sections holding instructions (unslid address, size): the only bytes code rewrites touch.
     pub code: Vec<(u64, u64)>,
+    /// For the A20 (arm64e_x1), whose instructions rewrite::x1_code writes anew.
+    pub x1: bool,
 }
 
 impl Image {
@@ -70,7 +72,7 @@ pub fn parse_at(file: &[u8], at: Option<u64>) -> Result<Image> {
         return Err(bad("no arm64 slice"));
     }
     if le32(file, 0)? != 0xfeed_facf || le32(file, 4)? != CPU_ARM64 { return Err(bad("not an arm64 Mach-O")); }
-    let mut img = Image { filetype: le32(file, 12)?, flags: le32(file, 24)?, ..Default::default() };
+    let mut img = Image { filetype: le32(file, 12)?, flags: le32(file, 24)?, x1: le32(file, 8)? & 0xFF_FFFF == 12, ..Default::default() };
     let (ncmds, size) = (le32(file, 16)? as usize, le32(file, 20)? as usize);
     if 32 + size > file.len() || ncmds > 4096 { return Err(bad("load commands outside the file")); }
     let mut off = 32;

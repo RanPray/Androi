@@ -88,6 +88,7 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
         }
         end = end.max(a + s.vmsize);
     }
+    if img.x1 { end = x1_rewrite(img, slide, vm::round(end))?; }
     let done = crate::rewrite::done(file, pac);
     let changed: usize = img.code.iter().filter(|_| !done).map(|&(addr, size)| rewrite(addr + slide, size, pac)).sum();
     for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
@@ -98,6 +99,28 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
     let entry = match (img.thread_pc, img.main_off) { (Some(pc), _) => pc + slide, (None, Some(off)) => mh + off, _ => 0 };
     if unsafe { TRACE } { log(&format!("androk: mapped {:#x}..{end:#x}, entry {entry:#x}, {changed} code words rewritten", mh)); }
     Ok(Loaded { mh, entry, end })
+}
+
+/// How much may follow a program for the A20: what of its code did not fit in its place.
+const X1_ROOM: u64 = 1 << 20;
+
+/// The code of a program for the A20 in words that every arm64 CPU has; what takes more than one goes to `at`. Returns where that ends.
+fn x1_rewrite(img: &macho::Image, slide: u64, at: u64) -> Result<u64, String> {
+    let mut rooms = [crate::rewrite::Room { at, size: X1_ROOM, words: vec![] }];
+    for &(addr, size) in &img.code {
+        let words = unsafe { std::slice::from_raw_parts_mut((addr + slide) as *mut u32, (size / 4) as usize) };
+        crate::rewrite::x1_code(words, addr + slide, &mut rooms)?;
+        clear_cache(addr + slide, size);
+    }
+    let words = &rooms[0].words;
+    if words.is_empty() { return Ok(at); }
+    let len = vm::round(words.len() as u64 * 4);
+    let r = unsafe { libc::mmap(at as _, len as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    if r == libc::MAP_FAILED { return Err(format!("room for the A20's instructions: {}", std::io::Error::last_os_error())); }
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), at as *mut u32, words.len()) };
+    vm::mprotect(at, len, libc::PROT_READ | libc::PROT_EXEC);
+    clear_cache(at, len);
+    Ok(at + len)
 }
 
 /// launchd ends an extension that has not checked in after its 5 s, and what wants it asks again: on a slow phone the
@@ -510,7 +533,7 @@ pub fn run(o: Options) -> Result<(), String> {
     if let Some(dl) = &eimg.dylinker {
         let (df, dimg) = open_image(&fs, dl)?;
         let (_, dhi) = dimg.span(0);
-        let base = vm::alloc(dhi, vm::PAGE).ok_or("no room for dyld")?;
+        let base = vm::alloc(dhi + if dimg.x1 { X1_ROOM } else { 0 }, vm::PAGE).ok_or("no room for dyld")?;
         let d = map(&df, &dimg, base, pac)?;
         entry = d.entry;
         log(&format!("androk: dyld {dl} at {base:#x}"));
