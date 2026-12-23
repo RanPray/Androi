@@ -1098,7 +1098,9 @@ fn attributes_locked(name: u32, flavor: u32, count: u32) -> Vec<u32> {
     let mut v = match flavor {
         1 => vec![limit],
         2 => vec![(p.links != 0) as u32, p.seq.load(Relaxed), p.mscount, limit, p.count, 0, (p.refs > 1) as u32, (p.pd != 0) as u32, (p.ns != 0) as u32, 0],
-        _ => vec![0; 32],
+        7 => vec![0; 17], // MACH_PORT_INFO_EXT
+        8 => vec![0; 2], // MACH_PORT_GUARD_INFO
+        _ => vec![0],
     };
     v.truncate(count as usize);
     v
@@ -1998,13 +2000,16 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
                 5 => vec![31, 47, 31, 0, 4, 63, 80, 127],
                 11 => vec![0],
                 12 => vec![0x0100_000c, 2],
-                _ => { log(&format!("androk: host_info flavor {flavor}: zeroes")); vec![0; cap.min(64) as usize] }
+                _ => { log(&format!("androk: host_info flavor {flavor} refused")); vec![] }
             };
-            Reply::simple(0, &counted(w, cap))
+            if w.is_empty() { Reply::simple(KERN_INVALID_ARGUMENT, &[]) } else { Reply::simple(0, &counted(w, cap)) }
         }
         (Kobj::Host | Kobj::HostPriv, 202) => Reply::simple(0, &16384u64.to_le_bytes()), // host_page_size
         (Kobj::Host | Kobj::HostPriv, 206) => Reply::port(CLOCK, PORT_SEND),          // host_get_clock_service
-        (Kobj::Host | Kobj::HostPriv, 216 | 219) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(64) as usize], cap)) }
+        (Kobj::Host | Kobj::HostPriv, 216 | 219) => match unlocked(|| crate::usage::host(arg(msg, 0), id == 219)) {
+            Some(v) => Reply::simple(0, &counted(v, arg(msg, 1))),
+            None => Reply::simple(KERN_INVALID_ARGUMENT, &[]),
+        },
         (Kobj::Host | Kobj::HostPriv, 412) => {
             // host_get_special_port(node, which): 1 host, 2 host_priv, others as set (launchd sets them).
             let which = arg(msg, 1) as i32;
@@ -2023,9 +2028,14 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             } else if flavor == 17 { // TASK_DYLD_INFO: dyld_all_image_infos' address and size, format 1 (64 bits)
                 let word = |i: usize| [kt.dyld[i] as u32, (kt.dyld[i] >> 32) as u32];
                 Reply::simple(0, &counted([&word(0)[..], &word(1), &[1]].concat(), cap))
+            } else if flavor == 13 { // TASK_SECURITY_TOKEN
+                Reply::simple(0, &counted(vec![kt.uid, kt.gid], cap))
             } else {
-                if flavor != 20 { log(&format!("androk: task_info flavor {flavor}: zeroes")); }
-                Reply::simple(0, &counted(vec![0; cap.min(128) as usize], cap))
+                let pid = kt.pid;
+                match unlocked(|| crate::usage::task(flavor, pid)) {
+                    Some(v) => Reply::simple(0, &counted(v, cap)),
+                    None => { log(&format!("androk: task_info flavor {flavor} refused")); Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
+                }
             }
         }
         (Kobj::Host | Kobj::HostPriv, 225 | 228) => Reply::simple(0, &[]), // host_set_atm_diagnostic_flag, _multiuser_config_flags
@@ -2205,7 +2215,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             crate::run::thread::set_policy(id, u32_at(msg, 8), [arg(msg, 0) as i32, arg(msg, 1) as i32, arg(msg, 2) as i32]);
             Reply::simple(0, &[])
         }
-        (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; cap.min(16) as usize], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
+        (Kobj::Thread, 3618) => { let cap = arg(msg, 1); let mut b = counted(vec![0; match arg(msg, 0) { 2 => 4, 9 => 2, _ => 1 }], cap); b.extend(u32s(&[0])); Reply::simple(0, &b) } // thread_policy_get
         (Kobj::Host | Kobj::HostPriv, 217) => Reply::simple(0, &[]), // host_request_notification
         (Kobj::Task, 4811) => vm_map(kdata, msg),
         #[cfg(target_arch = "aarch64")]
@@ -2256,7 +2266,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let (name, flavor) = (u32_at(msg, 8), arg(msg, 0));
             match unlocked(|| crate::run::thread::info(name, flavor)) { Ok(v) => Reply::simple(0, &counted(v, arg(msg, 1))), Err(e) => Reply::simple(e as i32, &[]) }
         }
-        (Kobj::Thread, 3612) => { let cap = arg(msg, 1); Reply::simple(0, &counted(vec![0; cap.min(32) as usize], cap)) } // another task's thread
+        (Kobj::Thread, 3612) => Reply::simple(0, &counted(vec![0; match arg(msg, 0) { 3 => 10, 4 => 6, 5 => 28, _ => 5 }], arg(msg, 1))), // another task's thread
         _ => {
             log(&format!("androk: MIG {id} ({}) on {kind:?} port missing", crate::names::mig(id)));
             Reply::simple(if id < 100 { KERN_INVALID_ARGUMENT } else { MIG_BAD_ID }, &[])
@@ -3264,6 +3274,9 @@ pub(crate) mod tests {
         assert_eq!((old[6], old[7], old[6 + 1 + 3 * 32 + 2]), (32, 0, 0));
         set_dyld(0x1_0000_0002, 0x170);
         assert_eq!(call(&[19 | 21 << 8, 40, TASK, reply, 0, 3405, 0, 1, 17, 5])[8..15], [0, 5, 2, 1, 0x170, 0, 1]);
+        // TASK_BASIC_INFO with its size in bytes (40) for the count: 10 words, not 40.
+        let basic = call(&[19 | 21 << 8, 40, TASK, reply, 0, 3405, 0, 1, 18, 40]);
+        assert_eq!((basic[1], basic[8], basic[9], basic[19]), (80, 0, 10, 1));
     }
 
     #[test]
