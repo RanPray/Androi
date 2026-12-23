@@ -245,6 +245,28 @@ fn state(regs: &[u64], pc: u64) -> String {
     s + &frames(regs[29])
 }
 
+/// The text at an address, in quotes behind a space; nothing where there is none.
+fn text(at: u64, most: usize) -> String {
+    let b: Vec<u8> = (0..most as u64 / 8).map_while(|i| peek(at.wrapping_add(8 * i))).flat_map(u64::to_le_bytes).take_while(|b| (32..127).contains(b)).collect();
+    if b.len() < 3 { String::new() } else { format!(" \"{}\"", String::from_utf8_lossy(&b)) }
+}
+
+/// Of a program that aborts: the first function outside of iOS's own code that led there, its code up to the call, and
+/// its part of the stack. Where that is __stack_chk_fail, something wrote past a buffer in it.
+fn aborted(mut fp: u64) -> String {
+    for _ in 0..24 {
+        let (Some(next), Some(lr)) = (peek(fp), peek(fp + 8).map(|l| l & 0xff_ffff_ffff)) else { break };
+        if next <= fp || lr == 0 { break; }
+        if !(0x1_8000_0000..0x2_8600_0000).contains(&lr) {
+            let words = |from: u64, n: u64| (0..n).map(|i| peek(from + 8 * i).map_or(" ?".into(), |v| format!(" {v:x}"))).collect::<String>();
+            let (code, stack) = ((lr & !7) - 1200, (next + 16).saturating_sub(1024).max(fp + 16));
+            return format!("\ncode at {code:#x}:{}\nstack at {stack:#x}:{}", words(code, 152), words(stack, (next + 16 - stack) / 8));
+        }
+        fp = next;
+    }
+    String::new()
+}
+
 /// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
 extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
@@ -259,6 +281,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
     s += &state(&m.regs, m.pc);
+    s += &sys::latest();
     log(&s);
     crate::ipc::task_end();
     unsafe {

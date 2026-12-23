@@ -254,6 +254,9 @@ fn first_boot_done(root: &std::path::Path) {
     let island = if screen().ends_with("island") && island() != 1 { "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>" } else { "" };
     ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist(&format!("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>{island}"))).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
+    // iOS keeps its list of cameras and microphones here while the camera's firmware stays loaded. That is always so with
+    // androcam: the list of an older Androi, without a microphone, stayed for good.
+    let _ = std::fs::remove_file(prefs.join("com.apple.cameracapture.volatile.plist"));
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");
     {
@@ -926,6 +929,18 @@ mod tests {
             assert!(jobs["/com.apple.siriinferenced.plist"].as_dictionary().unwrap().contains_key("MachServices"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn each_boot_drops_the_kept_list_of_cameras() {
+        let root = std::env::temp_dir().join(format!("androi-volatile-{}", std::process::id()));
+        let prefs = root.join("private/var/mobile/Library/Preferences");
+        std::fs::create_dir_all(&prefs).unwrap();
+        for f in ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"] { std::fs::write(prefs.join(f), "x").unwrap(); }
+        super::first_boot_done(&root);
+        let left = ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"].map(|f| prefs.join(f).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(left, [false, true]);
     }
 
     #[test]

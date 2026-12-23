@@ -456,6 +456,22 @@ thread_local! {
     /// Which call of a thread is measured (jetsam::costs): from its id on, so that short lives count as much.
     static MEASURE: std::cell::Cell<u32> = std::cell::Cell::new(unsafe { libc::gettid() } as u32);
 }
+const LATE: usize = 40;
+thread_local! {
+    /// A thread's last calls: x16, x0 to x4, and the answer.
+    static LATEST: std::cell::RefCell<(usize, [([u64; 6], u64); LATE])> = const { std::cell::RefCell::new((0, [([0; 6], 0); LATE])) };
+}
+/// Those, the oldest first, for a crash: one may have written more than the program had room for.
+pub fn latest() -> String {
+    let Some((n, calls)) = LATEST.with(|l| l.try_borrow().ok().map(|l| *l)) else { return String::new() };
+    let mut s = String::from("\ncalls before:");
+    for (x, r) in (n.saturating_sub(LATE)..n).map(|i| calls[i % LATE]) {
+        let (num, a) = (x[0] as i64, &x[1..]);
+        let name = if num < 0 { crate::names::mach(num.unsigned_abs()) } else { crate::names::bsd(if num == 0 { a[0] } else { num as u64 }) };
+        s += &format!("\n  {name}({}{}) = {r:#x}", a.iter().map(|v| format!("{v:#x}")).collect::<Vec<_>>().join(", "), if num == -47 { format!(", id {}", a[4] >> 32) } else { super::text(a[0], 96) });
+    }
+    s
+}
 fn cpu_ns() -> u64 {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
@@ -471,7 +487,9 @@ pub fn call(m: &mut super::fast::Regs) {
         let message = (x[16] as i64 == -47 && x[1] & 1 != 0).then_some((x[4] >> 32) as u32);
         (jetsam::kind(x[16] as i64, x[0], message), cpu_ns())
     });
+    let given = [m.regs[16], m.regs[0], m.regs[1], m.regs[2], m.regs[3], m.regs[4]];
     dispatch(m);
+    LATEST.with(|l| { let Ok(mut l) = l.try_borrow_mut() else { return }; let n = l.0; l.1[n % LATE] = (given, m.regs[0]); l.0 = n + 1; });
     if let Some((kind, was)) = measured { jetsam::cost(kind, cpu_ns() - was); }
     if let Some(was) = hook.filter(|_| m.pc == pc) { super::fast::past_hook(m, was); }
     super::thread::leave_call(m);
@@ -512,7 +530,7 @@ fn dispatch(m: &mut super::fast::Regs) {
     if num == 184 { return super::signal::back(m); }
     let x = &mut m.regs;
     let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
-    if n == 521 || n == 520 || (n == 328 && x[1] == 6) { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
+    if n == 521 || n == 520 || (n == 328 && x[1] == 6) { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]) + &super::aborted(x[29]) + &latest())); }
     if unsafe { TRACE } && matches!(n, 111 | 410 | 363 | 369 | 374 | 375 | 515 | 544 | 334 | 423) { log(&format!("{}({:#x}, {:#x}, {:#x}): may wait", crate::names::bsd(n), a[0], a[1], a[2])); }
     if unsafe { TRACE } && n == 375 {
         let tid = unsafe { libc::gettid() };
