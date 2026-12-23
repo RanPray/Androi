@@ -140,7 +140,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 ## Building
 
 The APK is built by GitHub Actions on every push (`.github/workflows/build.yml`: Rust tests,
-`cargo ndk` for `arm64-v8a`, then Gradle). Artifact: `Androi-apk`.
+`cargo ndk` for `arm64-v8a`, then Gradle). Artifact: `Androi-apk-<commit>`.
 
 On a computer:
 

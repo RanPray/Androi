@@ -980,7 +980,7 @@ impl Ui {
             Row::Value("download", "Check for updates", crate::VERSION.into(), Action::CheckUpdate),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
-        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", crate::VERSION));
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · build {} · GPL-3.0", crate::VERSION, crate::build()));
         self.end_page(PAGE_PANEL, y + 30.0 + sy);
     }
 
@@ -1477,7 +1477,7 @@ impl Ui {
             Row::Value("refresh-cw", "Run setup again", String::new(), Action::RedoSetup),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
-        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", crate::VERSION));
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · build {} · GPL-3.0", crate::VERSION, crate::build()));
         self.end_page(2, y + 30.0 + sy);
     }
 

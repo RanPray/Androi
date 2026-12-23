@@ -144,10 +144,11 @@ jobs:
           K=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d' ' -f1)
           C=$("$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs out/Androi.apk | grep -o 'certificate SHA-256 digest: .*' | cut -d' ' -f4)
           echo "key $K, APK $C"; [ "$K" = "$C" ]
+          echo "BUILD=${GITHUB_SHA::7}" >> "$GITHUB_ENV" # in the name, or a phone's old download passes for a new one
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Androi-apk
+          name: Androi-apk-${{ env.BUILD }}
           path: out/*.apk
 
   # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in

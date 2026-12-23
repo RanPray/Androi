@@ -11,7 +11,7 @@ Androi runs iOS inside an Android app. This page takes you from the APK to the f
 2. Open it on the phone. Allow installs from your browser or file manager when Android asks.
 
 Only arm64 phones are supported (`arm64-v8a`). Newer builds between two releases are in the
-[Actions tab](../../../actions): the artifact `Androi-apk` of a green run is a ZIP with `Androi.apk` inside.
+[Actions tab](../../../actions): the artifact `Androi-apk-<commit>` of a green run is a ZIP with `Androi.apk` inside.
 
 ## 2. Setup
 

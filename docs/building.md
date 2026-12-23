@@ -7,7 +7,7 @@ Every push builds the APK (`.github/workflows/build.yml`):
 1. Rust tests for the app.
 2. `cargo ndk -t arm64-v8a` builds `libandroi.so` (the app) and androk.
 3. androk is copied to `app/src/main/jniLibs/arm64-v8a/libandrok.so`.
-4. Gradle builds the APK. Artifact: `Androi-apk`.
+4. Gradle builds the APK. Artifact: `Androi-apk-<commit>`.
 
 Android installs an update only over an app with the same signature. The repository secret
 `ANDROID_KEYSTORE` holds the signing key: a PKCS12 or JKS keystore in base64, with the alias
