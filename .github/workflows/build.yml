@@ -361,7 +361,7 @@ jobs:
           # A photo to make a wallpaper of.
           mkdir -p iosroot/private/var/mobile/Media/DCIM/100APPLE && cp tools/wallpaper.jpg iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG
           # The test's stand-ins for the phone's video encoder and decoders, and a movie that another program made.
-          command -v ffmpeg || sudo apt-get install -y -q --no-install-recommends ffmpeg > /dev/null
+          command -v ffmpeg || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg; } > /dev/null
           python3 -m pip install -q --user --break-system-packages av
           if [ -n "$DO" ]; then ffmpeg -v error -f lavfi -i testsrc=size=1280x720:rate=30:duration=10 -f lavfi -i sine=440:duration=10 -pix_fmt yuv420p -c:v libx264 -c:a aac \
             iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0002.MP4
