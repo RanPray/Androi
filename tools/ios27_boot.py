@@ -4,6 +4,7 @@
 ios27_boot.py <androk> <root> <out dir> <seconds>
 """
 import os
+import signal
 import sys
 import time
 
@@ -27,6 +28,8 @@ def watch(until):
 
 end = float(sys.argv[4])
 watch(end * 0.7)
+if host and host.poll() is None:
+    host.send_signal(signal.SIGUSR1)  # its log tells where every client's work stands
 if p.poll() is None:
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=30, limit=120)
     watch(end)

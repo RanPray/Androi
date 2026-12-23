@@ -142,6 +142,7 @@ fn show_swaps() {
             q.next.pop_front().unwrap()
         };
         let not_before = info().not_before(&s);
+        let events = (s.waits.clone(), s.signals.clone());
         let shown = put(&mut s, not_before, on_host && owed.is_empty());
         match shown {
             _ if s.surface == 0 => {}
@@ -156,6 +157,11 @@ fn show_swaps() {
             }
         }
         if shown.is_none() || info().untold { tell(Shown { swap: s.id, glass: 0, lead: 0, age: 0, transit: 0 }); }
+        // iOS 27's: each frame waits on the GPU for the signal of an earlier swap.
+        if s.id <= 60 && !(events.0.is_empty() && events.1.is_empty()) {
+            crate::ipc::log(&format!("androk: swap {} surface {} waits {:?} signals {:?}: {} in {} ms, owed {:?}", s.id, s.surface, events.0, events.1,
+                match shown { None => "panel", Some(true) => "copied", Some(false) => "held" }, (now_ns() - s.given) / 1_000_000, owed));
+        }
         // A surface the host shows itself is on the glass until the next one.
         let kept = if shown == Some(false) { s.surface } else { 0 };
         for (e, value) in std::mem::replace(&mut owed, std::mem::take(&mut s.signals)) { gpu::event_signal(e, value); }

@@ -690,7 +690,7 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             let mut p = ios::props(&unserialize(&inband).ok_or(ios::BAD_ARGUMENT)?);
             if ios::layout(&mut p) { ios::create(p) } else { Err(if p.fmt >> 24 == b'&' as u32 { ios::UNSUPPORTED } else { ios::BAD_ARGUMENT }) }
         }) };
-        let b = match r { Ok(b) => b, Err(e) => { log(&format!("androk: IOSurface method {sel}: {e:#x}")); return Out::err(e); } };
+        let b = match r { Ok(b) => b, Err(e) => { log(&format!("androk: IOSurface method {sel} {scalars:x?}: {e:#x}")); return Out::err(e); } };
         let mut ool_written = 0u64;
         if b.len() > inband_out as usize {
             if ool_out == 0 || (b.len() as u64) > ool_out_size { return Out::err(NO_SPACE); }

@@ -25,11 +25,14 @@ const ST_USE: u64 = 0x18;
 const ST_ATTACH_SEED: u64 = 0x20;
 const ST_ATTACH_SIZE: u64 = 0x28;
 const ST_DISPLAYABLE: u64 = 0x2d;
-const ST_BULK: u64 = 0x30;
-/// The bulk attachments (colour description, alpha, ...) of iOS 18; iOS 27 has 0x84 bytes at 0x34.
-const BULK: usize = 0x74;
+/// The bulk attachments (colour description, alpha, ...): where they are in the state page and their size, in iOS 18 and
+/// in iOS 27 (IOSurface.framework's IOSurfaceClientSetBulkAttachments of each).
+const BULK_18: (u64, usize) = (0x30, 0x74);
+const BULK_27: (u64, usize) = (0x34, 0x84);
+fn bulk_place() -> (u64, usize) { if crate::identity::A20.load(Relaxed) { BULK_27 } else { BULK_18 } }
 /// (offset, size) of what each bit of a change stands for, as IOSurface.framework's _getDirtyMask compares them.
-const BULK_FIELDS: [(usize, usize); 18] = [(0, 32), (32, 16), (48, 8), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 24), (88, 4), (92, 8), (100, 1), (104, 8), (112, 4), (101, 1)];
+/// The last four are iOS 27's.
+const BULK_FIELDS: [(usize, usize); 22] = [(0, 32), (32, 16), (48, 8), (56, 1), (57, 1), (58, 1), (59, 1), (60, 1), (61, 1), (62, 1), (63, 1), (64, 24), (88, 4), (92, 8), (100, 1), (104, 8), (112, 4), (101, 1), (102, 1), (116, 12), (128, 2), (130, 2)];
 /// The YCbCr matrix in the bulk attachments, by its number in H.273 (_IOSurfaceClientGetYCbCrMatrix).
 const MATRIX: usize = 58;
 const STATE2: u64 = 0x2000;
@@ -370,9 +373,9 @@ fn store(s: &mut Surf, d: Vec<(String, V)>) -> Result<(), i32> {
 fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Result<Vec<u8>, i32> {
     let _g = table().lock.lock();
     let s = find(table(), id).ok_or(NOT_FOUND)?;
-    let at = unsafe { std::slice::from_raw_parts_mut((s.at + ST_BULK) as *mut u8, BULK) };
+    let at = unsafe { std::slice::from_raw_parts_mut((s.at + bulk_place().0) as *mut u8, bulk_place().1) };
     for (bit, &(o, n)) in BULK_FIELDS.iter().enumerate() {
-        if changed >> bit & 1 == 0 || o + n > have { continue; }
+        if changed >> bit & 1 == 0 || o + n > have.min(at.len()) { continue; }
         match from { Some(f) => at[o..o + n].copy_from_slice(&f[o..o + n]), None => at[o..o + n].fill(0) }
     }
     // Android's encoders write 5, whose numbers are BT.601's; iOS has a name for them only as 6. The GPU driver in
@@ -448,11 +451,13 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             b.extend(crate::iokit::serialize(&v));
             Ok(b)
         }
-        27 => { // set bulk attachments (the attachments, how many bytes of them at 0x78, the changed ones at 0x80, id at 0x88)
-            if inb.len() < 0x90 { return Err(BAD_ARGUMENT); }
-            let have = u64::from_le_bytes(inb[0x78..0x80].try_into().unwrap());
-            if have > BULK as u64 { return Err(BAD_ARGUMENT); }
-            change_bulk(id_in(&inb[0x88..]), Some(inb), have as usize, u64::from_le_bytes(inb[0x80..0x88].try_into().unwrap()))
+        27 => { // set bulk attachments (the attachments, how many bytes of them, the changed ones, id)
+            let size = bulk_place().1;
+            let at = size.next_multiple_of(8); // 0x78, in iOS 27 0x88
+            if inb.len() < at + 0x18 { return Err(BAD_ARGUMENT); }
+            let long = |o: usize| u64::from_le_bytes(inb[o..o + 8].try_into().unwrap());
+            if long(at) > size as u64 { return Err(BAD_ARGUMENT); }
+            change_bulk(id_in(&inb[at + 0x10..]), Some(inb), long(at) as usize, long(at + 8))
         }
         5 | 12 | 17..=22 | 24 | 31 | 33 | 43 | 44 | 50 | 52 | 54 => Ok(vec![]),
         _ => Err(UNSUPPORTED),
@@ -491,7 +496,7 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
             0
         }
         8 => 0, // remove bridged values
-        9 => change_bulk(id, None, BULK, p[1]).err().unwrap_or(0), // remove bulk attachments
+        9 => change_bulk(id, None, bulk_place().1, p[1]).err().unwrap_or(0), // remove bulk attachments
         _ => UNSUPPORTED,
     }
 }
@@ -512,6 +517,29 @@ mod tests {
         assert_eq!(y.planes[1].offset, align(128 * 50, 64));
     }
 
+    /// The call as iOS 27.3's IOSurfaceClientSetBulkAttachments makes it (0xa0 bytes).
+    #[test]
+    fn bulk_attachments_of_27() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        let mut arg = vec![7u8; 0x84];
+        arg.resize(0xa0, 0);
+        arg[0x88..0x90].copy_from_slice(&0x84u64.to_le_bytes());
+        arg[0x90..0x98].copy_from_slice(&(1u64 << 1 | 1 << 19).to_le_bytes());
+        arg[0x98..0x9c].copy_from_slice(&id.to_le_bytes());
+        crate::identity::A20.store(true, Relaxed);
+        let r = method(27, &[], &arg, &mut []);
+        crate::identity::A20.store(false, Relaxed);
+        r.unwrap();
+        let s = find(table(), id).unwrap();
+        let at = |o: usize| unsafe { *((s.at + 0x34) as *const u8).add(o) };
+        assert_eq!((at(31), at(32), at(47), at(115), at(116), at(127), at(128)), (0, 7, 7, 0, 7, 7, 0));
+        assert_eq!(trap(5, &[id as u64, 0, 0]), 0);
+    }
+
     /// The call as iOS 18.7.2's IOSurfaceClientSetBulkAttachments makes it (0x90 bytes).
     #[test]
     fn bulk_attachments() {
@@ -521,14 +549,14 @@ mod tests {
         assert!(layout(&mut p));
         let b = create(p).unwrap();
         let id = u32::from_le_bytes(b[0x18..0x1c].try_into().unwrap());
-        let mut arg = vec![7u8; BULK];
+        let mut arg = vec![7u8; BULK_18.1];
         arg.resize(0x90, 0);
-        arg[0x78..0x80].copy_from_slice(&(BULK as u64).to_le_bytes());
+        arg[0x78..0x80].copy_from_slice(&(BULK_18.1 as u64).to_le_bytes());
         arg[0x80..0x88].copy_from_slice(&(1u64 << 1 | 1 << 17).to_le_bytes());
         arg[0x88..0x8c].copy_from_slice(&id.to_le_bytes());
         method(27, &[], &arg, &mut []).unwrap();
         let s = find(table(), id).unwrap();
-        let at = |o: usize| unsafe { *((s.at + ST_BULK) as *const u8).add(o) };
+        let at = |o: usize| unsafe { *((s.at + BULK_18.0) as *const u8).add(o) };
         assert_eq!((at(31), at(32), at(47), at(48), at(100), at(101), at(102)), (0, 7, 7, 0, 0, 7, 0));
         assert_eq!(word(s, ST_ATTACH_SIZE).load(Relaxed), 8);
         assert_eq!(trap(9, &[id as u64, 1 << 1, 0]), 0);
