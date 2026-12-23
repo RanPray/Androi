@@ -391,6 +391,7 @@ pub fn run(o: Options) -> Result<(), String> {
         // it compiles some 470 video pipelines as it starts, holding the GPU host for minutes
         // while SpringBoard and backboardd wait.
         crate::iokit::NO_GPU = o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured")) && !crate::camera::on();
+        crate::ipc::WHERE = || frames(sys::LAST.with(|c| c.get()).2);
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::shm::LOG = log;
         crate::shm::SIGNALLED = signal::waiting;

@@ -20,6 +20,8 @@ pub static mut VM_PLACE: fn(u64, u64, u64, u32) -> Option<u64> = |_, _, _, _| No
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
 /// mprotect of guest memory, code too (vm::mprotect).
+/// The guest's return addresses at this thread's system call, for the log (set by run).
+pub static mut WHERE: fn() -> String = String::new;
 pub static mut VM_PROTECT: fn(u64, u64, i32) -> i32 = |at, len, prot| unsafe { libc::mprotect(at as _, len as usize, prot) };
 pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
 
@@ -1390,7 +1392,7 @@ fn run(m: &Msg) -> u64 {
             let p = &k().ports[id as usize];
             if late.is_some_and(|t| now >= t) {
                 late = None;
-                if p.sync_dest != 0 { log(&format!("androk: thread {} waits {LATE:?} already for an answer from {}", unsafe { libc::gettid() }, holder(p.sync_dest))); }
+                if p.sync_dest != 0 { log(&format!("androk: thread {} waits {LATE:?} already for an answer from {}{}", unsafe { libc::gettid() }, holder(p.sync_dest), unsafe { WHERE() })); }
             }
             (id, p.seq.load(Acquire), p.trace_request, p.special_reply)
         };

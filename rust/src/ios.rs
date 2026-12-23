@@ -866,10 +866,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("androi-left-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let name = format!("left-{}", std::process::id());
-        std::os::unix::fs::symlink("/bin/sleep", dir.join(&name)).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", dir.join(&name)).unwrap(); // not sleep: uutils' ends when its name is another
         let mut cmd = std::process::Command::new(dir.join(&name));
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut c = cmd.arg("60").spawn().unwrap();
+        let mut c = cmd.args(["-c", "read x"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
         let find = || super::processes(&[&name]);
         while find().is_empty() { std::thread::yield_now(); } // between fork and exec it is still this test
         assert_eq!((find(), super::processes(&["left"])), (vec![c.id() as i32], vec![]));
