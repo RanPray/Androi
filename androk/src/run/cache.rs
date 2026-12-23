@@ -139,6 +139,18 @@ pub fn kernel_text() -> Option<&'static [u32]> {
     WORDS.get_or_init(|| words_at(&unsafe { super::proc::SPAWN.as_ref() }?.root.join(DIR), super::fast::TEXT.0, super::fast::TEXT.1)).as_deref()
 }
 
+/// The same for iOS 27.3 (24C69), in the translated cache.
+const CODE_27: [(u64, u32, u32); 3] = [
+    // QuartzCore, CADeviceUseCIF10: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no: a frame of
+    // 8 bits a colour, not 10 with the alpha in a plane of its own, which the app's screen cannot show.
+    (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
+    // QuartzCore, AppleDisplay::detachable_layer_impl: as in CODE.
+    (0x1_843d_b920, 0x3600_0060, 0xd503_201f),
+    // CMCapture, PrewarmThreadSafeSBPs: cameracaptured made the shaders of Apple's image processors at each start, a minute's work for
+    // the GPU that nothing here uses. It returns at once. After iDroid's cache.go.
+    (0x1_b074_ed18, 0xd503_237f, 0xd65f_03c0),
+];
+
 fn code_patches(dir: &Path) -> Result<(), String> {
     apply(dir, &CODE, true)?;
     // The thunks are whole before any site branches to them.
@@ -265,6 +277,12 @@ fn map_rooms(dir: &Path) -> Result<(), String> {
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     let x1 = main(dir) == MAIN_X1;
     if !x1 { code_patches(dir)?; }
+    prepare(dir, pac, x1)?;
+    if x1 { apply(dir, &CODE_27, true)?; } // the words are the translated ones
+    Ok(())
+}
+
+fn prepare(dir: &Path, pac: bool, x1: bool) -> Result<(), String> {
     let marker = |pac| dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
     if marker(pac).exists() { return Ok(()); }
     let rebased = marker(!pac).exists(); // on another CPU: only its code words are missing

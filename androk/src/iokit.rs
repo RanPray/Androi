@@ -752,8 +752,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
             let ids = if inband.len() >= 0x830 { 0xd8 } else { 0x98 };
             static STATE: std::sync::Once = std::sync::Once::new();
-            STATE.call_once(|| log(&format!("androk: the first swap's state, {} bytes:{}", inband.len(),
-                (0..inband.len() / 4).filter(|i| w(4 * i) != 0).take(60).map(|i| format!(" {:x}:{:x}", 4 * i, w(4 * i))).collect::<String>())));
+            if !inband.is_empty() { STATE.call_once(|| log(&format!("androk: the first swap's state, {} bytes:{}", inband.len(),
+                (0..inband.len() / 4).filter(|i| w(4 * i) != 0).take(60).map(|i| format!(" {:x}:{:x}", 4 * i, w(4 * i))).collect::<String>()))); }
             crate::panel::SWAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::panel::serve(); // touches come over it, also when no frame does
             let mut layers = (1..=4).map(|l| w(ids + 4 * l)).filter(|&id| id != 0);

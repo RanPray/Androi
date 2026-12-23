@@ -8,6 +8,7 @@ import sys
 import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
+os.environ.setdefault("ANDROK_TRACE_FOR", "Support/cloudd,sbin/cfprefsd")
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
