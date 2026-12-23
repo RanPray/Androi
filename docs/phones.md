@@ -53,7 +53,7 @@ itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still check
 | Redmi Note 12 | Snapdragon 685/680 | 4–8 GB | Compatibility mode |
 | Poco F1 | Snapdragon 845 | 6 GB | Native |
 
-Only the Poco F7 is a test result: iOS runs there. The others follow from the rules above.
+Androi was tested on the Poco F7, where iOS runs, and on the Poco F5. The others follow from the rules above.
 
 ## Not supported
 

@@ -32,7 +32,7 @@
 - The Weather and News widgets stay empty.
 - No Bluetooth, calls or SMS in iOS.
 - Import IPA only takes apps that are not encrypted.
-- Tested only on the Poco F7. Other phones may have more problems, above all without an Adreno GPU.
+- Tested only on the Poco F5 and Poco F7. Other phones may have more problems, above all without an Adreno GPU.
 
 ### Install
 
