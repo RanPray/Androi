@@ -7,6 +7,7 @@ mod sys;
 mod signal;
 pub mod thread;
 mod kevent;
+mod mutex;
 mod rwlock;
 mod proc;
 mod cache;

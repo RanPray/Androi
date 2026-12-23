@@ -538,6 +538,7 @@ fn dispatch(m: &mut super::fast::Regs) {
         log(&format!("androk: kevent_id args id={:#x} changes={:#x} nchanges={} events={:#x} nevents={} data_out={:#x} data_avail={:#x} flags={:#x} tid={tid}", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]));
     }
     let r = bsd(n, a);
+    if let Err(e) = r { failed(n, e); }
     if unsafe { TRACE } {
         let res = match r { Ok((v, _)) => format!("{v:#x}"), Err(e) => format!("errno {e}") };
         log(&format!("{}({:#x}, {:#x}, {:#x}, {:#x}) = {res}", crate::names::bsd(n), a[0], a[1], a[2], a[3]));
@@ -552,6 +553,23 @@ fn dispatch(m: &mut super::fast::Regs) {
         Ok((v0, v1)) => { x[0] = v0; x[1] = v1; m.pstate &= !CARRY; }
         Err(e) => { x[0] = e as u64; m.pstate |= CARRY; }
     }
+}
+
+/// What fails in an app, told every 30 s: one that only shows its loading circle says nothing itself (YouTube).
+#[allow(static_mut_refs)]
+fn failed(n: u64, e: i32) {
+    type Failures = std::collections::BTreeMap<(u64, i32), u32>;
+    static SEEN: std::sync::Mutex<(Option<std::time::Instant>, Failures)> = std::sync::Mutex::new((None, Failures::new()));
+    static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if matches!(e, 4 | 60) || !*APP.get_or_init(|| unsafe { EXE.contains("/Containers/Bundle/Application/") || EXE.contains("/containers/Bundle/Application/") }) { return; }
+    let Ok(mut g) = SEEN.try_lock() else { return };
+    *g.1.entry((n, e)).or_default() += 1;
+    if g.0.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 30 { return; }
+    let mut v: Vec<_> = std::mem::take(&mut g.1).into_iter().collect();
+    g.0 = None;
+    drop(g);
+    v.sort_by_key(|f| std::cmp::Reverse(f.1));
+    log(&format!("androk: calls that failed in 30 s: {}", v.iter().take(14).map(|((n, e), c)| format!("{} errno {e} {c}x", crate::names::bsd(*n))).collect::<Vec<_>>().join(", ")));
 }
 
 /// The armed mk_timers, port name to deadline, and the process whose thread waits for them (a
@@ -1288,10 +1306,12 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         104 => { let s = sockaddr(a[1], a[2])?; host(unsafe { libc::bind(fd, s.as_ptr() as _, s.len() as u32) } as i64) }
         116 => {
             // gettimeofday(tv, tz, mach_time): 64-bit seconds and microseconds.
-            let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
-            unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
-            if a[0] != 0 { put(a[0], [tv.tv_sec as i64, tv.tv_usec as i64])?; }
-            if a[2] != 0 { put(a[2], commpage::absolute_time())?; }
+            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+            unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut t) };
+            let ticks = commpage::absolute_time();
+            commpage::set_time_of_day(ticks, &t);
+            if a[0] != 0 { put(a[0], [t.tv_sec as i64, t.tv_nsec as i64 / 1000])?; }
+            if a[2] != 0 { put(a[2], ticks)?; }
             Ok((0, 0))
         }
         97 => ok(crate::net::socket(a[0] as i32, a[1] as i32, a[2] as i32)?),
@@ -1748,12 +1768,12 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         // psynch: pthread mutexes with waiters and condition variables (after iDroid's bsd.cpp).
         306 | 307 => ok(super::rwlock::lock(n as usize - 306, &a)),
         308 => ok(super::rwlock::unlock(&a)),
-        301 => psynch_mutexwait(a[0]),
-        302 => psynch_mutexdrop(a[0]),
+        301 => { super::mutex::wait(a[0]); ok(0) }
+        302 => { super::mutex::drop(a[0]); ok(0) }
         305 => { // cvwait(cv, lsgen, ugen, mutex, mugen, flags, sec, nsec): sleeps on U while it is ugen
             let u = cv_useq(a[0]);
             let ts = libc::timespec { tv_sec: a[6] as i64, tv_nsec: a[7] as i32 as i64 };
-            if a[3] != 0 { psynch_mutexdrop(a[3])?; } // the kernel hands a contended mutex on first
+            if a[3] != 0 { super::mutex::drop(a[3]); } // the kernel hands a contended mutex on first
             let r = unsafe { libc::syscall(libc::SYS_futex, u, libc::FUTEX_WAIT, a[2] as u32, if a[6] != 0 || a[7] != 0 { &ts as *const _ } else { std::ptr::null() }, 0, 0) };
             if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ETIMEDOUT) { return Err(60); }
             Err(4) // EINTR: libpthread takes it for a wakeup and settles the sequence words itself
@@ -1835,34 +1855,6 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
 fn cv_useq(cv: u64) -> *mut u32 {
     let bits = unsafe { ((cv + 12) as *const u32).read_unaligned() };
     (cv + if (bits >> 29) & 1 != 0 { 24 } else { 32 }) as *mut u32
-}
-
-/// Grants a dropping thread hands to a waiter, per mutex address (this process's mutexes).
-static GRANTS: [(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU32); 256] = [const { (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU32::new(0)) }; 256];
-fn grant_slot(m: u64) -> Option<&'static std::sync::atomic::AtomicU32> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let start = (m >> 4) as usize % GRANTS.len();
-    for i in 0..GRANTS.len() {
-        let (addr, g) = &GRANTS[(start + i) % GRANTS.len()];
-        let cur = addr.load(SeqCst);
-        if cur == m || (cur == 0 && addr.compare_exchange(0, m, SeqCst, SeqCst).map_or_else(|v| v == m, |_| true)) { return Some(g); }
-    }
-    None
-}
-fn psynch_mutexwait(m: u64) -> R {
-    use std::sync::atomic::Ordering::SeqCst;
-    let g = grant_slot(m).ok_or(12)?;
-    loop {
-        let v = g.load(SeqCst);
-        if v > 0 { if g.compare_exchange(v, v - 1, SeqCst, SeqCst).is_ok() { return ok(0); } continue; }
-        unsafe { libc::syscall(libc::SYS_futex, g.as_ptr(), libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG, 0, 0, 0, 0) };
-    }
-}
-fn psynch_mutexdrop(m: u64) -> R {
-    let g = grant_slot(m).ok_or(12)?;
-    g.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    unsafe { libc::syscall(libc::SYS_futex, g.as_ptr(), libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1, 0, 0, 0) };
-    ok(0)
 }
 
 /// Waiters per unfair-lock address in this process.
