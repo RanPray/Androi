@@ -15,11 +15,20 @@ os.makedirs(ui.OUT, exist_ok=True)
 host, gpu = ui.gpu_host(1)
 screen, t0, seen = ui.Screen(), time.monotonic(), 0
 p = ui.boot(1, gpu)
-while time.monotonic() - t0 < float(sys.argv[4]) and p.poll() is None:
-    time.sleep(20)
-    if len(screen.changes) != seen:
-        seen = len(screen.changes)
-        screen.shot(f"screen-{time.monotonic() - t0:03.0f}")
-    print(f"{time.monotonic() - t0:.0f} s: {seen} pictures, iOS {'runs' if p.poll() is None else 'ended'}, the GPU's host {'runs' if host and host.poll() is None else 'is not there'}", flush=True)
+def watch(until):
+    global seen
+    while time.monotonic() - t0 < until and p.poll() is None:
+        time.sleep(20)
+        if len(screen.changes) != seen:
+            seen = len(screen.changes)
+            screen.shot(f"screen-{time.monotonic() - t0:04.0f}")
+        print(f"{time.monotonic() - t0:.0f} s: {seen} pictures, iOS {'runs' if p.poll() is None else 'ended'}, the GPU's host {'runs' if host and host.poll() is None else 'is not there'}", flush=True)
+
+
+end = float(sys.argv[4])
+watch(end * 0.7)
+if p.poll() is None:
+    ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=30, limit=120)
+    watch(end)
 ui.stop(p)
 os._exit(0)

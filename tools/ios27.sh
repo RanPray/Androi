@@ -33,7 +33,7 @@ fi
 rust/target/release/androi-ci ready iosroot
 run tzinit 180 /usr/libexec/tzinit
 # iOS on the GPU's path (lavapipe), with pictures of the screen.
-GPU_HOST=tools/gpu-linux/out/gpu-host timeout 700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 600
+GPU_HOST=tools/gpu-linux/out/gpu-host timeout 1700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 1500
 pkill -KILL androk; pkill -KILL gpu-host
 rm -f logs27/*.sock; ls -la logs27
 gzip -f logs27/*.log

@@ -211,6 +211,9 @@ impl Builder {
             "product" => for (k, v) in crate::display::screen().product() { props.set(k, data(&v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>())); },
             // One Data volume holds everything: no separate User volume to announce.
             "filesystems" => props.del("e-apfs"),
+            // The always-on display: iOS 27 draws its pictures into the panel's own memory (CAFlipBook), which nothing shows here. With it
+            // SpringBoard stayed in that mode after its start, on a black screen.
+            "disp0" => props.del("always-on-time"),
             _ => {}
         }
         let me = if skip { None } else { Some(self.add(&name, "IOService", &BASE, 2, props, Some(parent))) };
