@@ -356,10 +356,11 @@ fn destination(fd: i32, a: u64, len: u64) -> Result<Vec<u8>, i32> {
     Ok(s)
 }
 
+#[allow(static_mut_refs)]
 fn connect(fd: i32, a: u64, len: u64) -> R {
     if crate::net::is_system(fd) { return ok(0); } // to a kernel control
     let s = destination(fd, a, len)?;
-    if crate::net::refused(fd, &s) { return Err(51); } // ENETUNREACH
+    if crate::net::refused(fd, &s, unsafe { &EXE }) { return Err(51); } // ENETUNREACH
     let r = host(unsafe { libc::connect(fd, s.as_ptr() as _, s.len() as u32) } as i64);
     // From now on its knotes have something to tell.
     if crate::net::idle(fd) { crate::net::started(fd); super::kevent::wake(); }

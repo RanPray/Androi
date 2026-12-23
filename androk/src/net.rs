@@ -232,9 +232,12 @@ pub fn to_guest(a: &mut [u8]) {
     let port = RESOLVER.load(Relaxed);
     if port != 0 && a.len() >= 8 && a[..2] == [2, 0] && a[2..4] == port.to_be_bytes() && a[4..8] == [127, 0, 0, 1] { a[2..4].copy_from_slice(&[0, 53]); }
 }
-/// QUIC is refused, so HTTPS goes over TCP: without NECP's flows WebKit moves a QUIC connection to another
-/// path again and again (iDroid's finding). `a`: a Linux sockaddr.
-pub fn refused(fd: i32, a: &[u8]) -> bool { a.len() >= 4 && matches!(a[0], 2 | 10) && a[1] == 0 && a[2..4] == [1, 187] && !is_stream(fd) }
+/// QUIC is refused to Safari's network process, so its HTTPS goes over TCP: without NECP's flows WebKit moves a
+/// QUIC connection to another path again and again (iDroid's finding). Apps keep QUIC: YouTube asked again and
+/// again for five minutes and never played. `a`: a Linux sockaddr.
+pub fn refused(fd: i32, a: &[u8], exe: &str) -> bool {
+    exe.ends_with("/com.apple.WebKit.Networking") && a.len() >= 4 && matches!(a[0], 2 | 10) && a[1] == 0 && a[2..4] == [1, 187] && !is_stream(fd)
+}
 
 static RESOLVER: AtomicU16 = AtomicU16::new(0);
 
@@ -1150,7 +1153,9 @@ mod tests {
         assert_eq!(from.port(), port);
         to_guest(&mut a);
         assert_eq!(a[2..4], [0, 53]);
-        assert!(refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1]) && !refused(fd, &[2, 0, 0, 80, 1, 1, 1, 1]));
+        let web = "/System/Library/ExtensionKit/Extensions/NetworkingExtension.appex/com.apple.WebKit.Networking";
+        assert!(refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1], web) && !refused(fd, &[2, 0, 0, 80, 1, 1, 1, 1], web));
+        assert!(!refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1], "/var/containers/Bundle/Application/X/YouTube.app/YouTube"));
     }
 
     #[test]
