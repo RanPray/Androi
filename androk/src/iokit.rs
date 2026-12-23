@@ -455,6 +455,7 @@ const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
 const NO_RESOURCES: i32 = 0xe00002beu32 as i32;
 const IPC_ERROR: i32 = 0xe00002bfu32 as i32;
 const NO_SPACE: i32 = 0xe00002dbu32 as i32;
+const NO_EVENT: i32 = 0xe00002bcu32 as i32; // kIOReturnError
 const UNSUPPORTED: i32 = 0xe00002c7u32 as i32;
 
 /// Reads a request's data (after the header, descriptors and NDR).
@@ -698,7 +699,13 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     match (cls, sel) {
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
-        ("IOHIDEventDriver", 2) => { obytes = crate::hid::now_at(&reg()[n].name, scalars.first().copied().unwrap_or(0), &inband); obytes.truncate(inband_out as usize); }
+        // An error without one, as XNU: backboardd takes an empty answer for the last one it got, and ElleKit, which
+        // asks this for the volume key, took the ring switch for it and left every tweak out.
+        ("IOHIDEventDriver", 2) => {
+            obytes = crate::hid::now_at(&reg()[n].name, scalars.first().copied().unwrap_or(0), &inband);
+            if obytes.is_empty() { return Out::err(NO_EVENT); }
+            obytes.truncate(inband_out as usize);
+        }
         // aks_get_lock_state: no passcode (2), unlocked since boot (4).
         ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
         // aks_wrap_key: no SEP keeps the class keys here; a wrapped key is the key in an
