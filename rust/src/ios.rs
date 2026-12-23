@@ -5,6 +5,7 @@
 use crate::prep::{self, Step};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,8 +217,11 @@ fn network_service(root: &std::path::Path) -> Option<()> {
     Some(())
 }
 
-/// iOS has a passcode: androk's key store keeps what checks it here.
-pub fn has_passcode(root: &std::path::Path) -> bool { root.join("private/var/keybags/androi.passcode").exists() }
+/// What androk's key store checks iOS's passcode with (androk/src/passcode.rs): there while iOS has one.
+fn passcode() -> std::path::PathBuf { dir().join("root/private/var/keybags/androi.passcode") }
+pub fn has_passcode() -> bool { passcode().exists() }
+/// A forgotten one: the key store reads its file at each start of iOS.
+pub fn remove_passcode() -> bool { std::fs::remove_file(passcode()).is_ok() }
 
 /// Puts the iOS drivers this app carries into the root, as on a phone that has them.
 /// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
@@ -588,10 +592,46 @@ static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
 
 static TOUCH: Mutex<Option<std::os::unix::net::UnixStream>> = Mutex::new(None);
 
+/// iOS's own display is on (androk tells). Off, a touch wakes it, as on the iPhone.
+static AWAKE: AtomicBool = AtomicBool::new(true);
+pub fn awake() -> bool { AWAKE.load(Relaxed) }
+fn display_power(on: bool) {
+    AWAKE.store(on, Relaxed);
+    #[cfg(target_os = "android")]
+    {
+        crate::display::set_visible(on && IN_FRONT.load(Relaxed) && running());
+        crate::android::front(None);
+    }
+}
+
+/// The iPhone's side button, pressed for a moment.
+fn power_key() {
+    std::thread::spawn(|| for down in [1, 0] {
+        send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0C | 0x30 << 16, down, 0, 0]);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    });
+}
+
+/// The phone's power button is iOS's while iOS is in front: with the phone's screen it sleeps and locks, and wakes.
+#[cfg(target_os = "android")]
+pub fn follow_screen() {
+    static ON: Mutex<bool> = Mutex::new(true);
+    if !IN_FRONT.load(Relaxed) || !running() { return; }
+    let on = !crate::android::screen_off();
+    let mut was = ON.lock().unwrap();
+    if *was != on {
+        *was = on;
+        if on != awake() { power_key(); }
+    }
+}
+
 /// A touch on the iOS screen to backboardd (androk/src/hid.rs): finger, phase 0 down, 1 move,
 /// 2 up, x and y across the screen 0..1. False while no frame came yet.
 pub fn touch(finger: u64, phase: u8, x: f32, y: f32) -> bool {
     use std::io::Write;
+    static WAKES: AtomicBool = AtomicBool::new(false); // this touch, until it lifts
+    if phase == 0 && !awake() { WAKES.store(true, Relaxed); power_key(); }
+    if WAKES.load(Relaxed) { WAKES.store(phase != 2, Relaxed); return true; }
     let mut g = TOUCH.lock().unwrap();
     let Some(c) = g.as_mut() else { return false };
     let mut b = Vec::with_capacity(20);
@@ -653,7 +693,6 @@ fn meter_line(frames: u32, ms: u128, driver: &str) -> String {
 /// The frame rate and the GPU driver over iOS's screen, each second, while the switch is on.
 #[cfg(target_os = "android")]
 fn meter() {
-    use std::sync::atomic::Ordering::Relaxed;
     let mut shown = false;
     while busy() {
         let (n, t) = (FRAMES.load(Relaxed), std::time::Instant::now());
@@ -673,6 +712,8 @@ fn phone_link() {
     let (mut last, mut left) = (String::new(), 0);
     let (mut net, mut rings) = (String::new(), true); // iOS starts at ring
     while busy() {
+        follow_screen();
+        crate::android::front(None);
         let there = TOUCH.lock().unwrap().is_some();
         if !there { (last, net) = Default::default(); rings = true; }
         // The ring switch is Android's ring mode: the telephony page's Ringer key, down at ring.
@@ -690,6 +731,7 @@ fn phone_link() {
         left = i32::max(left - 1, 0);
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
+    crate::android::front(None);
 }
 
 /// Takes the newest frame, if one came since the last call.
@@ -705,7 +747,7 @@ fn watch(path: PathBuf) {
         while c.read_exact(&mut h).is_ok() {
             let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
             let (w, hh, seq) = (v(1), v(2), v(3));
-            if v(0) == u32::from_le_bytes(*b"IDSR") { crate::motion::want(w, hh); continue; }
+            if v(0) == u32::from_le_bytes(*b"IDSR") { if w == 4 { display_power(hh == 1); } else { crate::motion::want(w, hh); } continue; }
             if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
             let mut px = vec![0u8; (w * hh * 4) as usize];
             if c.read_exact(&mut px).is_err() { break; }

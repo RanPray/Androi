@@ -53,9 +53,11 @@ fn load(b: &[u8]) -> Option<(Key, u32)> {
     Some((Key { set: 1, salt: b[4..20].try_into().unwrap(), hash: b[20..52].try_into().unwrap() }, u32::from_le_bytes(b[52..].try_into().unwrap())))
 }
 
-fn save(s: &State) {
+/// `new`: the passcode itself changed. Else a missing file stays so: the app removed a forgotten passcode.
+fn save(s: &State, new: bool) {
     let Some(path) = STORE.get() else { return };
     if s.key.set == 0 { let _ = std::fs::remove_file(path); return; }
+    if !new && !path.exists() { return; }
     let new = path.with_extension("new");
     let bytes = [&MAGIC[..], &s.key.salt, &s.key.hash, &s.failed.to_le_bytes()].concat();
     let done = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&new, bytes)).and_then(|()| std::fs::rename(&new, path));
@@ -89,7 +91,7 @@ fn check(code: &[u8]) -> Result<(), i32> {
     if right && s.failed == 0 { return Ok(()); }
     s.failed = if right { 0 } else { s.failed + 1 };
     s.until = now() + pause(s.failed) * 1_000_000_000;
-    save(s);
+    save(s, false);
     tell();
     if right { Ok(()) } else { Err(WRONG) }
 }
@@ -135,7 +137,7 @@ pub fn call(selector: u32, args: &[u64]) -> Result<(u64, Vec<u8>), i32> {
             let s = state();
             if a(0) == COMING {
                 (s.key, s.coming, s.locked, s.failed, s.until) = (s.coming, Key::NONE, 0, 0, 0);
-                save(s);
+                save(s, true);
                 tell();
             }
             number(0)

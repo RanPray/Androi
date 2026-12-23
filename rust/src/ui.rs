@@ -228,11 +228,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, Update }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Update }
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -478,7 +478,7 @@ impl Ui {
             moving = true;
         }
         if let Some(t) = &mut self.touch { t.t += dt; }
-        if crate::ios::busy() || self.screen == Screen::Boot { self.boot_t += dt; moving = true; }
+        if crate::ios::busy() || self.screen == Screen::Boot { self.boot_t += dt; moving |= !self.covered(); }
         // A stopped download changes only when the user taps, so it needs no polling or redraws.
         if let State::Downloading { paused: false, .. } = self.fw {
             self.poll -= dt;
@@ -487,6 +487,15 @@ impl Ui {
             moving = true;
         }
         moving
+    }
+
+    /// Nothing of this app is to be seen: iOS's layer lies over it, or iOS's display is off.
+    pub fn covered(&self) -> bool {
+        #[cfg(target_os = "android")]
+        let layer = crate::display::linked();
+        #[cfg(not(target_os = "android"))]
+        let layer = false;
+        self.screen == Screen::Boot && crate::ios::running() && (layer || !crate::ios::awake())
     }
 
     fn poll_download(&mut self) {
@@ -606,6 +615,8 @@ impl Ui {
                 let _ = std::fs::remove_dir_all(crate::data_dir().join("driver"));
                 self.toast("GPU driver removed");
             }
+            Confirm::RemovePasscode => self.toast(if !crate::ios::remove_passcode() { "The passcode could not be removed" }
+                else if crate::ios::running() { "iOS has no passcode from its next start" } else { "iOS has no passcode now" }),
             Confirm::InstallSileo => {
                 #[cfg(target_os = "android")]
                 if let Some(d) = crate::android::native_dir() { crate::sileo::install(std::path::PathBuf::from(d).join("libandrok.so"), crate::android::fetch_file); }
@@ -708,6 +719,7 @@ impl Ui {
             },
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
             Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
+            Action::RemovePasscode => self.ask(Confirm::RemovePasscode),
             Action::Renderer(cpu) => if cpu != crate::ios::cpu_chosen() {
                 crate::ios::choose_cpu(cpu);
                 let next = if crate::ios::running() { " from the next start" } else { "" };
@@ -1204,6 +1216,7 @@ impl Ui {
         let t = self.boot_t;
         let (w, h) = (self.w, self.h);
         d.rect(Layer::Scene, 0.0, 0.0, w, h, 0.0, rgba(0x000000, 1.0));
+        if self.covered() { return; }
         let ease = |a: f32, b: f32| { let k = ((t - a) / (b - a)).clamp(0.0, 1.0); k * k * (3.0 - 2.0 * k) };
         // The story: the Android card comes in from the left, the iOS card from the right,
         // they settle into the icon and its screen lights up; then it breathes while it waits.
@@ -1346,13 +1359,15 @@ impl Ui {
         let x = 16.0;
         let w = self.w - 32.0;
         let serial = self.serial.clone();
-        y = self.group(d, x, y, w, "iOS", &[
+        let mut ios = vec![
             Row::Value("smartphone", "Device", "iPhone XR".into(), Action::None),
             Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
             Row::Value("package", "Serial number", serial, Action::Serial),
             Row::Value("package-plus", "Import IPA", String::new(), Action::ImportIpa),
             Row::Value("wifi", "Wi-Fi name in iOS", if wifi_named() { "Real" } else { "Hidden" }.into(), Action::WifiName),
-        ]);
+        ];
+        if crate::ios::has_passcode() { ios.push(Row::Danger("trash-2", "Remove iOS passcode", Action::RemovePasscode)); }
+        y = self.group(d, x, y, w, "iOS", &ios);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
         let gpu = self.gpu_rows();
@@ -1493,6 +1508,7 @@ impl Ui {
             Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
             Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),
             Confirm::RemoveSileo => ("Remove Sileo?", "The bootstrap goes with every package and tweak that was installed through it.", "Remove"),
+            Confirm::RemovePasscode => ("Remove iOS passcode?", "For when you forgot it. iOS asks for none from its next start; your apps and settings stay.", "Remove"),
             Confirm::RemoveDriver => ("Remove GPU driver?", "iOS uses the phone's own GPU driver from the next start.", "Remove"),
         };
         // While open, only the alert takes taps; a tap outside is Cancel.

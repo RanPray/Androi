@@ -2,7 +2,8 @@
 //! the app gives in ANDROI_PANEL (every androk process inherits it). After iDroid's hostlink
 //! (GPL-3.0): a frame is u32 'IDFB', u32 width, u32 height, u32 sequence, all little-endian,
 //! then width * height * 4 bytes of RGBA. 'IDSR', a motion sensor (hid.rs) and the microseconds between its samples that iOS
-//! wants (0: none), and 0, comes when that changes. The process that presents (backboardd) serves it.
+//! wants (0: none), and 0, comes when that changes; as sensor 4 the display itself: 1 on, 2 off. The process that
+//! presents (backboardd) serves it.
 
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -10,8 +11,8 @@ use std::sync::{Condvar, Mutex, OnceLock};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"IDFB");
 
-/// The newest frame, and how often iOS wants each sensor's samples.
-struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 3])>, ready: Condvar }
+/// The newest frame, and how often iOS wants each sensor's samples; last, the display.
+struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 4])>, ready: Condvar }
 
 /// Opens the socket. Touches need it even when the GPU host shows every frame and present never runs.
 pub fn serve() { panel(); }
@@ -23,7 +24,7 @@ fn panel() -> Option<&'static Panel> {
         let path = std::env::var_os("ANDROI_PANEL")?;
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| crate::ipc::log(&format!("androk: panel {path:?}: {e}"))).ok()?;
-        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0; 3])), ready: Condvar::new() }));
+        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0, 0, 0, 1])), ready: Condvar::new() }));
         crate::ipc::log("androk: panel socket open");
         std::thread::spawn(move || {
             // Each viewer gets the frames from when it connects; one that left ends at its next write.
@@ -38,7 +39,7 @@ fn panel() -> Option<&'static Panel> {
 
 /// Writes each newest frame; a slow viewer skips frames, never part of one.
 fn send(p: &Panel, mut c: UnixStream) {
-    let mut told = [0; 3];
+    let mut told = [0; 4];
     loop {
         let (mut out, rates) = {
             let mut g = p.news.lock().unwrap();
@@ -51,6 +52,12 @@ fn send(p: &Panel, mut c: UnixStream) {
         told = rates;
         if c.write_all(&out).is_err() { return; }
     }
+}
+
+/// iOS turned its display on or off: the app hides the last frame, and lets the phone's screen go off.
+pub fn power(on: bool) {
+    crate::ipc::log(if on { "androk: the display is on" } else { "androk: the display is off" });
+    rate(4, if on { 1 } else { 2 });
 }
 
 /// Tells the app how often iOS wants samples of a sensor (1 to 3, hid.rs).

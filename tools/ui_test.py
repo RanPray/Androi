@@ -43,7 +43,7 @@ class Screen:
     """The newest frame, and when pictures changed (time.monotonic of each new one)."""
 
     def __init__(self):
-        self.lock, self.frame, self.changes, self.sock = threading.Lock(), None, [], None
+        self.lock, self.frame, self.changes, self.sock, self.awake = threading.Lock(), None, [], None, True
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -56,7 +56,9 @@ class Screen:
                 while True:
                     magic, w, h, _ = struct.unpack("<4I", f.read(16))
                     if magic == 0x52534449:  # 'IDSR': a motion sensor, and how often iOS wants it
-                        say(f"sensor {w} every {h} us")
+                        if w == 4:
+                            self.awake = h == 1
+                        say(f"sensor {w} every {h} us" if w < 4 else f"iOS's display is {'on' if self.awake else 'off'}")
                         continue
                     assert magic == 0x42464449, hex(magic)  # 'IDFB'
                     px = f.read(w * h * 4)
@@ -83,6 +85,19 @@ class Screen:
                 s.sendall(struct.pack("<4s2I2f", b"IDTC", 0, phase, x / W, y / H))
             except OSError:
                 pass
+
+    def wake(self):
+        """A dark display lights up at a touch, as the app does it: by the side button (0x30)."""
+        for _ in range(3):
+            if self.awake:
+                return
+            self.key(0x30, 1)
+            time.sleep(0.08)
+            self.key(0x30, 0)
+            until = time.monotonic() + 8
+            while not self.awake and time.monotonic() < until:
+                time.sleep(0.1)
+        time.sleep(1)
 
     def key(self, usage, down):
         """A button of the phone's side: its usage on the HID consumer page."""
@@ -116,6 +131,18 @@ class Screen:
 
     def shot(self, name):
         png(name, self.rows(1 if os.environ.get("DO") else 2))  # whole for the workflow's own steps: docs/images
+
+
+def kept(n):
+    """What iOS keeps for its next start: the app database and the icons, with their sizes and times."""
+    lines = []
+    for d in glob.glob(f"{ROOT}/private/var/containers/Shared/SystemGroup/*lsd*") + glob.glob(f"{ROOT}/private/var/mobile/Library/Caches/com.apple.*con*"):
+        for at, _, files in os.walk(d):
+            sizes = [(f, os.lstat(os.path.join(at, f))) for f in sorted(files)]
+            lines.append(f"{os.path.relpath(at, ROOT)}: {len(files)} files, {sum(s.st_size for _, s in sizes)} bytes")
+            lines += [f"    {time.strftime('%H:%M:%S', time.gmtime(s.st_mtime))} {s.st_size:>10} {f}" for f, s in sizes if not f.endswith(".isdata")]
+    with open(os.path.join(OUT, f"boot{n}-kept.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def png(name, rows):
@@ -243,6 +270,8 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
         return
+    if not key:
+        scr.wake()
     was = b"".join(scr.rows(6))
     n, t0 = len(scr.changes), time.monotonic()
     if turn:
@@ -752,6 +781,7 @@ def main():
             step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:
             stop(p)
+            kept(n)
             for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):
                 shutil.copy(f, f"{OUT}/b{n}-{os.path.basename(f)}")
             host, HOST = HOST, None

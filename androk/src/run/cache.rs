@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 17] = [
+const CODE: [(u64, u32, u32); 23] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -87,6 +87,17 @@ const CODE: [(u64, u32, u32); 17] = [
     (0x1_d3a3_5e6c, 0x5400_0160, 0x9bc2_7c02),
     (0x1_d3a3_5e70, 0xf100_0c5f, 0x9b01_0800),
     (0x1_d3a3_5e74, 0x5400_0200, 0xd65f_03c0),
+    // A photo as wallpaper is saved as HEIC, and nothing here encodes HEVC: "Unable to Save Wallpaper".
+    // PhotosFormats' +[PFParallaxAssetResource saveImage:toURL:error:] and PosterBoardServices'
+    // +[PRSCodableImage dataRepresentationForImage:error:] take UTTypePNG in the place of UTTypeHEIC
+    // (adrp, add x8), and PhotosFormats' PFFigEncodeCVPixelBufferToURL and ...ToData the codec 'jpeg'
+    // in the place of 'hvc1' (another number of the same table). After iDroid's cache.go.
+    (0x1_a4a1_28f4, 0xd021_2ac8, 0x9021_75e8),
+    (0x1_a4a1_28f8, 0xf944_0508, 0x9126_e108),
+    (0x1_a810_f89c, 0xb01f_72e8, 0xf01f_bde8),
+    (0x1_a810_f8a0, 0xf944_0508, 0x9126_e108),
+    (0x1_a4a1_9d88, 0x9122_2108, 0x9120_a108),
+    (0x1_a4a1_9f24, 0x9122_2108, 0x9120_a108),
 ];
 
 /// The words of the cache at [addr, addr + size), from its files.

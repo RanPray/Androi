@@ -67,6 +67,16 @@ public class MainActivity extends NativeActivity {
         if (focus && !bars.isEmpty()) getWindow().getDecorView().postDelayed(rehide, 2000);
     }
 
+    /** "on": the screen stays on. "code": iOS's Lock Screen stands before Android's; "open": only where Android has no lock set. */
+    public void front(String how) {
+        boolean over = how.contains("code") || how.contains("open") && !getSystemService(android.app.KeyguardManager.class).isDeviceSecure();
+        int stay = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        runOnUiThread(() -> { setShowWhenLocked(over); getWindow().setFlags(how.startsWith("on") ? stay : 0, stay); });
+    }
+
+    /** Not null while the screen is off. */
+    public String screenOff() { return getSystemService(android.os.PowerManager.class).isInteractive() ? null : ""; }
+
     /** Not null once Android tells the name of its Wi-Fi. */
     public String wifiNamed() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ? "" : null;

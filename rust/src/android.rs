@@ -64,7 +64,25 @@ pub fn download_state() -> Option<(i32, u64, u64)> {
 /// Back on Home: to the background like the Home button. Finishing the activity would leave the
 /// process (download, preparation) running, and winit cannot make a second event loop in it.
 /// System bars hidden while iOS starts (`keep_nav`: the navigation bar stays), or shown again.
-pub fn immersive(on: bool, keep_nav: bool) { call_s(jni_str!("immersive"), if !on { "" } else if keep_nav { "nav" } else { "all" }); }
+pub fn immersive(on: bool, keep_nav: bool) {
+    call_s(jni_str!("immersive"), if !on { "" } else if keep_nav { "nav" } else { "all" });
+    front(Some(on));
+}
+/// iOS is in front, or no longer (None: as it was). The phone's screen then stays on while iOS's is, and iOS's Lock
+/// Screen stands before Android's: with a passcode in iOS, or no lock in Android to go around. Never when the phone's
+/// screen went off and iOS did not lock with it, and never for this app's own pages, which can remove the passcode.
+pub fn front(on: Option<bool>) {
+    static NOW: std::sync::Mutex<(bool, &str)> = std::sync::Mutex::new((false, ""));
+    let mut n = NOW.lock().unwrap();
+    n.0 = on.unwrap_or(n.0);
+    let how = match (n.0 && crate::ios::running(), crate::ios::awake()) {
+        (false, _) => "",
+        (_, true) if screen_off() => "",
+        (_, awake) => match (crate::ios::has_passcode(), awake) { (true, true) => "on code", (true, false) => "code", (false, true) => "on open", (false, false) => "open" },
+    };
+    if how != n.1 { n.1 = how; call_s(jni_str!("front"), how); }
+}
+pub fn screen_off() -> bool { get_s(jni_str!("screenOff")).is_some() }
 pub fn to_back() { call_s(jni_str!("toBack"), ""); }
 /// Opens Androi again in a new process and ends this one.
 pub fn restart() { call_s(jni_str!("restart"), ""); }

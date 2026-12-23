@@ -131,10 +131,11 @@ impl App {
         r.render(&f, &mut self.atlas, g.config.width, g.config.height, s);
         // Once iOS presents, its frames fill the screen in place of the boot screen.
         if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
-        r.hide_screen = self.ui.screen != ui::Screen::Boot;
-        crate::ios::IN_FRONT.store(!r.hide_screen, std::sync::atomic::Ordering::Relaxed);
+        let front = self.ui.screen == ui::Screen::Boot;
+        r.hide_screen = !front || !crate::ios::awake();
+        crate::ios::IN_FRONT.store(front, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_os = "android")]
-        display::set_visible(self.ui.screen == ui::Screen::Boot && crate::ios::running());
+        display::set_visible(!r.hide_screen && crate::ios::running());
         let view = frame.texture.create_view(&Default::default());
         r.present(&view, g.config.format);
         g.window.pre_present_notify();
@@ -174,6 +175,8 @@ impl ApplicationHandler for App {
             }
         }
         self.gfx = Some(Gfx { window, surface, config });
+        #[cfg(target_os = "android")]
+        ios::follow_screen();
         self.resize(w, h);
         self.last = Instant::now();
         self.wake();
@@ -183,7 +186,10 @@ impl ApplicationHandler for App {
         // Android destroys the native window when the app goes to the background.
         self.gfx = None;
         #[cfg(target_os = "android")]
-        display::set_window(std::ptr::null_mut(), 0, 0);
+        {
+            display::set_window(std::ptr::null_mut(), 0, 0);
+            ios::follow_screen();
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
@@ -257,8 +263,13 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        // Sleep until the next input when nothing animates: no wasted frames or battery.
-        el.set_control_flow(ControlFlow::Wait);
+        // Sleep until the next input when nothing animates: no wasted frames or battery. Behind iOS's
+        // own layer a look now and then is enough, to see that iOS ended.
+        el.set_control_flow(if self.ui.covered() { ControlFlow::wait_duration(std::time::Duration::from_millis(500)) } else { ControlFlow::Wait });
+    }
+
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) { self.wake(); }
     }
 }
 

@@ -729,6 +729,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         ("IOMobileFramebufferShim", 8) => { if oscal.len() >= 2 { oscal[0] = 828; oscal[1] = 1792; } }
         ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }
         ("IOMobileFramebufferShim", 29) => { obytes.extend((1792.0f32 / 326.0).to_le_bytes()); obytes.extend((828.0f32 / 326.0).to_le_bytes()); }
+        // RequestPowerChange(on)
+        ("IOMobileFramebufferShim", 12) if !scalars.is_empty() => crate::panel::power(scalars[0] != 0),
         ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }
         ("IOMobileFramebufferShim", 4) => {
             thread_local!(static HINTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
