@@ -811,6 +811,7 @@ fn meter() {
 fn phone_link() {
     let (mut last, mut left) = (String::new(), 0);
     let (mut net, mut rings) = (String::new(), true); // iOS starts at ring
+    let mut gone: Option<std::time::Instant> = None; // since when Android has no network
     let mut heat = String::new();
     while busy() {
         if let Some(h) = crate::android::heat().filter(|h| *h != heat) {
@@ -824,7 +825,12 @@ fn phone_link() {
         // The ring switch is Android's ring mode: the telephony page's Ringer key, down at ring.
         let now = crate::android::rings();
         if there && now != rings && send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0B | 0x2E << 16, now as u32, 0, 0]) { rings = now; }
-        if let Some(s) = crate::android::network().filter(|s| there && *s != net) {
+        // From one Wi-Fi to the next Android has none for a moment. Apps told so say that there is no Internet, and some keep
+        // to it; so iOS hears of it after 15 s, as in iDroid.
+        let now = crate::android::network();
+        gone = if now.as_ref().is_some_and(|s| s.starts_with("0 ")) { gone.or_else(|| Some(std::time::Instant::now())) } else { None };
+        let soon = gone.is_some_and(|t| t.elapsed().as_secs() < 15) && !net.is_empty();
+        if let Some(s) = now.filter(|s| there && !soon && *s != net) {
             if network_words(&s).is_some_and(|w| send_panel(&w)) { net = s; }
         }
         if !there {}

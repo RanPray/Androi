@@ -557,7 +557,7 @@ fn dispatch(m: &mut super::fast::Regs) {
 
 /// What fails in an app, told every 30 s: one that only shows its loading circle says nothing itself (YouTube).
 #[allow(static_mut_refs)]
-fn failed(n: u64, e: i32) {
+pub fn failed(n: u64, e: i32) {
     type Failures = std::collections::BTreeMap<(u64, i32), u32>;
     static SEEN: std::sync::Mutex<(Option<std::time::Instant>, Failures)> = std::sync::Mutex::new((None, Failures::new()));
     static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -569,7 +569,11 @@ fn failed(n: u64, e: i32) {
     g.0 = None;
     drop(g);
     v.sort_by_key(|f| std::cmp::Reverse(f.1));
-    log(&format!("androk: calls that failed in 30 s: {}", v.iter().take(14).map(|((n, e), c)| format!("{} errno {e} {c}x", crate::names::bsd(*n))).collect::<Vec<_>>().join(", ")));
+    // What is asked for and not there, or not yet, or there already, is every program's day.
+    let usual: u32 = v.iter().filter(|f| matches!(f.0.1, 2 | 17 | 35)).map(|f| f.1).sum();
+    v.retain(|f| !matches!(f.0.1, 2 | 17 | 35));
+    log(&format!("androk: connections: {}", crate::net::connections()));
+    log(&format!("androk: calls that failed in 30 s: {usual} as usual, {}", v.iter().take(20).map(|((n, e), c)| format!("{} errno {e} {c}x", crate::names::bsd(*n))).collect::<Vec<_>>().join(", ")));
 }
 
 /// The armed mk_timers, port name to deadline, and the process whose thread waits for them (a
@@ -929,6 +933,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon && len >= 256 << 20 { lf |= libc::MAP_NORESERVE; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
+    vm::changed();
     if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     // What follows a file's end in its last page is zeroes; of a 16 KiB page Linux gives only its own 4 KiB
     // one so, and SIGBUS after it (after iDroid's do_mmap).

@@ -2507,6 +2507,7 @@ fn vm_allocate(task: usize, msg: &[u8]) -> Reply {
     if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let Some(at) = (unsafe { VM_PLACE(addr, size, 0, flags) }) else { return Reply::simple(3, &[]) };
     let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
+    MEMORY.fetch_add(1, SeqCst);
     if p == libc::MAP_FAILED { Reply::simple(3, &[]) } else { Reply::simple(0, &at.to_le_bytes()) }
 }
 
@@ -2535,6 +2536,7 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
         let share = if copy != 0 || e.snapshot { libc::MAP_PRIVATE } else { note_shared(at, size); libc::MAP_SHARED };
         unlocked(|| unsafe { libc::mmap(at as _, size as usize, cur as i32 & 7, share | libc::MAP_FIXED, shm::fd(), (e.off + offset) as i64) })
     };
+    MEMORY.fetch_add(1, SeqCst);
     if p == libc::MAP_FAILED { log(&format!("androk: vm_map at {at:#x} size {size:#x}: {}", std::io::Error::last_os_error())); return Reply::simple(3, &[]); } // KERN_NO_SPACE
     Reply::simple(0, &at.to_le_bytes())
 }
@@ -2542,13 +2544,16 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
 /// The protection of the host mapping holding addr, from /proc/self/maps (0 when unmapped).
 fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0, |r| r.2) }
 
+/// Moves after each change to the program's memory: what region_at read before is old then.
+pub static MEMORY: AtomicU32 = AtomicU32::new(0);
 /// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
 /// PROT_NONE is a reservation, not a mapping.
 /// Who goes from region to region over all of memory (TikTok's watchdog, thousands of them) is answered from one
-/// reading for 50 ms: each reading takes over a millisecond in a big app.
+/// reading for 50 ms, as long as nothing changed: each reading takes over a millisecond in a big app.
 fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
-    struct Walk { next: u64, steps: u32, at: Option<std::time::Instant>, maps: Vec<(u64, u64, i32)> }
+    struct Walk { next: u64, steps: u32, at: Option<(std::time::Instant, u32)>, maps: Vec<(u64, u64, i32)> }
     static WALK: std::sync::Mutex<Walk> = std::sync::Mutex::new(Walk { next: 0, steps: 0, at: None, maps: Vec::new() });
+    let changes = MEMORY.load(SeqCst); // before the reading: a change during it makes it old
     let read = || -> Vec<(u64, u64, i32)> {
         std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|l| {
             let mut f = l.split_whitespace();
@@ -2564,11 +2569,11 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
         && unsafe { libc::syscall(libc::SYS_rt_sigprocmask, -1, addr & !7, 0, 8) } != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT);
     let mut w = WALK.lock().unwrap();
     w.steps = if addr != 0 && addr == w.next { w.steps + 1 } else { 0 };
-    let kept = if w.steps > 4 && w.at.is_some_and(|t| t.elapsed().as_millis() < 50) { Some(find(&w.maps)).filter(|r| !new(*r)) } else { None };
+    let kept = if w.steps > 4 && w.at.is_some_and(|(t, n)| n == changes && t.elapsed().as_millis() < 50) { Some(find(&w.maps)).filter(|r| !new(*r)) } else { None };
     let found = kept.unwrap_or_else(|| {
         let maps = read();
         let r = find(&maps);
-        if w.steps >= 4 { (w.at, w.maps) = (Some(std::time::Instant::now()), maps); } else { (w.at, w.maps) = (None, Vec::new()); }
+        if w.steps >= 4 { (w.at, w.maps) = (Some((std::time::Instant::now(), changes)), maps); } else { (w.at, w.maps) = (None, Vec::new()); }
         r
     });
     w.next = found.map_or(0, |r| r.1);
@@ -2639,6 +2644,7 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
         #[cfg(target_arch = "aarch64")]
         if cur & 4 != 0 { crate::run::clear_cache(at, size); }
     }
+    MEMORY.fetch_add(1, SeqCst);
     let mut out = at.to_le_bytes().to_vec();
     out.extend_from_slice(&cur.to_le_bytes());
     out.extend_from_slice(&7i32.to_le_bytes());
@@ -3303,6 +3309,7 @@ pub(crate) mod tests {
     fn a_walk_over_memory_sees_what_is_mapped_meanwhile() {
         const P: usize = 0x4000;
         let map = |at: usize, n: usize, prot: i32, fixed: i32| unsafe { libc::mmap(at as _, n * P, prot, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | fixed, -1, 0) } as usize;
+        let changed = || { MEMORY.fetch_add(1, SeqCst); };
         let base = map(0, 41, 0, 0) + P; // a page nobody uses before it: nothing joins on
         for i in (0..40).step_by(2) { map(base + i * P, 1, 3, libc::MAP_FIXED); }
         let mut at = base as u64;
@@ -3315,6 +3322,14 @@ pub(crate) mod tests {
             assert_eq!(r, ((base + i * P) as u64, (base + (i + 1) * P) as u64, 3));
             at = r.1;
             if i == 28 { map(base + 29 * P, 1, 1, libc::MAP_FIXED); }
+        }
+        // Protected otherwise in the middle of a walk (TikTok's hooks): seen at once.
+        at = base as u64;
+        for i in (0..20).step_by(2) {
+            let r = region_at(at).unwrap();
+            assert_eq!(r.2, if i == 14 { 1 } else { 3 }, "{i}");
+            at = r.1;
+            if i == 12 { map(base + 14 * P, 1, 1, libc::MAP_FIXED); changed(); }
         }
         unsafe { libc::munmap((base - P) as _, 41 * P) };
     }

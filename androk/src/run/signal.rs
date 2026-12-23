@@ -81,7 +81,9 @@ pub fn action(sig: u64, new: u64, old: u64) -> Answer {
         // From another process, or for a child that ended, it comes as the host's. shortcut: one that is ignored
         // still ends the process then, as launchd's SIGTERM must while kevent has no EVFILT_SIGNAL.
         let host = darwin::signal(sig);
-        if !matches!(host, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP | libc::SIGFPE | libc::SIGSYS) {
+        // SIGPIPE stays ignored, as Rust's runtime starts us: a write to a connection that is gone only fails (EPIPE), what
+        // SO_NOSIGPIPE promises. TikTok ended with every change of the Wi-Fi: Android closes all connections then.
+        if !matches!(host, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP | libc::SIGFPE | libc::SIGSYS | libc::SIGPIPE) {
             unsafe {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
@@ -194,6 +196,7 @@ fn deliver(s: &thread::Stop, r: &mut Regs) {
             0 if matches!(sig, 16..=23 | 28 | 29) => {}
             0 => unsafe {
                 let host = darwin::signal(sig as u64);
+                super::log(&format!("androk: ends by signal {sig}"));
                 libc::signal(host, libc::SIG_DFL);
                 libc::kill(libc::getpid(), host);
                 loop { libc::pause(); }
@@ -317,6 +320,20 @@ mod tests {
             if exec { assert_eq!(libc::mprotect(p, vm::PAGE as usize, libc::PROT_READ | libc::PROT_EXEC), 0); }
         }
         crate::run::clear_cache(at, vm::PAGE);
+    }
+
+    #[test]
+    fn a_write_to_a_connection_that_is_gone_only_fails() {
+        // A handler, then the default: what ended TikTok. This would end the tests.
+        for handler in [0x1_9000_0000, 0] {
+            let a = Action { handler, tramp: 0, mask: 0, flags: 0 };
+            action(13, &a as *const _ as u64, 0).unwrap();
+            let (here, gone) = std::os::unix::net::UnixStream::pair().unwrap();
+            drop(gone);
+            use std::os::fd::AsRawFd;
+            assert_eq!(unsafe { libc::write(here.as_raw_fd(), b"x".as_ptr() as _, 1) }, -1);
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPIPE));
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! comes back as SIGSYS (or, from libsystem_kernel, straight: fast.rs) and is answered by `sys`. The design follows iDroid's ikernel (GPL-3.0).
 
 pub mod commpage;
-mod sys;
+pub mod sys;
 mod signal;
 pub mod thread;
 mod kevent;

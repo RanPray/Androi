@@ -127,6 +127,7 @@ fn unmapped(a: u64, len: u64) -> bool {
 /// list, so the next alloc takes it again (merged with its neighbours).
 pub fn release(a: u64, len: u64) -> i32 {
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };
+    changed();
     if r == libc::MAP_FAILED { return super::host_err(); }
     if len >= PAGE && a >= LO && a <= COMMPAGE_RO { RANGES.lock().unwrap().put(a, len); }
     0
@@ -206,12 +207,20 @@ fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
         libc::close(fd);
     }
     HELD[2].store(now_ns() + 2_000_000_000, Ordering::Release);
+    changed();
     ok
 }
 
 /// mprotect. Android refuses an app (SELinux, execmod) to make code of a file's own page that was changed while it was no
 /// code, as every function hook does: the range becomes memory of the process's own then, which it lets be code.
 pub fn mprotect(at: u64, len: u64, prot: i32) -> i32 {
+    let r = protect(at, len, prot);
+    changed();
+    r
+}
+/// To be called after each change of what is mapped where, and how.
+pub fn changed() { crate::ipc::MEMORY.fetch_add(1, Ordering::SeqCst); }
+fn protect(at: u64, len: u64, prot: i32) -> i32 {
     let refused = refused(at, len, prot);
     let r = if refused { -1 } else { unsafe { libc::mprotect(at as _, len as usize, prot) } };
     if r == 0 || prot & libc::PROT_EXEC == 0 || !refused && std::io::Error::last_os_error().raw_os_error() != Some(libc::EACCES) { return r; }

@@ -458,7 +458,12 @@ pub fn necp_action(fd: i32, action: u64, id: Option<&mut [u8]>, buf: &mut [u8]) 
             Ok(0)
         }
         18 => { n.flows.retain(|f| f.0 != want); Ok(0) } // REMOVE_FLOW
-        _ => Err(ENOTSUP),
+        _ => {
+            static TOLD: AtomicU32 = AtomicU32::new(0);
+            let bit = 1 << (action & 31);
+            if TOLD.fetch_or(bit, Relaxed) & bit == 0 { crate::ipc::log(&format!("androk: NECP action {action} missing")); }
+            Err(ENOTSUP)
+        }
     };
     n.tell(fd);
     r
@@ -779,6 +784,8 @@ pub fn option(fd: i32, level: i32, opt: i32, val: u64, len: u64, get: bool) -> R
     };
     if get && level == 0xffff && opt == 0x1007 { // SO_ERROR
         let e = int_option(fd, libc::SOL_SOCKET, libc::SO_ERROR).ok_or_else(host_errno)?;
+        #[cfg(target_arch = "aarch64")]
+        if e != 0 { crate::run::sys::failed(118, errno(e)); }
         return int(if e == 0 { 0 } else { errno(e) });
     }
     if domain != libc::AF_INET && domain != libc::AF_INET6 {
@@ -908,6 +915,31 @@ fn peer(fd: i32, opt: i32) -> Result<Vec<u8>, i32> {
 }
 
 /// TCP_CONNECTION_INFO (`public`, 112 bytes) or TCP_INFO (424).
+/// The program's connections to the Internet, for the log: where to, bytes in and out, and Linux's state if it is not open (1).
+pub fn connections() -> String {
+    let mut all: Vec<(u64, String)> = Vec::new();
+    let mut datagrams = 0;
+    for fd in std::fs::read_dir("/proc/self/fd").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok()) {
+        let (mut a, mut n) = ([0u8; 28], 28u32);
+        if unsafe { libc::getpeername(fd, a.as_mut_ptr() as _, &mut n) } != 0 { continue; }
+        let port = u16::from_be_bytes([a[2], a[3]]);
+        let ip: std::net::IpAddr = match a[0] as i32 {
+            libc::AF_INET => <[u8; 4]>::try_from(&a[4..8]).unwrap().into(),
+            libc::AF_INET6 => <[u8; 16]>::try_from(&a[8..24]).unwrap().into(),
+            _ => continue,
+        };
+        if ip.is_loopback() { continue; }
+        if !is_stream(fd) { datagrams += 1; continue; }
+        let (mut t, mut l) = ([0u8; 256], 256u32);
+        if unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, t.as_mut_ptr() as _, &mut l) } != 0 { continue; }
+        let q = |at: usize| u64::from_le_bytes(t[at..at + 8].try_into().unwrap());
+        all.push((q(128), format!("{ip}:{port} in {} out {}{}", q(128), q(200), if t[0] == 1 { String::new() } else { format!(" state {}", t[0]) })));
+    }
+    all.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let rest = all.len().saturating_sub(12);
+    format!("{} TCP, {datagrams} UDP: {}{}", all.len(), all.iter().take(12).map(|c| &c.1[..]).collect::<Vec<_>>().join(", "), if rest > 0 { format!(" and {rest} more") } else { String::new() })
+}
+
 fn tcp_info(fd: i32, public: bool) -> Result<Vec<u8>, i32> {
     let mut t = [0u8; 256];
     let mut n = t.len() as u32;
@@ -1040,6 +1072,13 @@ pub fn control_to_guest(fd: i32, h: &libc::msghdr, room: usize) -> (Vec<u8>, boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connections_to_this_host_are_not_told() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        assert!(!super::connections().contains("127.0.0.1"));
+    }
+
     use super::*;
 
     const HOME: &str = "3 0 192.168.1.20/24 192.168.1.1 -50 5180 866 Rumah Kita";
