@@ -673,17 +673,17 @@ def ipas(scr, p, n, only=""):
 
 
 def do(scr, p, n, steps):
-    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48] [turn=3]", with ";" between them. Of steps in a row whose
-    names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
+    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48] [turn=3] [boot=1]", with ";" between them. Of steps in a row
+    whose names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
     found = False
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
         if name == "import":  # of the ui-ipa job: "import RetroArch"
             ipas(scr, p, n, way)
             continue
-        if found and name[0] == "?":
+        if found and name[0] == "?" or [m for m in more if m.startswith("boot=") and m != f"boot={n}"]:
             continue
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
-        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k in ("key", "turn") else float(v) for k, v in (m.split("=") for m in more)})
+        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k in ("key", "turn") else float(v) for k, v in (m.split("=") for m in more) if k != "boot"})
         found = name[0] == "?" and len(scr.changes) > changes and not same(was, b"".join(scr.rows(6)))
 
 
