@@ -699,6 +699,47 @@ def time_zone(name):
     os.symlink(f"/usr/share/zoneinfo/{name}", f"{d}/localtime")
 
 
+def memory(n):
+    """b<n>-memory.txt: the programs' own memory (changed pages, in RAM or swapped out) by the kind of mapping, in all and for the largest."""
+    androk = os.path.realpath(ANDROK)
+    kinds, programs = {}, []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            if os.path.realpath(f"{d}/exe") != androk:
+                continue
+            name = open(f"{d}/cmdline").read().split("\0")
+            text = open(f"{d}/smaps").read()
+        except OSError:
+            continue
+        mine, kind = {}, None
+        for l in text.splitlines():
+            f = l.split()
+            if "-" in f[0] and not f[0].endswith(":"):
+                at, end = (int(x, 16) for x in f[0].split("-"))
+                file = f[5] if len(f) > 5 else ""
+                if 0x180000000 <= at < 0x300000000:
+                    kind = "shared cache " + ("code" if "x" in f[1] else "data")
+                elif "memfd" in file or "/dev/shm" in file:
+                    kind = "shared arena"
+                elif file.startswith("["):
+                    kind = file
+                elif file:
+                    kind = "androk itself" if os.path.realpath(file) == androk else "program files"
+                else:
+                    kind = "anonymous " + ("under 1 MB" if end - at < 1 << 20 else "1 to 16 MB" if end - at < 16 << 20 else "over 16 MB")
+            elif f[0] in ("Private_Dirty:", "Swap:"):
+                mine[kind] = mine.get(kind, 0) + int(f[1])
+        for k, v in mine.items():
+            kinds[k] = kinds.get(k, 0) + v
+        programs.append((sum(mine.values()), next((a for a in name if a.startswith("/") and os.path.realpath(a) not in (androk, os.path.realpath(ROOT))), " ".join(name))[-60:], mine))
+    programs.sort(key=lambda p: -p[0])
+    mb = lambda d: ", ".join(f"{k} {v / 1024:.1f}" for k, v in sorted(d.items(), key=lambda x: -x[1]) if v > 99)
+    with open(os.path.join(OUT, f"b{n}-memory.txt"), "w") as f:
+        print(f"{len(programs)} programs, {sum(p[0] for p in programs) / 1024:.0f} MB: {mb(kinds)}", file=f)
+        for total, name, mine in programs:
+            print(f"{total / 1024:7.1f}  {name}: {mb(mine)}", file=f)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -784,6 +825,7 @@ def main():
             step(scr, p, f"b{n}-control-center-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:
+            memory(n)
             stop(p)
             kept(n)
             for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):

@@ -23,15 +23,17 @@ impl Memory {
     fn short(&self) -> bool { self.total != 0 && (self.free < 1200 || self.free < 2048 && self.swapped() * 4 >= self.total) }
 }
 
-/// When each program was ended last (seconds), and how often in a row it was soon back.
+/// When each program was ended last (seconds), and how often in a row it came back within minutes.
 #[derive(Default)]
 struct Waits(HashMap<String, (u64, u32)>);
 
 impl Waits {
-    /// One that came back at once is in use: ending it costs its start each time and gives nothing.
-    fn over(&self, exe: &str, now: u64) -> bool { self.0.get(exe).map_or(true, |&(at, again)| now - at >= 20 << again) }
-    fn ended(&mut self, exe: &str, now: u64) {
-        let again = self.0.get(exe).map_or(0, |&(at, again)| if now - at >= 40 << again { 0 } else { (again + 1).min(5) });
+    /// One that came back is in use: its memory is gone again and its start cost CPU time. With 1.9 GB left, ending
+    /// such ones every minute doubled the starts of a boot (533 to 935) and freed nothing.
+    fn over(&self, exe: &str, now: u64) -> bool { self.0.get(exe).map_or(true, |&(at, again)| now - at >= if again == 0 { 20 } else { 300 << again }) }
+    /// `since`: when it had no more work.
+    fn ended(&mut self, exe: &str, now: u64, since: u64) {
+        let again = self.0.get(exe).map_or(0, |&(at, again)| if since.saturating_sub(at) >= 300 { 0 } else { (again + 1).min(3) });
         self.0.insert(exe.into(), (now, again));
     }
 }
@@ -89,7 +91,7 @@ pub fn run() {
             let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
             if !ipc::end_idle(&p, force) { held.entry((p.pid, p.since)).or_insert(now); continue; }
             if !p.suspended {
-                waits.ended(&p.exe, now);
+                waits.ended(&p.exe, now, p.since);
                 daemons += 1;
                 if daemons == AT_ONCE { break; }
             }
@@ -163,7 +165,7 @@ mod tests {
         let mut waits = Waits::default();
         assert_eq!(pids(&idle, false, &waits), Vec::<i32>::new());
         assert_eq!(pids(&idle, true, &waits), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]); // the largest first
-        waits.ended("/usr/libexec/d10", 85);
+        waits.ended("/usr/libexec/d10", 85, 70);
         assert_eq!(pids(&idle, true, &waits)[0], 9);
     }
 
@@ -172,12 +174,14 @@ mod tests {
         let mut w = Waits::default();
         let over = |w: &Waits, now| w.over("/d", now);
         assert!(over(&w, 0));
-        w.ended("/d", 100);
+        w.ended("/d", 100, 90);
         assert_eq!((over(&w, 119), over(&w, 120)), (false, true));
-        w.ended("/d", 121);
-        assert_eq!((over(&w, 160), over(&w, 161)), (false, true));
-        w.ended("/d", 1000); // away long: as the first time
-        assert!(over(&w, 1020));
+        w.ended("/d", 121, 105);
+        assert_eq!((over(&w, 720), over(&w, 721)), (false, true));
+        w.ended("/d", 730, 130);
+        assert_eq!((over(&w, 1929), over(&w, 1930)), (false, true));
+        w.ended("/d", 2000, 1500); // away long: as the first time
+        assert!(over(&w, 2020));
     }
 
     #[test]
