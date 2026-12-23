@@ -245,9 +245,9 @@ const NEON: u64 = STATE + 272;
 fn frame(s: &thread::Stop, r: &mut Regs, sig: u32, a: Action, code: u32, addr: u64) -> bool {
     let (alt, size) = ALT.with(|c| c.get());
     let on = r.sp.wrapping_sub(alt) < size;
-    // Below the red zone, and below the registers when they are in the frame of fast.rs, which reads them from there last.
+    // Below the red zone (128) and what rewrite::x1_long puts under it, and below the registers when they are in the frame of fast.rs, which reads them from there last.
     let own = r as *const Regs as u64;
-    let low = r.sp.wrapping_sub(128).min(if vm::inside(own, 1) { own } else { u64::MAX });
+    let low = r.sp.wrapping_sub(176).min(if vm::inside(own, 1) { own } else { u64::MAX });
     let top = if a.flags & ONSTACK != 0 && size != 0 && !on { alt + size } else { low };
     let at = top.wrapping_sub(FRAME) & !15;
     if !vm::inside(at, FRAME) { return false; }
@@ -351,7 +351,7 @@ mod tests {
         assert!(frame(&s, r, 11, a, 1, 0xdead));
         assert_eq!((r.pc, r.regs[..3].to_vec(), r.sp % 16, r.pstate), (a.tramp, vec![a.handler, 30, 11], 0, 0));
         assert_eq!(s.signals.blocked.load(Relaxed), 1 << 14 | 1 << 10);
-        assert!(r.sp + FRAME <= page + 0x1800 - 128);
+        assert!(r.sp + FRAME <= page + 0x1800 - 176);
         let info = unsafe { *(r.regs[3] as *const [u32; 8]) };
         assert_eq!((info[0], info[2], info[6]), (11, 1, 0xdead));
         // The handler sends the thread elsewhere, and its own registers are gone.

@@ -12,6 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 pub static BASE: AtomicU64 = AtomicU64::new(0);
 pub const DIR: &str = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld";
 const MAIN: &str = "dyld_shared_cache_arm64e";
+/// iOS 27's for the A20, whose instructions no phone has: x1_prepare writes others.
+const MAIN_X1: &str = "dyld_shared_cache_arm64e_x1";
+fn main(dir: &Path) -> &'static str { if dir.join(MAIN_X1).is_file() { MAIN_X1 } else { MAIN } }
+/// What x1_prepare had no room for in its place: [count, then address and length of each], then their pages.
+const ROOMS: &str = ".androk-rooms";
 
 struct Mapping { addr: u64, size: u64, off: u64, prot: u32 }
 
@@ -30,11 +35,12 @@ fn mappings(f: &std::fs::File) -> Option<(Vec<u8>, Vec<Mapping>)> {
 
 /// The cache's files: the main one first, then its subcaches.
 fn files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let main = main(dir);
     let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(MAIN)
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(main)
             && ![".atlas", ".symbols", ".map", ".json"].iter().any(|s| n.ends_with(s))))
         .collect();
-    v.sort_by_key(|p| p.file_name().map(|n| n != MAIN));
+    v.sort_by_key(|p| p.file_name().map(|n| n != main));
     v
 }
 
@@ -175,13 +181,96 @@ fn apply(dir: &Path, words: &[(u64, u32, u32)], tell: bool) -> Result<(usize, us
     Ok((done, other))
 }
 
+/// The code of a cache for the A20, in words that every arm64 CPU has: only what the libraries' headers call instructions,
+/// as constants can look like them, and the parts between the libraries, which are branches alone.
+fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
+    use crate::rewrite::{x1_code, Room};
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let mut parts = vec![];
+    for p in files(dir) {
+        let f = std::fs::File::options().read(true).write(true).open(&p).map_err(|e| err(&p, e))?;
+        if let Some((h, m)) = mappings(&f) { parts.push((p, f, h, m)); }
+    }
+    let Some((_, f, h, _)) = parts.first() else { return Ok(0) };
+    let mut images = vec![0; le32(h, 0x1C4) as usize * 32];
+    f.read_exact_at(&mut images, le32(h, 0x1C0) as u64).map_err(|e| format!("the list of libraries: {e}"))?;
+    let images: Vec<u64> = images.chunks(32).map(|i| le64(i, 0)).collect();
+    // Free addresses between the parts.
+    let mut taken: Vec<(u64, u64)> = parts.iter().flat_map(|p| p.3.iter().map(|m| (m.addr, m.addr + m.size))).collect();
+    taken.sort();
+    let mut rooms: Vec<Room> = taken.windows(2).filter(|w| w[1].0 > w[0].1).map(|w| Room { at: w[0].1, size: w[1].0 - w[0].1, words: vec![] }).collect();
+    let mut n = 0;
+    for (p, f, _, maps) in &parts {
+        for m in maps.iter().filter(|m| m.prot & 4 != 0) {
+            let mut b = vec![0u32; m.size as usize / 4];
+            let bytes = unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr() as *mut u8, b.len() * 4) };
+            f.read_exact_at(bytes, m.off).map_err(|e| err(p, e))?;
+            let mut code = vec![];
+            for &i in images.iter().filter(|&&i| i >= m.addr && i < m.addr + m.size) { code.extend(instructions(bytes, (i - m.addr) as usize).ok_or(format!("the library at {i:#x}"))?); }
+            if code.is_empty() { code.push((m.addr, m.size)); }
+            for (at, size) in code {
+                let from = at.checked_sub(m.addr).filter(|o| o + size <= m.size).ok_or(format!("code at {at:#x} is not in its part"))? as usize / 4;
+                let words = &mut b[from..from + size as usize / 4];
+                n += x1_code(words, at, &mut rooms)?;
+                crate::rewrite::code(words, pac);
+            }
+            f.write_all_at(unsafe { std::slice::from_raw_parts(b.as_ptr() as *const u8, b.len() * 4) }, m.off).map_err(|e| err(p, e))?;
+        }
+    }
+    rooms.retain(|r| !r.words.is_empty());
+    let mut out: Vec<u64> = vec![rooms.len() as u64];
+    out.extend(rooms.iter().flat_map(|r| [r.at, vm::round(r.words.len() as u64 * 4)]));
+    let mut out: Vec<u8> = out.iter().flat_map(|w| w.to_le_bytes()).collect();
+    out.resize(vm::PAGE as usize, 0);
+    for r in &rooms {
+        out.extend(r.words.iter().flat_map(|w| w.to_le_bytes()));
+        out.resize(vm::round(out.len() as u64) as usize, 0);
+    }
+    std::fs::write(dir.join(ROOMS), out).map_err(|e| format!("{ROOMS}: {e}"))?;
+    Ok(n)
+}
+
+/// The sections with instructions of the library whose header is at `o`: address and size.
+fn instructions(b: &[u8], o: usize) -> Option<Vec<(u64, u64)>> {
+    if le32(b.get(o..o + 32)?, 0) != 0xFEED_FACF { return None; }
+    let (count, mut c, mut out) = (le32(b, o + 16), o + 32, vec![]);
+    for _ in 0..count {
+        let head = b.get(c..c + 8)?;
+        let (cmd, len) = (le32(head, 0), le32(head, 4) as usize);
+        if cmd == 0x19 && len >= 72 {
+            let seg = b.get(c..c + len)?;
+            for s in seg[72..].chunks_exact(80).take(le32(seg, 64) as usize) { if le32(s, 64) & 0x8000_0400 != 0 { out.push((le64(s, 32), le64(s, 40))); } }
+        }
+        c += len;
+    }
+    Some(out)
+}
+
+/// Maps what x1_prepare put between the parts.
+fn map_rooms(dir: &Path) -> Result<(), String> {
+    let Ok(f) = std::fs::File::open(dir.join(ROOMS)) else { return Ok(()) };
+    let mut h = vec![0; vm::PAGE as usize];
+    f.read_exact_at(&mut h, 0).map_err(|e| format!("{ROOMS}: {e}"))?;
+    let mut off = vm::PAGE;
+    for i in 0..le64(&h, 0) as usize {
+        let (at, len) = (le64(&h, 8 + i * 16), le64(&h, 16 + i * 16));
+        if !vm::inside(at, len) { return Err(format!("{ROOMS}: {at:#x}")); }
+        let r = unsafe { libc::mmap(at as _, len as usize, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_FIXED, std::os::fd::AsRawFd::as_raw_fd(&f), off as i64) };
+        if r == libc::MAP_FAILED { return Err(format!("{ROOMS}: {}", std::io::Error::last_os_error())); }
+        off += len;
+    }
+    Ok(())
+}
+
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
-    code_patches(dir)?;
+    let x1 = main(dir) == MAIN_X1;
+    if !x1 { code_patches(dir)?; }
     let marker = |pac| dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
     if marker(pac).exists() { return Ok(()); }
     let rebased = marker(!pac).exists(); // on another CPU: only its code words are missing
     let t = std::time::Instant::now();
     let (mut words, mut rebases) = (0, 0);
+    if x1 && !rebased { words = x1_prepare(dir, pac)?; }
     for p in files(dir) {
         let f = std::fs::OpenOptions::new().read(true).write(true).open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
@@ -233,6 +322,7 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize)
             }
         }
     }
+    if b[..15] == *b"dyld_v1arm64ex1" && !rebased { return Ok((0, rebases)); } // x1_prepare did it
     let (mo, mc) = (le32(b, 0x10) as u64, le32(b, 0x14) as u64);
     get(b, mo, mc * 32)?;
     let mut words = 0;
@@ -250,7 +340,7 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize)
 /// Maps the cache under `root` (if any). Returns the end of the shared region.
 pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
-    if !dir.join(MAIN).is_file() { return Ok(0); }
+    if !dir.join(main(&dir)).is_file() { return Ok(0); }
     if first { patch(&dir, pac)?; }
     let mut base = 0;
     let mut hdr = Vec::new();
@@ -267,6 +357,7 @@ pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
         if i == 0 { hdr = h; }
     }
     if base == 0 { return Ok(0); }
+    map_rooms(&dir)?;
     let size = le64(&hdr, 0xE8); // sharedRegionSize
     dynamic_region(&dir, &hdr, base)?;
     BASE.store(base, Relaxed);
@@ -286,7 +377,7 @@ fn dynamic_region(dir: &Path, hdr: &[u8], base: u64) -> Result<(), String> {
     let p = unsafe { std::slice::from_raw_parts_mut(addr as *mut u8, len as usize) };
     p[..16].copy_from_slice(b"dyld_data    v3\0");
     // fsid and objid as the guest's stat64 gives them for the cache file (dyld compares them).
-    let host = std::ffi::CString::new(dir.join(MAIN).into_os_string().into_encoded_bytes()).unwrap();
+    let host = std::ffi::CString::new(dir.join(main(dir)).into_os_string().into_encoded_bytes()).unwrap();
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     unsafe { libc::stat(host.as_ptr(), &mut st) };
     let d = crate::darwin::stat64(&st);
@@ -296,11 +387,28 @@ fn dynamic_region(dir: &Path, hdr: &[u8], base: u64) -> Result<(), String> {
     p[36..40].copy_from_slice(&256u32.to_le_bytes());
     let cryptex = b"/System/Cryptexes/OS";
     p[80..80 + cryptex.len()].copy_from_slice(cryptex);
-    let path = format!("/{DIR}/{MAIN}");
+    let path = format!("/{DIR}/{}", main(dir));
     p[256..256 + path.len()].copy_from_slice(path.as_bytes());
     // dyld asks for the file's path by that number in every program. Not known here, all of the user's folders were
     // looked through in vain: 120 ms at each start.
     crate::attrlist::remember(st.st_ino, path.as_bytes());
     unsafe { libc::mprotect(addr as _, len as usize, libc::PROT_READ) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ANDROK_CACHE_27: a folder with a copy of iOS 27's cache, or of its first parts, which this changes.
+    #[test]
+    #[ignore]
+    fn the_new_cache_is_prepared() {
+        let dir = std::path::PathBuf::from(std::env::var("ANDROK_CACHE_27").unwrap());
+        let t = std::time::Instant::now();
+        println!("{} words in {:?}", x1_prepare(&dir, true).unwrap(), t.elapsed());
+        let mut h = vec![0; vm::PAGE as usize];
+        std::fs::File::open(dir.join(ROOMS)).unwrap().read_exact_at(&mut h, 0).unwrap();
+        for i in 0..le64(&h, 0) as usize { println!("room {:#x}: {} KB", le64(&h, 8 + i * 16), le64(&h, 16 + i * 16) / 1024); }
+    }
 }

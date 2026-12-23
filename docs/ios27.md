@@ -36,8 +36,15 @@ the same masks over 79 million words of 18.7.2 show what is only data that looks
 
 - The first five rows are one word for one word, as `androk/src/rewrite.rs` does for pointer authentication now. `addpt` can
   shift by up to 7 and may use `sp`; `add` with `sp` shifts by up to 4 only. None of `dyld`, `launchd` and `backboardd` uses `sp`.
-- The next two rows do not fit in one word. A branch to a few instructions elsewhere and back keeps everything in its place.
-  It must not change the flags unless they are dead there. A branch reaches 128 MB, and a part's code is up to 131 MB.
+- Done in `androk/src/rewrite.rs`: `x1_word` for the first five rows (the signatures become the older ones of `arm64e`, so what
+  signs and what checks still fit together), `x1_long` for the rows below. Its test runs what stands in for each instruction and
+  compares the result, the other registers and the flags.
+- What does not fit in one word branches to a few instructions in the gaps between the cache's parts and back. A branch reaches
+  128 MB, a part's code is up to 131 MB, and between two of them 2.6 to 3.4 MB of addresses are free. Parts 01, 03 and 05 need
+  0.3 to 0.5 MB each. Registers are put away 144 to 160 bytes under `sp`: a signal's frame must stay below that.
+- `run/cache.rs` (`x1_prepare`) does it once for the files and writes the gaps' code into `.androk-rooms`. It changes only sections
+  that hold instructions: a constant can look like one. Tried on six of the 81 files; nothing of iOS 27 has run yet.
+- Open: programs outside the cache have no such gaps, and `min`, `ctz` and the like in them are not translated yet.
 - Without pointer authentication everywhere (`pac = false`, as on phones that lack it) nothing has to match the new signatures,
   which also hold the address of the code.
 - Six samples (3.1 million words), disassembled whole, show no other new kind. SVE, SME, `bc.cond` and the memory copy
@@ -87,7 +94,7 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 
 ## In which order
 
-1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it.
+1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it: done but for programs outside the cache.
 2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up.
 3. New calls and messages as the log asks for them; the lists of services.
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)).

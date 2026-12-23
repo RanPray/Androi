@@ -609,14 +609,17 @@ mod tests {
     }
     #[test]
     fn a_thread_that_ended_leaves_no_memory() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
         extern "C" fn gone() { super::exit_thread() }
         let kb = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix("VmSize:")?.trim_end_matches("kB").trim().parse::<u64>().ok()).unwrap();
-        let (tsd, stack) = (Box::leak(Box::new([0u64; 8])).as_ptr() as u64, Box::leak(vec![0u128; 4096].into_boxed_slice()));
+        let (tsd, stack) = (Box::leak(Box::new([0u64; 8])).as_ptr() as u64, Box::leak(vec![[0u128; 1024]; 100].into_boxed_slice()));
+        // Each has a stack of its own: a thread still runs on its stack for a moment after its name is gone.
         // Two stacks of 256 KB each stayed: 50 MB a round. The other tests map memory at the same time, but not in every round.
         let round = || {
             let before = kb();
-            for _ in 0..100 {
-                super::spawn(super::Regs { x18: tsd, sp: stack.as_ptr_range().end as u64, pc: gone as *const () as u64, ..super::Regs::default() }, 0x77A1, 0, None, false, Box::new(|| {})).unwrap();
+            for s in stack.iter() {
+                super::spawn(super::Regs { x18: tsd, sp: s.as_ptr_range().end as u64, pc: gone as *const () as u64, ..super::Regs::default() }, 0x77A1, 0, None, false, Box::new(|| {})).unwrap();
                 while super::named(0x77A1).is_some() { std::thread::yield_now(); }
             }
             kb().saturating_sub(before)
