@@ -784,7 +784,10 @@ def main():
             settle(scr, 5, 60)
             scr.shot(f"boot{n}")
             sleeps("unlock", 7)
+            before = len(scr.changes)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
+            if len(scr.changes) - before < 5:  # the Lock Screen had just come back and missed it
+                step(scr, p, f"b{n}-unlock-again", 207, 890, 207, 300, quiet=6)
             speaker.heard(f"b{n}-unlock")
             if os.environ.get("DO"):
                 do(scr, p, n, os.environ["DO"])

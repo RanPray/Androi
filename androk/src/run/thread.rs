@@ -441,9 +441,20 @@ pub fn terminate(a: [u64; 8]) -> Result<u64, i32> {
 fn park() -> ! {
     let base = BASE.with(|b| b.get());
     if base == 0 { exit_thread() }
+    let job = wait_for_a_job(base);
+    nice((job.flags & 0xff) as u32);
+    (job.init)();
+    let me = pthread_of(base);
+    let r = Regs { x: [me, port() as u64, base + vm::PAGE, job.list, job.flags | TSD_BASE_SET | REUSE, job.n], x18: me + TSD_OFFSET.load(Relaxed), sp: job.sp, pc: WQ_START.load(Relaxed) };
+    // We are inside the SIGSYS handler: let the next trapped call in.
+    unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()); enter(&r) }
+}
+
+/// By itself, as park never returns: what it still held there stayed for good (3 KB each time a worker rested).
+fn wait_for_a_job(base: u64) -> Job {
     let (tx, rx) = std::sync::mpsc::channel::<Job>();
     IDLE.lock().unwrap().push((base, tx));
-    let job = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
         Ok(j) => j,
         Err(_) => {
             let mine = { let mut i = IDLE.lock().unwrap(); i.iter().position(|t| t.0 == base).map(|k| i.swap_remove(k)) };
@@ -453,13 +464,7 @@ fn park() -> ! {
             if mine.is_some() { Job { flags: 0x4000 | 4, list: 0, n: u64::MAX, sp: pthread_of(base) & !15, init: Box::new(|| {}) } }
             else { match rx.recv() { Ok(j) => j, Err(_) => exit_thread() } } // handed out just now
         }
-    };
-    nice((job.flags & 0xff) as u32);
-    (job.init)();
-    let me = pthread_of(base);
-    let r = Regs { x: [me, port() as u64, base + vm::PAGE, job.list, job.flags | TSD_BASE_SET | REUSE, job.n], x18: me + TSD_OFFSET.load(Relaxed), sp: job.sp, pc: WQ_START.load(Relaxed) };
-    // We are inside the SIGSYS handler: let the next trapped call in.
-    unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()); enter(&r) }
+    }
 }
 
 fn exit_thread() -> ! {

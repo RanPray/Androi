@@ -224,8 +224,9 @@ apt refuses every package that needs another ("Depends preferenceloader" in Sile
 `sileo::complete` adds them to a set-up by 0.1.
 
 **Memory** (`tools/ui_test.py::memory`, `b1-memory.txt`): a thread of the guest ends as one of the host
-(`thread.rs`, `androk_thread_run` and `androk_thread_back`). Until 0.2 it left two stacks of 256 KB behind, and daemons such as
-notifyd grew all the time. `jetsam.rs` ends idle programs when memory is short, and leaves one that comes straight back alone.
+(`thread.rs`, `androk_thread_run` and `androk_thread_back`). Until 0.2 it left two stacks of 256 KB behind. A function
+that never returns (`-> !`) frees nothing it still holds: `park` kept 3 KB each time a worker rested, and notifyd, logd and
+launchd grew all the time (`wait_for_a_job`). `jetsam.rs` ends idle programs when memory is short, and leaves one that comes straight back alone.
 
 **Status bar**: UIKit and SystemStatusUI (SpringBoard's copy) know the widths of iPhones only and drew a red band for others;
 `cache.rs::CODE` gives them the iPhone 13's.
