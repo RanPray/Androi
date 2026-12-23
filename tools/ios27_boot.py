@@ -28,8 +28,24 @@ def watch(until):
 
 end = float(sys.argv[4])
 watch(end * 0.7)
+def threads(pid):
+    """Every thread's name and the CPU time it has had, in hundredths of a second."""
+    found = {}
+    for t in os.listdir(f"/proc/{pid}/task"):
+        name, rest = open(f"/proc/{pid}/task/{t}/stat").read().rsplit(")", 1)
+        found[t] = (name.split("(", 1)[1], sum(map(int, rest.split()[11:13])))
+    return found
+
+
 if host and host.poll() is None:
-    host.send_signal(signal.SIGUSR1)  # its log tells where every client's work stands
+    # Its log tells where every client's work and every thread stands; here, which threads work.
+    old = threads(host.pid)
+    time.sleep(5)
+    print("the GPU's host in 5 s:", ", ".join(f"{t} {n} {c - old[t][1]}" for t, (n, c) in threads(host.pid).items() if t in old and c - old[t][1] > 4), flush=True)
+    host.send_signal(signal.SIGUSR1)
+    time.sleep(2)
+    host.send_signal(signal.SIGUSR2)
+    time.sleep(5)
 if p.poll() is None:
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=30, limit=120)
     watch(end)
