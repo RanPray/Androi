@@ -11,7 +11,21 @@
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
 | 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7), the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
-| 10 | More firmware: other iOS versions, iPadOS | later |
+| 10 | More firmware: iOS 27 (planned for 0.3), then other iOS versions and iPadOS | planned, see [below](#more-firmware-planned-for-03) |
+
+## More firmware (planned for 0.3)
+
+iOS 27 comes next to iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
+
+- [ ] **iOS 27 for the iPhone 14** (`iPhone14,7`) first. iDroid runs 27.2.1 of it on Android, so there is something to compare with.
+- [ ] **iOS 27 for the iPhone 18 Pro** (`iPhone19,2`; the same IPSW holds the Pro Max, `iPhone19,3` and `iPhone19,7`). Its
+  Dynamic Island is part of the phone's own screen, so Androi needs no switch for it. Open: which CPU instructions its programs
+  use that Snapdragon chips lack, and whether its Metal driver (A20 Pro, `t8160`) can be served. Of 27.3 (24C69) the App
+  cryptex is the same file as the iPhone 14's; the System cryptex has the same size but other content.
+- [ ] **What is tied to 18.7.2 (22H124)** in androk and the app, such as addresses in the shared cache, moves to a table for each firmware.
+- [ ] **Import IPSW** knows each supported firmware by its name and size. With one installed, only that one shows, as now.
+  With more, the start page has **Change** to pick the one that starts. Each keeps its own apps, data and settings.
+- [ ] **Import IPA** with one firmware installed goes straight into it, without a question. With more, it asks which one.
 
 ## Part 2, in detail
 

@@ -78,7 +78,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
-| ⬜ | More firmware: other iOS versions, iPadOS | later |
+| ⬜ | More firmware: iOS 27, then other iOS versions and iPadOS | planned for 0.3 ([roadmap](docs/roadmap.md#more-firmware-planned-for-03)) |
 
 "CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
 The full list is in the [Roadmap](docs/roadmap.md).
