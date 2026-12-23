@@ -958,15 +958,17 @@ fn mmap(a: [u64; 8]) -> R {
         if !crate::rewrite::done(&f, pac) {
             // The file's code sections in this mapping; all of it where they are not known.
             let img = crate::codesign::Mapped::new(&f, false).and_then(|m| crate::macho::parse_at(&m, Some(off as u64)));
+            let x1 = img.as_ref().is_ok_and(|i| i.x1);
             let code: Vec<_> = img.map_or(vec![(off as u64, len)], |i| i.code.iter().filter_map(|&c| i.in_file(c)).map(|(o, n)| (o + i.base, n)).collect());
             vm::mprotect(at, len, prot | libc::PROT_WRITE);
             let end = len.min((st.st_size - off).max(0) as u64);
-            let n: usize = code.iter().map(|&(o, n)| {
-                let (from, to) = (o.saturating_sub(off as u64), (o + n).saturating_sub(off as u64).min(end));
-                if from < to { super::rewrite(at + from, to - from, pac) } else { 0 }
-            }).sum();
+            let code: Vec<_> = code.iter().map(|&(o, n)| (o.saturating_sub(off as u64), (o + n).saturating_sub(off as u64).min(end))).filter(|(from, to)| from < to)
+                .map(|(from, to)| (at + from, to - from)).collect();
+            let a20 = if x1 { super::x1_library(&code) } else { Ok(()) };
+            let n: usize = code.iter().map(|&(a, n)| super::rewrite(a, n, pac)).sum();
             vm::mprotect(at, len, prot);
             if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
+            if let Err(e) = a20 { log(&format!("androk: a library at {at:#x}: {e}")); return Err(12); } // ENOMEM
         }
     }
     ok(at)
