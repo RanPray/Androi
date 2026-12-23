@@ -23,6 +23,13 @@ run() { # name, seconds, program and arguments
   head -c 1500 "logs27/$n.out" | head -20
 }
 ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
+# The apps in /Applications, SpringBoard's PosterBoard among them: a job that began without them gets them here.
+if [ ! -e iosroot/Applications/PosterBoard.app/PosterBoard ]; then
+  U="https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw"
+  python3 tools/fetch-member.py "$U" 141-81742-101.dmg.aea os.aea && rust/target/release/androi-desktop --aea os.aea os.dmg && rm os.aea &&
+    rust/target/release/androi-ci apps os.dmg iosroot
+  rm -f os.aea os.dmg; ls iosroot/Applications | wc -l; df -h / | tail -1
+fi
 rust/target/release/androi-ci ready iosroot
 run tzinit 180 /usr/libexec/tzinit
 # iOS on the GPU's path (lavapipe), with pictures of the screen.

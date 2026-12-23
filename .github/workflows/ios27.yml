@@ -41,6 +41,7 @@ jobs:
           (get 141-80755-108 sys && $D --apfs sys.dmg cryptexes/OS 2>&1 | tail -1 && rm sys.dmg) & a=$!
           get 141-81742-101 os
           $D --apfs os.dmg --lite iosroot 2>&1 | tail -1
+          rust/target/release/androi-ci apps os.dmg iosroot
           rm os.dmg
           wait $a
           mkdir -p iosroot/private/preboot
