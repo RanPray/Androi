@@ -22,6 +22,8 @@ thread_local! {
     /// A workqueue thread's memory base (0 for other threads): it parks there when it returns.
     static BASE: Cell<u64> = const { Cell::new(0) };
     static STOP: Cell<Option<&'static Stop>> = const { Cell::new(None) };
+    /// Where on its host stack `androk_thread_back` finds the way back; 0 for the main thread.
+    static HOME: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How one thread stops another (thread_suspend), after iDroid's signals.cpp (GPL-3.0). JavaScript's
@@ -71,7 +73,12 @@ pub fn first(such: impl Fn(&Stop) -> bool) -> Option<&'static Stop> {
 pub extern "C" fn on_stop(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let m = unsafe { &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext };
     let Some(s) = STOP.with(|s| s.get()) else { return };
-    if vm::inside(m.pc, 4) && s.at.load(SeqCst) == GUEST && s.count.load(SeqCst) > 0 { s.hold(std::ptr::addr_of_mut!(m.regs) as *mut fast::Regs); }
+    if vm::inside(m.pc, 4) && s.at.load(SeqCst) == GUEST && s.count.load(SeqCst) > 0 {
+        let r = unsafe { &mut *(std::ptr::addr_of_mut!(m.regs) as *mut fast::Regs) };
+        s.hold(r);
+        // One sent while it stood still found it in no guest code, and may not be told again.
+        super::signal::leave(s, r);
+    }
 }
 
 impl Stop {
@@ -208,6 +215,7 @@ const WQ_STACK: u64 = 512 << 10;
 const PTHREAD_T_OFFSET: u64 = 12 << 10;
 
 /// Registers a guest thread starts with.
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Regs { x: [u64; 6], x18: u64, sp: u64, pc: u64 }
 
@@ -415,7 +423,9 @@ fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, held: bool, init: Box
         // Made inside the SIGSYS handler, the thread starts with SIGSYS blocked: a trapped call would kill it.
         unsafe { let mut none: libc::sigset_t = std::mem::zeroed(); libc::sigemptyset(&mut none); libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) };
         super::altstack();
-        unsafe { enter(&r) }
+        unsafe { androk_thread_run(HOME.with(|h| h.as_ptr()), &r) };
+        // Back from exit_thread: the host ends the thread and frees its stack and thread-locals.
+        super::free_altstack();
     }).map(|_| ()).map_err(|_| { THREADS.lock().unwrap().remove(&port); STOPS.lock().unwrap().remove(&port); 35 }) // EAGAIN
 }
 
@@ -459,10 +469,36 @@ fn exit_thread() -> ! {
     }
     THREADS.lock().unwrap().remove(&port());
     super::kevent::thread_exited(port());
-    // shortcut: the host thread's stack and thread-locals stay; free them when churn costs too much.
+    let home = HOME.with(|h| h.get());
+    if home != 0 { unsafe { androk_thread_back(home) } }
     unsafe { libc::syscall(libc::SYS_exit, 0) };
     unreachable!()
 }
+
+// androk_thread_run(home, r) goes into the guest's thread and returns when that calls androk_thread_back(*home),
+// from whatever stack it is on: what a function must keep, and x18, are on the host's stack in between.
+std::arch::global_asm!(
+    ".globl androk_thread_run", ".hidden androk_thread_run", ".type androk_thread_run, %function", ".p2align 4",
+    "androk_thread_run:",
+    "sub sp, sp, #176",
+    "stp x19, x20, [sp]", "stp x21, x22, [sp, #16]", "stp x23, x24, [sp, #32]", "stp x25, x26, [sp, #48]", "stp x27, x28, [sp, #64]",
+    "stp x29, x30, [sp, #80]", "stp d8, d9, [sp, #96]", "stp d10, d11, [sp, #112]", "stp d12, d13, [sp, #128]", "stp d14, d15, [sp, #144]",
+    "str x18, [sp, #160]",
+    "mov x9, sp", "str x9, [x0]", "mov x0, x1", "bl {begin}", "brk #1",
+    ".globl androk_thread_back", ".hidden androk_thread_back", ".type androk_thread_back, %function", ".p2align 4",
+    "androk_thread_back:",
+    "mov sp, x0",
+    "ldp x19, x20, [sp]", "ldp x21, x22, [sp, #16]", "ldp x23, x24, [sp, #32]", "ldp x25, x26, [sp, #48]", "ldp x27, x28, [sp, #64]",
+    "ldp x29, x30, [sp, #80]", "ldp d8, d9, [sp, #96]", "ldp d10, d11, [sp, #112]", "ldp d12, d13, [sp, #128]", "ldp d14, d15, [sp, #144]",
+    "ldr x18, [sp, #160]",
+    "add sp, sp, #176", "ret",
+    begin = sym begin,
+);
+extern "C" {
+    fn androk_thread_run(home: *mut u64, r: *const Regs);
+    fn androk_thread_back(home: u64) -> !;
+}
+unsafe extern "C" fn begin(r: *const Regs) -> ! { enter(&*r) }
 
 unsafe fn enter(r: &Regs) -> ! {
     // Behind the registers no record of the vector ones (signal::vectors looks for it there): a thread begins without.
@@ -542,6 +578,23 @@ mod tests {
         let i = super::info(0x7702, 4).unwrap();
         assert_eq!(i[0], s.tid.load(super::SeqCst) as u32);
         assert_eq!((super::info(0x7703, 3), super::info(0x7701, 12)), (Err(37), Err(28)));
+    }
+    #[test]
+    fn a_thread_that_ended_leaves_no_memory() {
+        extern "C" fn gone() { super::exit_thread() }
+        let kb = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix("VmSize:")?.trim_end_matches("kB").trim().parse::<u64>().ok()).unwrap();
+        let (tsd, stack) = (Box::leak(Box::new([0u64; 8])).as_ptr() as u64, Box::leak(vec![0u128; 4096].into_boxed_slice()));
+        // Two stacks of 256 KB each stayed: 50 MB a round. The other tests map memory at the same time, but not in every round.
+        let round = || {
+            let before = kb();
+            for _ in 0..100 {
+                super::spawn(super::Regs { x18: tsd, sp: stack.as_ptr_range().end as u64, pc: gone as *const () as u64, ..super::Regs::default() }, 0x77A1, 0, None, false, Box::new(|| {})).unwrap();
+                while super::named(0x77A1).is_some() { std::thread::yield_now(); }
+            }
+            kb().saturating_sub(before)
+        };
+        let more: Vec<u64> = (0..8).map(|_| round()).collect();
+        assert!(more.iter().any(|&m| m < 20 << 10), "{more:?} KB more a round");
     }
     #[test]
     fn qos_to_nice() {

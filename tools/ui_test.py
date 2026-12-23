@@ -724,7 +724,9 @@ def memory(n):
             if "-" in f[0] and not f[0].endswith(":"):
                 at, end = (int(x, 16) for x in f[0].split("-"))
                 file = f[5] if len(f) > 5 else ""
-                if 0x180000000 <= at < 0x300000000:
+                if 0x180000000 <= at < 0x300000000 and not file:
+                    kind = "iOS's heaps and stacks"
+                elif "dyld_shared_cache" in file:
                     kind = "shared cache " + ("code" if "x" in f[1] else "data")
                     pages.seek(at // page * 8)
                     for i, (e,) in enumerate(struct.iter_unpack("<Q", pages.read((end - at) // page * 8))):
@@ -738,8 +740,8 @@ def memory(n):
                     kind = "androk itself" if os.path.realpath(file) == androk else "program files"
                 else:
                     kind = "anonymous " + ("under 1 MB" if end - at < 1 << 20 else "1 to 16 MB" if end - at < 16 << 20 else "over 16 MB")
-            elif f[0] in ("Private_Dirty:", "Swap:"):
-                mine[kind] = mine.get(kind, 0) + int(f[1])
+            elif f[0] in ("Private_Dirty:", "Swap:", "LazyFree:"):  # LazyFree: given back, and Linux takes it when it needs it
+                mine[kind] = mine.get(kind, 0) + int(f[1]) * (-1 if f[0] == "LazyFree:" else 1)
         for k, v in mine.items():
             kinds[k] = kinds.get(k, 0) + v
         programs.append((sum(mine.values()), exe.get(os.path.basename(d), "androk")[-60:], mine))
