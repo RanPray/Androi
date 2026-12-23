@@ -8,38 +8,55 @@
 //! ("always"): a plain one ends a function for ElleKit, which then took it for one too short to hook.
 
 use super::{commpage, sys};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// libsystem_kernel of iOS 18.7.2 (22H124): its Mach-O header, its __text, and its system calls.
-const KERNEL: u64 = 0x1_d3a3_5000;
-pub const TEXT: (u64, u64) = (0x1_d3a3_5760, 0x3_3190);
-const SITES: usize = 510; // 512 without sigreturn and syscall(0)
-/// The zeroes that fill up the last page of the cache's stubs before libsystem_kernel: the shared tail.
-pub const TAIL: u64 = 0x1_d223_9400;
-/// The thunks: zeroes after the code of two images, which a conditional branch (1 MiB) reaches from every site, and
-/// how many fit there.
-const ROOM: [(u64, usize); 2] = [(0x1_d3ab_90a0, 492), (0x1_d3a1_bca0, 108)];
-fn thunk(i: usize) -> u64 { if i < ROOM[0].1 { ROOM[0].0 + 8 * i as u64 } else { ROOM[1].0 + 8 * (i - ROOM[0].1) as u64 } }
+/// A cache's libsystem_kernel: its Mach-O header, its __text, and its system calls, without sigreturn and syscall(0).
+pub struct Kernel {
+    base: u64,
+    pub text: (u64, u64),
+    sites: usize,
+    /// The shared tail: zeroes that a plain branch reaches.
+    tail: u64,
+    /// The thunks: zeroes after the code of images, which a conditional branch (1 MiB) reaches from every site, and how many fit there.
+    room: [(u64, usize); 2],
+}
+/// iOS 18.7.2 (22H124). The tail is in the last page of the cache's stubs before it.
+static K18: Kernel = Kernel { base: 0x1_d3a3_5000, text: (0x1_d3a3_5760, 0x3_3190), sites: 510, tail: 0x1_d223_9400, room: [(0x1_d3ab_90a0, 492), (0x1_d3a1_bca0, 108)] };
+/// iOS 27.3 (24C69), as translated for this phone's CPU.
+static K27: Kernel = Kernel { base: 0x2_3e2c_d000, text: (0x2_3e2c_d760, 0x3_47f0), sites: 521, tail: 0x2_3e30_cbf0, room: [(0x2_3e2c_2260, 436), (0x2_3e2c_ca50, 182)] };
+/// The one of the cache this process has.
+pub fn kernel() -> &'static Kernel { if crate::identity::A20.load(Relaxed) { &K27 } else { &K18 } }
+/// Its header, for the entry; set as the cache is mapped.
+static KERNEL: AtomicU64 = AtomicU64::new(K18.base);
+pub fn cache_mapped() { KERNEL.store(kernel().base, Relaxed); }
+
+impl Kernel {
+    fn thunk(&self, i: usize) -> u64 {
+        let [(a, n), (b, _)] = self.room;
+        if i < n { a + 8 * i as u64 } else { b + 8 * (i - n) as u64 }
+    }
+    /// A site done already, by this version (b.al) or by one before it (b, to thunks after the tail).
+    fn done(&self, w: u32, at: u64) -> bool {
+        w & 0xFF00_001F == 0x5400_000E || w >> 26 == 5 && (self.tail..self.tail + 0x2000).contains(&at.wrapping_add((((w << 6) as i32 >> 6) as i64 * 4) as u64))
+    }
+}
 
 const SVC: u32 = 0xD400_1001;
 const RET: u32 = 0xD65F_03C0;
 
 fn branch(from: u64, to: u64) -> u32 { 0x1400_0000 | ((to.wrapping_sub(from) >> 2) as u32 & 0x3FF_FFFF) }
 fn always(from: u64, to: u64) -> u32 { 0x5400_000E | ((to.wrapping_sub(from) >> 2) as u32 & 0x7_FFFF) << 5 }
-/// A site done already, by this version (b.al) or by one before it (b, to thunks after the tail).
-fn done(w: u32, at: u64) -> bool {
-    w & 0xFF00_001F == 0x5400_000E || w >> 26 == 5 && (TAIL..TAIL + 0x2000).contains(&at.wrapping_add((((w << 6) as i32 >> 6) as i64 * 4) as u64))
-}
 
 /// The words to put in: the tail and the thunks first (where zeroes are), then a branch at each site that has none.
-/// `text` is TEXT's words; None when they are not the ones this knows.
-pub fn plan(text: &[u32], sites: usize) -> Option<Vec<(u64, u32, u32)>> {
-    let at = |i: usize| TEXT.0 + 4 * i as u64;
+/// `text` is `k.text`'s words; None when they are not the ones this knows.
+fn plan(k: &Kernel, text: &[u32], sites: usize) -> Option<Vec<(u64, u32, u32)>> {
+    let at = |i: usize| k.text.0 + 4 * i as u64;
     // Followed by the error check or the return: x17 is free there.
     let plain = |w: u32| w == RET || matches!(w & 0xFF00_001F, 0x5400_0002 | 0x5400_0003);
     // movz/movn x16 number before it: sigreturn needs every register back, syscall(0) says too little.
     let kept = |w: u32| matches!(w, 0xD280_1710 | 0x5280_1710 | 0xD280_0010 | 0x5280_0010);
     let found: Vec<usize> = (1..text.len().saturating_sub(1)).filter(|&i| plain(text[i + 1]) && !kept(text[i - 1])
-        && (text[i] == SVC || done(text[i], at(i)))).collect();
+        && (text[i] == SVC || k.done(text[i], at(i)))).collect();
     if found.len() != sites { return None; }
     let entry = commpage::COMM_ENTRY;
     let tail = [
@@ -52,15 +69,16 @@ pub fn plan(text: &[u32], sites: usize) -> Option<Vec<(u64, u32, u32)>> {
         0xD61F_0200,                                              // br x16
         super::super::rewrite::NOP,
     ];
-    let mut v: Vec<_> = tail.iter().enumerate().map(|(i, &w)| (TAIL + 4 * i as u64, 0, w)).collect();
-    for (k, &i) in found.iter().enumerate() {
-        v.push((thunk(k), 0, 0xD280_0011 | (((at(i) + 4 - KERNEL) / 4) as u32) << 5)); // movz x17, #(return address - KERNEL) / 4
-        v.push((thunk(k) + 4, 0, branch(thunk(k) + 4, TAIL)));
+    let mut v: Vec<_> = tail.iter().enumerate().map(|(i, &w)| (k.tail + 4 * i as u64, 0, w)).collect();
+    for (n, &i) in found.iter().enumerate() {
+        let t = k.thunk(n);
+        v.push((t, 0, 0xD280_0011 | (((at(i) + 4 - k.base) / 4) as u32) << 5)); // movz x17, #(return address - its header) / 4
+        v.push((t + 4, 0, branch(t + 4, k.tail)));
     }
-    v.extend(found.iter().enumerate().map(|(k, &i)| (at(i), text[i], always(at(i), thunk(k)))).filter(|p| p.1 != p.2));
+    v.extend(found.iter().enumerate().map(|(n, &i)| (at(i), text[i], always(at(i), k.thunk(n)))).filter(|p| p.1 != p.2));
     Some(v)
 }
-pub fn cache_plan(text: &[u32]) -> Option<Vec<(u64, u32, u32)>> { plan(text, SITES) }
+pub fn cache_plan(text: &[u32]) -> Option<Vec<(u64, u32, u32)>> { plan(kernel(), text, kernel().sites) }
 
 fn now(a: u64) -> u32 { unsafe { *(a as *const u32) } }
 
@@ -68,9 +86,10 @@ fn now(a: u64) -> u32 { unsafe { *(a as *const u32) } }
 /// copy of them makes the call: the words that were here, from the cache's file. ElleKit's copy of the branch goes
 /// through x16, so the number is read again.
 pub fn hooked(r: &mut Regs, was: impl Fn() -> Option<&'static [u32]>) -> Option<&'static [u32]> {
-    if !(TEXT.0 + 8..TEXT.0 + TEXT.1).contains(&r.pc) || now(r.pc - 4) == SVC || done(now(r.pc - 4), r.pc - 4) { return None; }
+    let k = kernel();
+    if !(k.text.0 + 8..k.text.0 + k.text.1).contains(&r.pc) || now(r.pc - 4) == SVC || k.done(now(r.pc - 4), r.pc - 4) { return None; }
     let was = was()?;
-    let set = was[((r.pc - TEXT.0) / 4 - 2) as usize];
+    let set = was[((r.pc - k.text.0) / 4 - 2) as usize];
     let imm = (set >> 5 & 0xFFFF) as u64;
     match set & 0xFFE0_001F { 0xD280_0010 => r.regs[16] = imm, 0x9280_0010 => r.regs[16] = !imm, _ => {} } // movz, movn
     Some(was)
@@ -80,7 +99,7 @@ pub fn hooked(r: &mut Regs, was: impl Fn() -> Option<&'static [u32]>) -> Option<
 pub fn past_hook(r: &mut Regs, was: &[u32]) {
     // The error check is a step, the return another.
     for _ in 0..3 {
-        let Some(&w) = was.get(((r.pc - TEXT.0) / 4) as usize) else { return };
+        let Some(&w) = was.get(((r.pc - kernel().text.0) / 4) as usize) else { return };
         if now(r.pc) == w { return; }
         if w == RET { r.pc = r.regs[30]; return; }
         if w & 0xFF00_001E != 0x5400_0002 { break; }
@@ -109,7 +128,7 @@ std::arch::global_asm!(
     "stp x18, x19, [sp, #144]", "stp x20, x21, [sp, #160]", "stp x22, x23, [sp, #176]", "stp x24, x25, [sp, #192]",
     "stp x26, x27, [sp, #208]", "stp x28, x29, [sp, #224]",
     "add x1, sp, #{frame}", "stp x30, x1, [sp, #240]",
-    "movz x2, #{k0}", "movk x2, #{k1}, lsl #16", "movk x2, #{k2}, lsl #32",
+    "adrp x2, {kernel}", "ldr x2, [x2, :lo12:{kernel}]",
     "add x2, x2, x17, lsl #2", "mrs x3, nzcv", "stp x2, x3, [sp, #256]",
     "add x4, sp, #272",
     "stp q0, q1, [x4]", "stp q2, q3, [x4, #32]", "stp q4, q5, [x4, #64]", "stp q6, q7, [x4, #96]",
@@ -134,7 +153,7 @@ std::arch::global_asm!(
     "ldp x18, x19, [sp, #144]", "ldp x20, x21, [sp, #160]", "ldp x22, x23, [sp, #176]", "ldp x24, x25, [sp, #192]",
     "ldp x26, x27, [sp, #208]", "ldp x28, x29, [sp, #224]", "ldp x30, x16, [sp, #240]",
     "mov sp, x16", "br x17", // sp too: a signal's handler has another
-    frame = const FRAME, k0 = const KERNEL & 0xFFFF, k1 = const (KERNEL >> 16) & 0xFFFF, k2 = const KERNEL >> 32,
+    frame = const FRAME, kernel = sym KERNEL,
     top = sym stack_top, call = sym fast_call,
 );
 extern "C" { fn androk_fast_entry(); }
@@ -146,9 +165,22 @@ unsafe extern "C" fn fast_call(r: *mut Regs) { sys::call(&mut *r) }
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEXT: (u64, u64) = K18.text;
+    const TAIL: u64 = K18.tail;
+    const ROOM: [(u64, usize); 2] = K18.room;
+    fn plan(text: &[u32], sites: usize) -> Option<Vec<(u64, u32, u32)>> { super::plan(&K18, text, sites) }
     use crate::run::vm;
     #[test]
+    fn every_site_of_either_ios_has_a_thunk_in_reach() {
+        for k in [&K18, &K27] {
+            assert!(k.room[0].1 + k.room[1].1 >= k.sites);
+            for i in 0..k.sites { for at in [k.text.0, k.text.0 + k.text.1] { assert!(k.thunk(i).abs_diff(at) < 1 << 20, "{i}"); } }
+            assert!(k.thunk(0).abs_diff(k.tail) < 1 << 27 && (k.text.0 + k.text.1 - k.base) / 4 < 1 << 16);
+        }
+    }
+    #[test]
     fn a_site_reaches_androk_and_returns_with_its_registers() {
+        crate::shm::init(None).unwrap(); // every so many calls the cost of one is noted there
         // A page at libsystem_kernel's address and one at the thunks', as the cache has them.
         for a in [TEXT.0 & !0xFFFF, TAIL & !0xFFFF, ROOM[0].0 & !0xFFFF] {
             let r = unsafe { libc::mmap(a as _, 0x10000, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | 0x10_0000, -1, 0) };

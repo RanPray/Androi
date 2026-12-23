@@ -136,7 +136,7 @@ fn words_at(dir: &Path, addr: u64, size: u64) -> Option<Vec<u32>> {
 #[allow(static_mut_refs)]
 pub fn kernel_text() -> Option<&'static [u32]> {
     static WORDS: std::sync::OnceLock<Option<Vec<u32>>> = std::sync::OnceLock::new();
-    WORDS.get_or_init(|| words_at(&unsafe { super::proc::SPAWN.as_ref() }?.root.join(DIR), super::fast::TEXT.0, super::fast::TEXT.1)).as_deref()
+    WORDS.get_or_init(|| words_at(&unsafe { super::proc::SPAWN.as_ref() }?.root.join(DIR), super::fast::kernel().text.0, super::fast::kernel().text.1)).as_deref()
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
@@ -161,10 +161,10 @@ const CODE_27: [(u64, u32, u32); 11] = [
     (0x1_b074_ed18, 0xd503_237f, 0xd65f_03c0),
 ];
 
-fn code_patches(dir: &Path) -> Result<(), String> {
-    apply(dir, &CODE, true)?;
+/// System calls without a trap (fast.rs).
+fn call_patches(dir: &Path) -> Result<(), String> {
     // The thunks are whole before any site branches to them.
-    let plan = words_at(dir, super::fast::TEXT.0, super::fast::TEXT.1).and_then(|t| super::fast::cache_plan(&t));
+    let plan = words_at(dir, super::fast::kernel().text.0, super::fast::kernel().text.1).and_then(|t| super::fast::cache_plan(&t));
     let Some(plan) = plan else { log("androk: libsystem_kernel is not the one known here: its calls trap"); return Ok(()) };
     let (sites, thunks): (Vec<_>, Vec<_>) = plan.into_iter().partition(|p| p.1 != 0);
     if apply(dir, &thunks, false)?.1 != 0 { log("androk: no room for the call thunks: calls trap"); return Ok(()); }
@@ -286,9 +286,11 @@ fn map_rooms(dir: &Path) -> Result<(), String> {
 
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     let x1 = main(dir) == MAIN_X1;
-    if !x1 { code_patches(dir)?; }
-    prepare(dir, pac, x1)?;
-    if x1 { apply(dir, &CODE_27, true)?; } // the words are the translated ones
+    // iOS 27's words are the translated ones.
+    if x1 { prepare(dir, pac, x1)?; }
+    apply(dir, if x1 { &CODE_27[..] } else { &CODE[..] }, true)?;
+    call_patches(dir)?;
+    if !x1 { prepare(dir, pac, x1)?; }
     Ok(())
 }
 
@@ -370,6 +372,7 @@ pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
     if !dir.join(main(&dir)).is_file() { return Ok(0); }
     crate::identity::A20.store(main(&dir) == MAIN_X1, Relaxed);
+    super::fast::cache_mapped();
     if first { patch(&dir, pac)?; }
     let mut base = 0;
     let mut hdr = Vec::new();
