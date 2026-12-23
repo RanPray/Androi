@@ -1,5 +1,19 @@
 #!/bin/bash
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
+if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
+  old=$(git rev-parse HEAD)
+  for _ in $(seq 100); do
+    git fetch -q --depth 1 origin androk-dev; new=$(git rev-parse FETCH_HEAD)
+    [ "$new" != "$old" ] && break
+    sleep 15
+  done
+  [ "$new" = "$old" ] && exit 0
+  echo again=1 >> "$GITHUB_OUTPUT"
+  git checkout -q --force "$new" && git log --oneline -1
+  (cd androk && cargo build --release) || exit 1
+  exec bash tools/ios27.sh
+fi
+pkill -KILL androk; rm -rf logs27
 mkdir -p logs27
 run() { # name, seconds, program and arguments
   local n=$1 t=$2; shift 2

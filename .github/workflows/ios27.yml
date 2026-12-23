@@ -13,7 +13,7 @@ concurrency:
 jobs:
   start:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -31,14 +31,15 @@ jobs:
           U="https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw"
           D=rust/target/release/androi-desktop
           get() { python3 tools/fetch-member.py "$U" "$1.dmg.aea" "$2.aea" && $D --aea "$2.aea" "$2.dmg" && rm "$2.aea" && ls -la "$2.dmg"; }
-          get 141-80755-108 sys
-          mkdir -p iosroot/private/preboot/Cryptexes
-          $D --apfs sys.dmg iosroot/private/preboot/Cryptexes/OS 2>&1 | tail -1
-          rm sys.dmg
-          ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
+          mkdir -p cryptexes
+          (get 141-80755-108 sys && $D --apfs sys.dmg cryptexes/OS 2>&1 | tail -1 && rm sys.dmg) & a=$!
           get 141-81742-101 os
           $D --apfs os.dmg --lite iosroot 2>&1 | tail -1
           rm os.dmg
+          wait $a
+          mkdir -p iosroot/private/preboot
+          mv cryptexes iosroot/private/preboot/Cryptexes
+          ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
           $D --data iosroot
           python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.v63ap.im4p dt.im4p
           mkdir -p iosroot/usr/standalone/androi
@@ -50,4 +51,67 @@ jobs:
         if: always()
         with:
           name: ios27-logs
+          path: logs27
+      # Getting iOS takes ten minutes, androk's change one: the next commits are tried here too. It ends when none comes.
+      - name: Next commit 1
+        id: r1
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r1.outputs.again == '1'
+        with:
+          name: ios27-logs-1
+          path: logs27
+      - name: Next commit 2
+        id: r2
+        if: steps.r1.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r2.outputs.again == '1'
+        with:
+          name: ios27-logs-2
+          path: logs27
+      - name: Next commit 3
+        id: r3
+        if: steps.r2.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r3.outputs.again == '1'
+        with:
+          name: ios27-logs-3
+          path: logs27
+      - name: Next commit 4
+        id: r4
+        if: steps.r3.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r4.outputs.again == '1'
+        with:
+          name: ios27-logs-4
+          path: logs27
+      - name: Next commit 5
+        id: r5
+        if: steps.r4.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r5.outputs.again == '1'
+        with:
+          name: ios27-logs-5
+          path: logs27
+      - name: Next commit 6
+        id: r6
+        if: steps.r5.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r6.outputs.again == '1'
+        with:
+          name: ios27-logs-6
+          path: logs27
+      - name: Next commit 7
+        id: r7
+        if: steps.r6.outputs.again == '1'
+        run: bash tools/ios27.sh wait
+      - uses: actions/upload-artifact@v4
+        if: steps.r7.outputs.again == '1'
+        with:
+          name: ios27-logs-7
           path: logs27
