@@ -27,6 +27,7 @@ jobs:
       # Not kept between runs: the cache's 10 GB are for iOS 18's files.
       - name: iOS 27 from Apple
         run: |
+          set -o pipefail
           U="https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw"
           D=rust/target/release/androi-desktop
           get() { python3 tools/fetch-member.py "$U" "$1.dmg.aea" "$2.aea" && $D --aea "$2.aea" "$2.dmg" && rm "$2.aea" && ls -la "$2.dmg"; }
@@ -34,6 +35,7 @@ jobs:
           mkdir -p iosroot/private/preboot/Cryptexes
           $D --apfs sys.dmg iosroot/private/preboot/Cryptexes/OS 2>&1 | tail -1
           rm sys.dmg
+          ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
           get 141-81742-101 os
           $D --apfs os.dmg --lite iosroot 2>&1 | tail -1
           rm os.dmg
