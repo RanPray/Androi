@@ -74,8 +74,13 @@ or in the background, the button is Android's again.
 ### Will it be fast?
 
 iOS code runs at the CPU's own speed. Graphics go from Metal to Vulkan, which costs some speed; the
-refresh rate (30, 60 or 120 Hz) is in Settings. Without Vulkan the CPU draws the screen, slowly.
+refresh rate (30, 60 or 120 Hz), the rendering quality and the interface size are in Settings. Without Vulkan the CPU draws the screen, slowly.
 Phones with LSE atomics run faster than ARMv8.0 phones.
+
+### Can I have a Dynamic Island?
+
+Yes: **Settings › Dynamic Island**. *With Live Activities* shows it only while an app uses it, *Always* draws the black pill all
+the time, as iPhones with an island look. It applies the next time iOS starts.
 
 ### Battery?
 

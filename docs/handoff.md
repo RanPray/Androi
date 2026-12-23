@@ -125,6 +125,18 @@ software: one frame of a big blur takes 1 to 2 s there, so gaps of about a secon
 **Refresh rate**: Settings, Display (file `data/refresh`, 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
 iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for twice that rate, at most 120.
 
+**Interface size, rendering quality, Dynamic Island** (Settings, Display; files `data/size`, `data/quality`, `data/island`):
+`ios.rs::sizes` makes one string of them, `ANDROI_SCREEN` ("1080x2400@3 island"), for androk (`display.rs::screen`: the
+framebuffer and the device tree's `/product`) and the GPU host. MobileGestalt keeps its answers, so a change drops its cache
+(`screen_changed`). It holds the names of device tree properties as hashes, the first 22 letters of
+base64(md5("MGCopyAnswer" + name)): a string like `Zg7DduDoSCy6vY6mhy3n2w` in the code is not a name. UIKit has a status bar
+beside a notch only for the pixel widths of real iPhones; any other size takes the layout around an island.
+
+**Memory** (`androk/src/jetsam.rs`): while the phone is short of it, daemons that told the kernel they have no work end, as on
+an iPhone; launchd starts them again when somebody asks. `androk: health:` lines, every 30 s, say what is free, what
+is in swap, who uses memory and CPU, and what the CPUs are clocked at. CI's `ui-ram` job leaves iOS 1.9 GB
+(`tools/balloon.py`).
+
 **App side of a frame** (`rust/src/display.rs`): the GPU host hands over an AHardwareBuffer, the app puts it on a
 SurfaceControl layer, SurfaceFlinger's present fence gives the glass time, which goes back to iOS as the swap's
 time. CI cannot run this part; only the phone does.

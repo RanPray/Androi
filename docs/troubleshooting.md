@@ -53,6 +53,10 @@ what time.
 ## Touch or pictures are slow
 
 - **Settings › Refresh rate**: 60 or 30 Hz ask less of the phone.
+- **Settings › Rendering quality › 2× · no blur** draws the fewest pixels and turns off iOS's blurs. A smaller **Interface size**
+  draws fewer pixels too. Both apply the next time iOS starts.
+- Free some RAM: with less than 2 GB available, Android moves iOS's memory to swap and everything waits for it. Close other
+  apps before **Start iOS**.
 - **Settings › Renderer** must be **GPU**. The CPU renderer is only for phones without Vulkan.
 - On Adreno phones try the other **Driver**: the phone's own, or Turnip.
 
