@@ -563,7 +563,7 @@ pub fn is_app() -> bool {
     *APP.get_or_init(|| unsafe { EXE.contains("/Containers/Bundle/Application/") || EXE.contains("/containers/Bundle/Application/") })
 }
 
-/// What fails in an app, told every 30 s: one that only shows its loading circle says nothing itself (YouTube).
+/// What fails in an app, told every 10 s: one that only shows its loading circle says nothing itself (YouTube).
 #[allow(static_mut_refs)]
 pub fn failed(n: u64, e: i32) {
     type Failures = std::collections::BTreeMap<(u64, i32), u32>;
@@ -571,7 +571,7 @@ pub fn failed(n: u64, e: i32) {
     if matches!(e, 4 | 60) || !is_app() { return; }
     let Ok(mut g) = SEEN.try_lock() else { return };
     *g.1.entry((n, e)).or_default() += 1;
-    if g.0.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 30 { return; }
+    if g.0.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 10 { return; }
     let mut v: Vec<_> = std::mem::take(&mut g.1).into_iter().collect();
     g.0 = None;
     drop(g);
@@ -580,7 +580,7 @@ pub fn failed(n: u64, e: i32) {
     let usual: u32 = v.iter().filter(|f| matches!(f.0.1, 2 | 17 | 35)).map(|f| f.1).sum();
     v.retain(|f| !matches!(f.0.1, 2 | 17 | 35));
     log(&format!("androk: connections: {}", crate::net::connections()));
-    log(&format!("androk: calls that failed in 30 s: {usual} as usual, {}", v.iter().take(20).map(|((n, e), c)| format!("{} errno {e} {c}x", crate::names::bsd(*n))).collect::<Vec<_>>().join(", ")));
+    log(&format!("androk: calls that failed in 10 s: {usual} as usual, {}", v.iter().take(20).map(|((n, e), c)| format!("{} errno {e} {c}x", crate::names::bsd(*n))).collect::<Vec<_>>().join(", ")));
 }
 
 /// The armed mk_timers, port name to deadline, and the process whose thread waits for them (a

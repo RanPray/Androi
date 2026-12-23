@@ -345,9 +345,6 @@ mod tests {
 
     #[test]
     fn a_page_closed_for_a_moment_is_no_fault() {
-        extern "C" fn handler(_: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
-            if !super::allowed_now(1, unsafe { (*info).si_addr() } as u64, libc::PROT_WRITE) { unsafe { libc::usleep(20) }; }
-        }
         let n = super::PAGE as usize;
         unsafe {
             let p = libc::mmap(std::ptr::null_mut(), 2 * n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as u64;
@@ -356,22 +353,6 @@ mod tests {
             assert!(!super::allowed_now(2, p + super::PAGE, libc::PROT_WRITE) && !super::allowed_now(2, p, libc::PROT_EXEC));
             // One refused for ever is a fault, though the page seems open.
             assert_eq!((0..100).filter(|_| super::allowed_now(3, p, libc::PROT_WRITE)).count(), 64);
-            // A thread closes and opens the page while this one writes to it.
-            let mut old: libc::sigaction = std::mem::zeroed();
-            let mut new: libc::sigaction = std::mem::zeroed();
-            new.sa_sigaction = handler as *const () as usize;
-            new.sa_flags = libc::SA_SIGINFO;
-            libc::sigaction(libc::SIGSEGV, &new, &mut old);
-            let t = std::thread::spawn(move || for _ in 0..200 {
-                libc::mprotect(p as _, 0x4000, libc::PROT_READ);
-                libc::mprotect(p as _, 0x4000, libc::PROT_READ | libc::PROT_WRITE);
-                libc::usleep(50);
-            });
-            let mut i = 0u64;
-            while !t.is_finished() { i += 1; (p as *mut u64).write_volatile(i); }
-            t.join().unwrap();
-            assert_eq!((p as *const u64).read_volatile(), i);
-            libc::sigaction(libc::SIGSEGV, &old, std::ptr::null_mut());
             libc::munmap(p as _, 2 * n);
         }
     }

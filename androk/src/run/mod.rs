@@ -34,7 +34,7 @@ static mut OSLOG_TOLD: bool = false;
 /// Whether a line of os_log goes into the log.
 pub fn told(line: &str) -> bool {
     static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
-    const WORDS: [&str; 16] = ["rror", "ailed", "Task <", "status", "timed out", "denied", "refused", "unsatisfied", "No route", "offline", "AVAudioSession",
+    const WORDS: [&str; 18] = ["<<<<", "SampleBuffer", "rror", "ailed", "Task <", "status", "timed out", "denied", "refused", "unsatisfied", "No route", "offline", "AVAudioSession",
         "AudioQueue", "AVPlayer", "FigPlayer", "VTDecompression", "trust"];
     if !unsafe { OSLOG_TOLD } { return true; }
     WORDS.iter().any(|w| line.contains(w)) && LEFT.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
