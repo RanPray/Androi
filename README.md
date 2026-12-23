@@ -40,10 +40,9 @@ from Apple's servers, or you import your own copy. Androi contains no Apple soft
 
 > **Version 0.1, the first release: iOS boots to its Home Screen and uses the phone's hardware.** On a
 > Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
-> touch, the keyboard, sound, the battery, the volume keys and your photo as wallpaper. Internet,
-> camera, microphone, IPA import and Sileo are new: they work in CI and have yet to prove themselves on
-> phones. What works and what does not is under [Progress](#progress), and everything in one page in the
-> [release notes](RELEASE.md).
+> touch, the keyboard, sound, the battery, the volume keys, the internet, photos from the camera and your
+> own wallpaper. It imports IPA files and runs Sileo. What works and what does not is under
+> [Progress](#progress), and everything in one page in the [release notes](RELEASE.md).
 
 ## Quick start
 
@@ -67,13 +66,15 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **Display and GPU**: IOSurface, the framebuffer, Metal on the phone's Vulkan, 30, 60 or 120 Hz | done (Poco F7) |
 | ✅ | **Touch, keyboard, sound, volume, battery** | done (Poco F7) |
 | ✅ | **Your photo as wallpaper**, on the Lock Screen and the Home Screen | done (Poco F7) |
-| 🟡 | **Internet** over the phone's Wi-Fi or mobile data | works in CI; the Poco F7's iOS shows the Wi-Fi |
-| 🟡 | **Camera** (both sides, photos), **flashlight**, **microphone** | works in CI, new on phones; no video recording yet |
+| ✅ | **Internet** over the phone's connection | done (Poco F7) |
+| ✅ | **Camera**: photos | done (Poco F7); no video recording yet, its timer stays at 0 |
+| ✅ | **Import IPA**: apps that are not encrypted, such as open source ones | done (Poco F7) |
+| ✅ | **Sileo** and the rootless bootstrap | done (Poco F7) |
+| 🟡 | **Flashlight, microphone** | works in CI, new on phones |
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
 | 🟡 | **Files** opens | works in CI, new on phones; a new folder does not show up yet |
 | 🟡 | **The power button** as iOS's side button | new |
-| 🟡 | **Import IPA**: apps that are not encrypted, such as open source ones | works in CI, new on phones |
-| 🟡 | **Sileo**, the rootless bootstrap, tweaks with ElleKit | works in CI, new on phones |
+| 🟡 | **Tweaks** with ElleKit | works in CI, new on phones |
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony, video recording | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |

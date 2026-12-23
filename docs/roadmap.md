@@ -9,8 +9,8 @@
 | 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
 | 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
-| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | done in CI, new on phones; video recording and Bluetooth are missing |
-| 9 | Apps: Import IPA, Sileo with ElleKit | done in CI, new on phones |
+| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet and photos done (Poco F7), the rest done in CI and new on phones; video recording and Bluetooth are missing |
+| 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7); tweaks done in CI, new on phones |
 | 10 | More firmware: other iOS versions, iPadOS | later |
 
 ## Part 2, in detail

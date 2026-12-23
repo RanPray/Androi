@@ -3,8 +3,8 @@
 **iOS on your Android phone, inside an ordinary app. No root. No flashing. No emulator.**
 
 This is the first release. iOS 18.7.2 starts on an Android phone, unlocks and runs its own apps, drawn by the
-phone's GPU at up to 120 Hz, with touch, the keyboard, sound, the battery, the volume keys and your own photo as
-wallpaper.
+phone's GPU at up to 120 Hz, with touch, the keyboard, sound, the battery, the volume keys, the internet, photos
+from the camera and your own wallpaper. It imports IPA files and runs Sileo.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/RanPray/Androi/main/docs/images/ios-screens.webp" alt="iOS 18.7.2 on a Poco F7: the Lock Screen and the Home Screen with a photo as wallpaper" width="640">
@@ -48,8 +48,8 @@ either place.
 | Later starts are faster: iOS's data and the GPU's caches stay, also after an update of Androi | Phone |
 | Lock Screen, Home Screen, widgets | Phone |
 | App switcher, Control Center, Search | Test |
-| iOS's own apps: Settings, Safari, Photos | Phone |
-| iOS's own apps: Notes, Clock, Messages, Music, Camera, Files | Test |
+| iOS's own apps: Settings, Safari, Photos, Camera | Phone |
+| iOS's own apps: Notes, Clock, Messages, Music, Files | Test |
 
 ### The screen
 
@@ -83,18 +83,18 @@ either place.
 | --- | --- |
 | Battery level and charging, as the phone has them | Phone |
 | iOS shows the phone's Wi-Fi | Phone |
-| Internet over Wi-Fi or mobile data. iOS always sees a Wi-Fi network, also on mobile data | Test |
+| Internet over the phone's connection. iOS always sees a Wi-Fi network, also on mobile data | Phone |
 | The Wi-Fi's real name, once you allow it. Android asks for the location permission for that | Test |
-| Camera: front and back, the phone's lenses, photos | Test |
+| Camera: photos | Phone |
 | Flashlight, from the Lock Screen and Control Center | Test |
 
 ### Apps
 
 | | |
 | --- | --- |
-| **Import IPA**: apps that are not encrypted. No signing, no computer | Test |
+| **Import IPA**: apps that are not encrypted. Quick, no signing, no computer | Phone |
 | Opened in each build: PPSSPP, VLC, iSH, RetroArch, UTM SE, Feather, LiveContainer | Test |
-| **Sileo** with the rootless Procursus bootstrap, dpkg and apt | Test |
+| **Sileo** with the rootless Procursus bootstrap, dpkg and apt | Phone |
 | **Tweaks** through ElleKit, switched on and off in Settings. Rootless tweaks for iOS 18 | Test |
 | Files opens and shows "On My iPhone" | Test |
 
@@ -119,7 +119,7 @@ either place.
 | Phone calls, SMS, mobile network inside iOS | There is no modem for iOS. Mobile data still reaches it as Wi-Fi |
 | Bluetooth inside iOS | Android gives an app no access to the chip. Connect headphones to Android instead: iOS's sound comes from the app like any other |
 | New folders in the Files app | A new folder does not show up yet. Planned for 0.2 |
-| Video recording | iOS has no video encoder here yet. Photos work, without the flash |
+| Video recording | The Camera's timer stays at 0: iOS has no video encoder here yet. Photos work, without the flash |
 | Passcode, Face ID | "Turn Passcode On" does nothing. Your phone's own lock protects Androi |
 | Software Update in iOS | Switched off: the firmware belongs to this version of Androi |
 | Other iOS versions, iPadOS | Later |
