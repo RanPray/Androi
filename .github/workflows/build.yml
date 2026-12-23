@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: ['**']
+    paths-ignore: [tools/ios27.sh, .github/workflows/ios27.yml] # ios27.yml's own
   pull_request:
   workflow_dispatch:
     # For the ui jobs alone: only the first steps, and whose log lines, calls and stacks to keep.

@@ -1,0 +1,51 @@
+# iOS 27.3 (24C69) of the iPhone 18 Pro under androk: how far its first programs come. docs/ios27.md
+# Runs when tools/ios27.sh changes; build.yml leaves such a push out.
+name: iOS 27
+on:
+  push:
+    branches: [androk-dev]
+    paths: [tools/ios27.sh, .github/workflows/ios27.yml]
+
+concurrency:
+  group: ios27
+  cancel-in-progress: true
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+      - name: Build
+        run: |
+          (cd androk && cargo build --release) & a=$!
+          (cd rust && cargo build --release --bin androi-desktop) && wait $a
+      # Not kept between runs: the cache's 10 GB are for iOS 18's files.
+      - name: iOS 27 from Apple
+        run: |
+          U="https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw"
+          D=rust/target/release/androi-desktop
+          get() { python3 tools/fetch-member.py "$U" "$1.dmg.aea" "$2.aea" && $D --aea "$2.aea" "$2.dmg" && rm "$2.aea" && ls -la "$2.dmg"; }
+          get 141-80755-108 sys
+          mkdir -p iosroot/private/preboot/Cryptexes
+          $D --apfs sys.dmg iosroot/private/preboot/Cryptexes/OS 2>&1 | tail -1
+          rm sys.dmg
+          get 141-81742-101 os
+          $D --apfs os.dmg --lite iosroot 2>&1 | tail -1
+          rm os.dmg
+          $D --data iosroot
+          python3 tools/fetch-member.py "$U" Firmware/all_flash/DeviceTree.v63ap.im4p dt.im4p
+          mkdir -p iosroot/usr/standalone/androi
+          $D --im4p dt.im4p iosroot/usr/standalone/androi/DeviceTree.bin
+          df -h / | tail -1
+      - name: Start it
+        run: bash tools/ios27.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios27-logs
+          path: logs27
