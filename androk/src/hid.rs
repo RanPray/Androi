@@ -106,21 +106,8 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     // length, u32 event count), then the IOHIDDigitizerEventData (104 bytes each). iOS 18 reads
     // kernel event data as IOFixed (IOHIDEventData.h, IOHIDAXISEVENT_BASE); iDroid's iOS 27 doubles
     // put y's high half where iOS 18 reads the path index ("1071731675 >= MAX_PATH_COUNT").
-    const SIZE: usize = 104;
-    let fixed = |v: f64| (v * 65536.0).round() as i32 as u32;
-    let digitizer = |options: u32, depth: u8, x: f64, y: f64, index: u32, ttype: u32, identity: u32, mask: u32, child: u32| {
-        let mut b = [0u8; SIZE];
-        let w32 = |b: &mut [u8; SIZE], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-        w32(&mut b, 0, SIZE as u32); w32(&mut b, 4, 11); w32(&mut b, 8, options); b[12] = depth;
-        w32(&mut b, 16, fixed(x)); w32(&mut b, 20, fixed(y));
-        w32(&mut b, 28, index); w32(&mut b, 32, ttype); w32(&mut b, 36, identity); w32(&mut b, 40, mask); w32(&mut b, 44, child);
-        if ttype == 2 {
-            w32(&mut b, 64, 2); // orientation quality: what the firmware gives a finger
-            for o in [68, 72, 76] { w32(&mut b, o, fixed(1.0)) } // quality, density, irregularity
-            for o in [80, 84] { w32(&mut b, o, fixed(5.0)) } // major, minor radius
-        }
-        b
-    };
+    // iOS 27's has doubles (160 bytes), and an entry's header before each event.
+    let ios27 = crate::identity::A20.load(Relaxed);
     let mut fingers = Vec::new();
     let (mut active, mut child) = (0, 0);
     for (k, g) in fs.iter().enumerate() {
@@ -130,22 +117,47 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
         let mask = if changed { change | if g.edge { 1 << 11 } else { 0 } } else { 0 }; // kIOHIDDigitizerEventFromEdgeTip
         child |= mask;
         let opt = ABSOLUTE | if g.down { OPT_RANGE | OPT_TOUCH } else { 0 };
-        fingers.push((opt, digitizer(opt, 1, g.x as f64, g.y as f64, k as u32 + 1, 2, k as u32 + 2, mask, 0)));
+        fingers.push((opt, digitizer(ios27, opt, 1, g.x as f64, g.y as f64, k as u32 + 1, 2, k as u32 + 2, mask, 0)));
     }
     let head_opt = ABSOLUTE | if active > 0 { OPT_RANGE | OPT_TOUCH } else { 0 };
-    let hand = digitizer(head_opt | OPT_DISPLAY, 0, fx as f64, fy as f64, 0, 3, 0, change, child);
+    let hand = digitizer(ios27, head_opt | OPT_DISPLAY, 0, fx as f64, fy as f64, 0, 3, 0, change, child);
     let n = fingers.len() as u32 + 1;
     // iOS 18's IOHIDEventCreateWithBytes: one header for the entry, then the events back to back,
     // the hand first. (iDroid's iOS 27 layout, a header before each event, made iOS 18 read the
     // second header's timestamp as an event size: "eventDataMaxSize: 188 < eventDataSize".)
-    let mut out = Vec::with_capacity(28 + n as usize * SIZE);
-    out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
-    out.extend(head_opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
-    out.extend(hand);
-    for (_, e) in fingers { out.extend(e); }
+    let mut out = Vec::with_capacity(28 + n as usize * 188);
+    for (i, (opt, e)) in std::iter::once((head_opt, hand)).chain(fingers).enumerate() {
+        if i == 0 || ios27 {
+            out.extend(s.time.to_le_bytes()); out.extend(sender.to_le_bytes());
+            out.extend(opt.to_le_bytes()); out.extend(0u32.to_le_bytes()); out.extend(n.to_le_bytes());
+        }
+        out.extend(e);
+    }
     let port = enqueue(s, &out);
     drop((fs, v));
     tell(port);
+}
+
+/// IOHIDDigitizerEventData: of iOS 18 with fixed-point numbers (104 bytes), of iOS 27 with doubles (160).
+#[allow(clippy::too_many_arguments)]
+fn digitizer(ios27: bool, options: u32, depth: u32, x: f64, y: f64, index: u32, ttype: u32, identity: u32, mask: u32, child: u32) -> Vec<u8> {
+    let mut b = Vec::with_capacity(160);
+    let w32 = |b: &mut Vec<u8>, w: &[u32]| for v in w { b.extend(v.to_le_bytes()); };
+    let real = |b: &mut Vec<u8>, w: &[f64]| for &v in w {
+        if ios27 { b.extend(v.to_le_bytes()) } else { b.extend(((v * 65536.0).round() as i32).to_le_bytes()) }
+    };
+    let pad: &[u32] = if ios27 { &[0] } else { &[] };
+    let f = |v: f64| if ttype == 2 { v } else { 0.0 }; // what the firmware gives a finger
+    w32(&mut b, &[if ios27 { 160 } else { 104 }, 11, options, depth]);
+    real(&mut b, &[x, y, 0.0]);
+    w32(&mut b, &[index, ttype, identity, mask, child, 0]); // the last: the buttons
+    real(&mut b, &[0.0; 3]); // the pressures, the twist
+    w32(&mut b, &[f(2.0) as u32]); // the orientation is a quality
+    w32(&mut b, pad);
+    real(&mut b, &[f(1.0), f(1.0), f(1.0), f(5.0), f(5.0), 0.0]); // quality, density, irregularity, the radii, accuracy
+    w32(&mut b, &[0; 3]);
+    w32(&mut b, pad);
+    b
 }
 
 /// The ring switch: the telephony page's Ringer key, down at ring.
@@ -188,6 +200,7 @@ fn keyboard(b: &mut Vec<u8>, key: u32, down: bool) -> u32 {
 /// locationd leaves out an orientation that is not newer than its last.
 fn way_up(b: &mut Vec<u8>) -> u32 {
     for x in [36, 10, 0, 0, 100 + WAY_UP.load(Relaxed), 0, 0, 0, 1] { b.extend(x.to_le_bytes()); }
+    if crate::identity::A20.load(Relaxed) { b.extend_from_within(..24); b.extend(1u32.to_le_bytes()); } // iOS 27: a header for each
     for x in [36u32, 1, 0, 1, 0xFF15 | 2 << 16, 0, 8] { b.extend(x.to_le_bytes()); }
     b.extend(now().to_le_bytes());
     2
@@ -233,6 +246,18 @@ pub fn rate(name: &str, us: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_finger_as_each_ios_reads_it() {
+        for (ios27, size) in [(false, 104), (true, 160)] {
+            let b = digitizer(ios27, 5, 1, 0.5, 0.25, 1, 2, 3, 4, 0);
+            let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            assert_eq!((b.len(), w(0), w(4)), (size, size as u32, 11));
+            let at = if ios27 { 40 } else { 28 };
+            assert_eq!((w(at), w(at + 4), w(at + 8), w(at + 12)), (1, 2, 3, 4));
+            if ios27 { assert_eq!((f64::from_le_bytes(b[24..32].try_into().unwrap()), w(88)), (0.25, 2)); } else { assert_eq!((w(20), w(64)), (0x4000, 2)); }
+        }
+    }
+
     #[test]
     fn an_entry_says_what_follows() {
         let w = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());

@@ -27,7 +27,7 @@ def watch(until):
 
 
 end = float(sys.argv[4])
-watch(end * 0.7)
+watch(end * 0.5)
 def threads(pid):
     """Every thread's name and the CPU time it has had, in hundredths of a second."""
     found = {}
@@ -47,7 +47,10 @@ if host and host.poll() is None:
     host.send_signal(signal.SIGUSR2)
     time.sleep(5)
 if p.poll() is None:
-    ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=30, limit=120)
+    # lavapipe draws a few pictures a second: iOS goes on drawing, so a step ends by its limit.
+    ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
+    ui.step(screen, p, "page2", 350, 450, 60, 450, quiet=10, limit=30)
+    ui.step(screen, p, "safari", 159, 830, quiet=10, limit=60)
     watch(end)
 ui.stop(p)
 os._exit(0)
