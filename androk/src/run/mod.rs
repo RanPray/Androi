@@ -531,6 +531,9 @@ pub fn run(o: Options) -> Result<(), String> {
     let _ = crate::iokit::DEVICETREE.set(fs.root.join("usr/standalone/androi/DeviceTree.bin"));
     let _ = crate::passcode::STORE.set(fs.root.join("private/var/keybags/androi.passcode"));
     if end != 0 { vm::above(end); }
+    // The self-test of Apple's cryptography compares its own code with a sum, and launchd restarts the phone when it fails:
+    // the code for the A20 is not the one that was summed (rewrite::x1_code).
+    if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) && o.argv[0] == "/usr/libexec/cc_fips_test" { log("androk: the cryptography's self-test is left out"); std::process::exit(0); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
     if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }
     let (lo, hi) = eimg.span(vm::LO);
