@@ -197,6 +197,9 @@ fn deliver(s: &thread::Stop, r: &mut Regs) {
             0 => unsafe {
                 let host = darwin::signal(sig as u64);
                 super::log(&format!("androk: ends by signal {sig}"));
+                // As exit does; and no core file: one of a program this large takes minutes, and launchd sees the end only after it.
+                crate::ipc::task_end();
+                libc::prctl(libc::PR_SET_DUMPABLE, 0);
                 libc::signal(host, libc::SIG_DFL);
                 libc::kill(libc::getpid(), host);
                 loop { libc::pause(); }
