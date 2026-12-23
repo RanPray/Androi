@@ -236,6 +236,12 @@ pub fn remove_passcode() -> bool { std::fs::remove_file(passcode()).is_ok() }
 /// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
 /// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
 /// shortcut: labels the system disabled itself are replaced; merge them if one matters.
+/// The build number of the iOS in `root`.
+fn build(root: &std::path::Path) -> String {
+    plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()
+        .and_then(|v| Some(v.as_dictionary()?.get("ProductBuildVersion")?.as_string()?.to_owned())).unwrap_or_else(|| "22H124".into())
+}
+
 /// What a phone looks like after its first-boot setup (after iDroid's fwprep data.go, GPL-3.0):
 /// the Setup Assistant has run, so SpringBoard goes to the Home Screen, and this build counts as
 /// migrated, so DataMigrator does not run and SpringBoard does not wait for it at the Apple logo.
@@ -263,7 +269,7 @@ fn first_boot_done(root: &std::path::Path) {
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");
     {
-        let b = "<string>22H124</string>"; // the firmware's ProductBuildVersion (iOS 18.7.2)
+        let b = format!("<string>{}</string>", build(root));
         ok &= std::fs::write(&migration, plist(&format!("<key>DMLastMigrationResults</key><dict><key>buildVersion</key>{b}<key>success</key><true/></dict>\
             <key>DMUserDataDisposition</key><dict><key>EraseIsRapidReturnToService</key><false/><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key>{b}</dict>\
             <key>LastSystemVersion</key>{b}"))).is_ok();
@@ -401,7 +407,9 @@ fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
 const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));
 
 fn install_drivers(root: &std::path::Path) {
+    let ios18 = build(root) == "22H124";
     for (rel, bytes) in DRIVERS.iter().chain([&LSREBUILD]) {
+        if !ios18 && rel.ends_with("ShutterLiquid.metallib") { continue; } // in place of 18.7.2's own shaders
         let p = root.join(rel);
         if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
         let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();

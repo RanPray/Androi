@@ -863,6 +863,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
     ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
     ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
+    ("security.codesigning.config", || i32v(0)),
     ("security.mac.asp.willshutdown", || i32v(0)), ("security.mac.amfi.developer_mode_status", || i32v(1)),
     ("security.mac.sandbox.sentinel", || st(".sb-00000000")),
 ];

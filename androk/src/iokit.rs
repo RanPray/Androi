@@ -745,19 +745,24 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             if !HINTED.with(|h| h.replace(true)) { crate::ipc::unlocked(|| crate::gpu::frame_thread(true)); }
             frame_stats();
             static SWAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); if let Some(s) = oscal.first_mut() { *s = SWAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1; } }
-        // SwapEnd: the presentation time asked for at 0, the swap id at 0x98, then each of 4 layers' surface id.
+        // SwapEnd: the presentation time asked for at 0, the swap id at 0x98, then each of 4 layers' surface id. 27.3's longer
+        // state has the ids 0x40 further on (after iDroid, GPL-3.0).
         // shortcut: one layer is shown. QuartzCore gives no picture a layer of its own (run/cache.rs); blend them if anything does
         ("IOMobileFramebufferShim", 5 | 6) => {
             let w = |o: usize| inband.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            let ids = if inband.len() >= 0x830 { 0xd8 } else { 0x98 };
+            static STATE: std::sync::Once = std::sync::Once::new();
+            STATE.call_once(|| log(&format!("androk: the first swap's state, {} bytes:{}", inband.len(),
+                (0..inband.len() / 4).filter(|i| w(4 * i) != 0).take(60).map(|i| format!(" {:x}:{:x}", 4 * i, w(4 * i))).collect::<String>())));
             crate::panel::SWAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::panel::serve(); // touches come over it, also when no frame does
-            let mut layers = (1..=4).map(|l| w(0x98 + 4 * l)).filter(|&id| id != 0);
+            let mut layers = (1..=4).map(|l| w(ids + 4 * l)).filter(|&id| id != 0);
             if let Some(id) = layers.next() {
                 if layers.next().is_some() {
                     static SAID: std::sync::Once = std::sync::Once::new();
                     SAID.call_once(|| log("androk: a swap of several layers: only the first is shown"));
                 }
-                crate::ipc::unlocked(|| crate::display::swap_end(w(0x98), id, w(0) as u64 | (w(4) as u64) << 32));
+                crate::ipc::unlocked(|| crate::display::swap_end(w(ids), id, w(0) as u64 | (w(4) as u64) << 32));
             }
         }
         // The frame info (display.rs): a value's name, the values wanted, on or off. No names without the GPU's
