@@ -105,7 +105,13 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 - For a display with extended colours the frame is `b3a8`: 10 bits a colour, the alpha in a plane of its own. A patch gives `BGRA`.
 - The words changed in the cache are in `CODE_27` of `androk/src/run/cache.rs`, each with its reason.
 - `cloudd` and `fileindexerd` ended again and again and stay off (`OFF_27` in `rust/src/ios.rs`), as in iDroid.
-- Open: `nsurlsessiond` ends as a download is completed: it gets no path for the file.
+- `backboardd` draws a surface again only once the display has signalled the shared event of the swap that showed it (client type
+  `RGSE` of the GPU). Without these events its third frame never came.
+- The camera and microphone dot is a layer that only exclaves draw. SpringBoard gets the plain one (`CODE_27`).
+- Paths may begin with `/.nofollow/`: no part after it may be a link. `nsurlsessiond` opens its downloads this way.
+- The always-on display draws into the panel's own memory, which nothing shows here. `always-on-time` is taken out of the device tree.
+- SpringBoard makes the lock screen with its live poster, and widgets start.
+- Only in the CI, whose system has no `/System/Library/LinguisticData`: `photoanalysisd` and Screen Time's widget end in `NPNameParser`.
 
 ## In which order
 
