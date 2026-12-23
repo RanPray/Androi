@@ -76,6 +76,15 @@ looked at for the lists in `rust/src/disabled-daemons.txt` and `kept-daemons.txt
 
 `artwork-device-subtype` 0xa3e (2622 pixels high), scale 3, P3. The Dynamic Island is described there too (`island-notch-location` 144).
 
+## Wanted: photo wallpapers with depth (spatial scenes)
+
+The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set up for it. It takes three things:
+
+- The model that gives a photo its depth. It is not in the firmware but a download of its own
+  (`com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive`). Open: whether Apple's server gives it to Androi.
+- Something that runs the model. There is no Neural Engine; open whether Core ML takes the CPU or the GPU instead, and how long it needs.
+- The phone's motion. On 18.7.2 the log is still full of `CLIoHidInterface Could not set all properties`.
+
 ## In which order
 
 1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it.
