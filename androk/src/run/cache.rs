@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 28] = [
+const CODE: [(u64, u32, u32); 29] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -83,6 +83,8 @@ const CODE: [(u64, u32, u32); 28] = [
     // (Split1170_Wide), whose notch leaves the most room beside it: adrp, add of the class.
     (0x1_8670_6664, 0xd034_0608, 0xd034_06c8),
     (0x1_8670_6668, 0x9120_a100, 0x9139_c100),
+    // The same in SystemStatusUI, whose copy SpringBoard uses: the reference it loads.
+    (0x1_d7d1_a2f4, 0xf941_1d00, 0xf941_4d00),
     // libsystem_kernel's mach_absolute_time: the commpage says "no user clock" (a phone's counter
     // is not 24 MHz), so each call would trap. It reads the counter and scales it as
     // commpage::absolute_time does (x3 is the commpage's 0x088; the factors are at SCALE):
