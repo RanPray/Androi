@@ -105,8 +105,9 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
             0x4000 => o.put(&[0; 32]),
             0x8000 => o.u32(md.uid()),
             0x10000 => o.u32(md.gid()),
-            0x20000 => o.u32(md.mode() & 0o177777),
-            0x40000 | 0x80000 | 0x100000 => o.u32(0),
+            0x20000 => o.u32(crate::darwin::mode_flags(md.mode()).0 & 0o177777),
+            0x40000 => o.u32(crate::darwin::mode_flags(md.mode()).1),
+            0x80000 | 0x100000 => o.u32(0),
             0x200000 => o.u32(7), // user access: R|W|X
             0x400000 => o.reference(&[]),
             0x800000 | 0x100_0000 => o.put(&[0; 16]),

@@ -108,6 +108,8 @@ pub fn camera_allowed(ask: bool) -> bool {
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".
 pub fn network() -> Option<String> { get_s(jni_str!("network")) }
+/// The phone's motor: "tap <strength> <Hz>", "hold <strength>" or "rest".
+pub fn vibrate(what: &str) { call_s(jni_str!("vibrate"), what); }
 /// A small line over iOS's screen; "" takes it away.
 pub fn overlay(text: &str) { call_s(jni_str!("overlay"), text); }
 /// The phone's media volume: its step and the highest one.

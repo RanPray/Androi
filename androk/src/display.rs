@@ -28,6 +28,8 @@ pub fn hz() -> u64 {
     *HZ.get_or_init(|| std::env::var("ANDROI_HZ").ok().and_then(|v| v.parse().ok()).filter(|h| [30, 60, 120].contains(h)).unwrap_or(60))
 }
 fn period() -> u64 { 1_000_000_000 / hz() }
+/// The refreshes every picture is kept back for (the app's "Smooth frames": 0 to 2).
+fn held() -> u32 { std::env::var("ANDROI_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(2) }
 /// The client type of the frame info: its notification port's and its memory's.
 pub const INFO_TYPE: u32 = 3;
 const QUEUE_BYTES: usize = 0x4000;
@@ -154,7 +156,7 @@ pub fn want(mask: u64) { info().mask = mask & ((1 << INFO_NAMES.len()) - 1); }
 /// The notification goes on or off. On, a thread starts to carry the host's reports, once.
 pub fn enable(on: bool) {
     let mut f = info();
-    if !on { f.pace = Pace::NEW; }
+    if !on || !f.on { f.pace = Pace::holding(held()); }
     f.on = on;
     if !on || f.carried || !gpu::present() { return; }
     f.carried = true;
@@ -226,13 +228,15 @@ struct Pace {
     pending: [Pending; 32], samples: [u64; 32],
     period: u64, given: u64, last: u64, budget: u64,
     n: usize, missing: u32, later: u32, votes: u32, spare: u32,
+    least: u32, // `later` does not go below: what the user chose to hold
 }
 #[derive(Clone, Copy)]
 struct Pending { swap: u32, kept: u32, asked: u64, given: u64, lead: u64, reply: u64 }
 
 impl Pace {
     const NONE: Pending = Pending { swap: 0, kept: 0, asked: 0, given: 0, lead: 0, reply: 0 };
-    const NEW: Pace = Pace { pending: [Self::NONE; 32], samples: [0; 32], period: 0, given: 0, last: 0, budget: 0, n: 0, missing: 0, later: 0, votes: 0, spare: 0 };
+    const NEW: Pace = Pace { pending: [Self::NONE; 32], samples: [0; 32], period: 0, given: 0, last: 0, budget: 0, n: 0, missing: 0, later: 0, votes: 0, spare: 0, least: 0 };
+    fn holding(n: u32) -> Pace { Pace { later: n, least: n, ..Self::NEW } }
 
     /// The most refreshes kept: two of 60 Hz in all.
     fn most(period: u64) -> u32 {
@@ -244,10 +248,10 @@ impl Pace {
     /// A quarter refresh before the refresh the swap's picture is to be on the glass at.
     fn not_before(&mut self, swap: u32, asked: u64, given: u64, lead: u64, period: u64) -> u64 {
         if period != self.period || given < self.given || given - self.given >= 120 * period {
-            *self = Pace { period, ..Self::NEW };
+            *self = Pace { period, ..Self::holding(self.least) };
         } else if given - self.given >= 4 * period {
             // A pause is a cheap place to step down, if the frames before it had room.
-            if self.later != 0 && self.spare >= 4 { self.later -= 1; }
+            if self.later > self.least && self.spare >= 4 { self.later -= 1; }
             self.clear_votes();
             self.pending = [Self::NONE; 32];
         }
@@ -293,7 +297,7 @@ impl Pace {
         self.votes = (self.votes << 1 | miss as u32) & 0x3f;
         self.spare = if !miss && spare { (self.spare + 1).min(16) } else { 0 };
         if self.later < Self::most(self.period) && self.votes.count_ones() >= 3 { self.later += 1; self.clear_votes(); }
-        else if self.later != 0 && self.spare >= 16 { self.later -= 1; self.clear_votes(); }
+        else if self.later > self.least && self.spare >= 16 { self.later -= 1; self.clear_votes(); }
     }
 }
 
@@ -315,6 +319,17 @@ mod tests {
             p.shown(&Shown { swap: i, glass, lead: LEAD, age: glass - beat, transit: work });
             (glass - asked) as i64 / period() as i64
         }).collect()
+    }
+
+    #[test]
+    fn smooth_frames_hold_every_picture_as_long_as_chosen() {
+        let mut p = Pace::holding(2);
+        // A picture now and then late by a refresh is no stutter: all show two after the one asked for.
+        for i in 0..20 {
+            let l = run(&mut p, 1 + i * 6, 5, 2_000_000).into_iter().chain(run(&mut p, 6 + i * 6, 1, 25_000_000)).collect::<Vec<_>>();
+            assert_eq!(l, [2; 6]);
+        }
+        assert_eq!(p.later, 2);
     }
 
     #[test]

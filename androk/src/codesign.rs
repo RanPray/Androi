@@ -3,7 +3,31 @@
 //! Adapted from iDroid's kernel/codesign.cpp (GPL-3.0).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// A file's bytes, read where they are looked at: a program can be larger than the memory a phone has left
+/// beside iOS, and its header and signature are all that is wanted of it.
+pub struct Mapped(*mut libc::c_void, usize);
+impl Mapped {
+    pub fn new(f: &std::fs::File, write: bool) -> std::io::Result<Mapped> {
+        use std::os::fd::AsRawFd;
+        let len = f.metadata()?.len() as usize;
+        let (prot, share) = if write { (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED) } else { (libc::PROT_READ, libc::MAP_PRIVATE) };
+        // An empty file cannot be mapped; a page that is never looked at stands for it.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len.max(1), prot, share, f.as_raw_fd(), 0) };
+        if p == libc::MAP_FAILED { Err(std::io::Error::last_os_error()) } else { Ok(Mapped(p, len)) }
+    }
+}
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { unsafe { std::slice::from_raw_parts(self.0 as *const u8, self.1) } }
+}
+impl std::ops::DerefMut for Mapped {
+    fn deref_mut(&mut self) -> &mut [u8] { unsafe { std::slice::from_raw_parts_mut(self.0 as *mut u8, self.1) } }
+}
+impl Drop for Mapped {
+    fn drop(&mut self) { unsafe { libc::munmap(self.0, self.1.max(1)) }; }
+}
 
 #[derive(Default, Clone)]
 pub struct Sig { pub ident: Vec<u8>, pub team: Vec<u8>, pub blob: Vec<u8>, pub ents: Vec<u8>, pub der: Vec<u8> }
@@ -75,15 +99,15 @@ pub fn app(id: &str) -> Sig {
     Sig { ident: id.into(), team: TEAM.into(), blob: Vec::new(), ents: blob(0xfade_7171, xml.as_bytes()), der: blob(0xfade_7172, &der(0x70, &[vec![2, 1, 1], der(0xb0, &pairs)].concat())) }
 }
 
-static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Sig>>> = Mutex::new(None);
+static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Arc<Sig>>>> = Mutex::new(None);
 
 /// The signature of the executable at host path `p` (empty when unsigned or unreadable).
-pub fn of(p: &std::path::Path) -> Sig {
+pub fn of(p: &std::path::Path) -> Arc<Sig> {
     let mut c = CACHE.lock().unwrap();
     let c = c.get_or_insert_with(HashMap::new);
     c.entry(p.to_path_buf()).or_insert_with(|| {
-        let s = std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default();
-        if s.ents.is_empty() { std::fs::read_to_string(p.with_file_name(UNSIGNED)).map_or(s, |id| app(&id)) } else { s }
+        let s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
+        Arc::new(if s.ents.is_empty() { std::fs::read_to_string(p.with_file_name(UNSIGNED)).map_or(s, |id| app(&id)) } else { s })
     }).clone()
 }
 

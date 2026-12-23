@@ -100,6 +100,9 @@ pub fn boot(androk: PathBuf) {
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
         std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
+        let haptic = crate::data_dir().join("haptic.sock");
+        let _ = std::fs::remove_file(&haptic);
+        std::thread::spawn({ let p = haptic.clone(); move || crate::haptics::play(p) });
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
@@ -131,7 +134,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -309,7 +312,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
 /// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    const PRUNED: &str = "3";
+    const PRUNED: &str = "4";
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
@@ -443,6 +446,10 @@ pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("re
 pub fn refresh() -> u32 { std::fs::read_to_string(crate::data_dir().join("refresh")).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 pub fn set_refresh(hz: u32) { let _ = std::fs::write(crate::data_dir().join("refresh"), hz.to_string()); }
 pub const REFRESH: [u32; 3] = [30, 60, 120];
+
+/// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.
+pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(2) }
+pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
 
 /// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
 pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 4).unwrap_or(0) }

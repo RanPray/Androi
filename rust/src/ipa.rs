@@ -14,6 +14,12 @@ const TEAM: &str = "ANDROIAPPS";
 #[allow(dead_code)]
 #[path = "../../androk/src/codesign.rs"]
 mod codesign;
+#[allow(dead_code)]
+#[path = "../../androk/src/macho.rs"]
+mod macho;
+#[allow(dead_code)]
+#[path = "../../androk/src/rewrite.rs"]
+mod rewrite;
 
 /// What to tell the user next.
 static NEWS: Mutex<Option<String>> = Mutex::new(None);
@@ -82,6 +88,7 @@ pub fn unpack(file: &File, root: &Path, said: &mut dyn FnMut(u64)) -> Result<(St
             before += m.size;
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            if let Err(e) = prepare(&out) { log::warn!("IPA: {rel}: its code is made ready at every start: {e}"); }
         }
         let mut d = record(&tmp.join(app), "User", &id, &exe)?;
         d.insert("Path".into(), plist::Value::String(app.into()));
@@ -107,6 +114,37 @@ pub fn unpack(file: &File, root: &Path, said: &mut dyn FnMut(u64)) -> Result<(St
     done.map(|_| (id, name))
 }
 
+/// A program's code as androk runs it, made once: iOS then opens the app as fast as an iPhone does, however large.
+/// Of a file for several kinds of iPhone only the part for this one stays.
+fn prepare(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let f = File::options().read(true).write(true).open(p)?;
+    let mut magic = [0; 4];
+    if f.read_exact_at(&mut magic, 0).is_err() || ![0xfeed_facf, 0xbeba_feca].contains(&u32::from_le_bytes(magic)) { return Ok(()); }
+    let all = codesign::Mapped::new(&f, false)?;
+    let Some(one) = codesign::slice(&all) else { return Ok(()) };
+    if one.len() == all.len() { return rewrite(&f); }
+    let thin = p.with_extension("androi-thin");
+    std::fs::write(&thin, one)?;
+    std::fs::set_permissions(&thin, f.metadata()?.permissions())?;
+    std::fs::rename(&thin, p)?;
+    rewrite(&File::options().read(true).write(true).open(p)?)
+}
+
+fn rewrite(f: &File) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let (mut m, pac) = (codesign::Mapped::new(f, true)?, rewrite::pac());
+    let img = macho::parse(&m)?;
+    for (at, len) in img.code.iter().filter_map(|&c| img.in_file(c)) {
+        let code = m.get_mut(at as usize..(at + len) as usize).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+        rewrite::code(unsafe { code.align_to_mut().1 }, pac);
+    }
+    drop(m);
+    // The mark never reaches the disk before what it says.
+    f.sync_data()?;
+    f.write_all_at(&rewrite::mark(pac), rewrite::MARK)
+}
+
 /// The bundle's identifier and program; both become file names.
 fn identity(info: &plist::Value) -> Option<(String, String)> {
     let text = |k| info.as_dictionary()?.get(k)?.as_string().map(str::to_owned);
@@ -119,14 +157,9 @@ fn version(s: &str) -> Vec<u32> { s.split('.').map(|p| p.parse().unwrap_or(0)).c
 /// What LaunchServices is told of a bundle, without its paths: iOS adds them. The keys are installd's.
 fn record(bundle: &Path, kind: &str, id: &str, exe: &str) -> Result<plist::Dictionary, String> {
     let f = File::open(bundle.join(exe)).map_err(|_| "Its program is missing")?;
-    let len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
-    use std::os::fd::AsRawFd;
-    // Mapped: a program can be larger than the memory a phone has left beside iOS.
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), len.max(1), libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
-    if p == libc::MAP_FAILED { return Err(std::io::Error::last_os_error().to_string()); }
-    let bytes = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
-    let (wrong, sig) = (problem(bytes), codesign::parse(bytes).unwrap_or_default());
-    unsafe { libc::munmap(p, len.max(1)) };
+    let bytes = codesign::Mapped::new(&f, false).map_err(|e| e.to_string())?;
+    let (wrong, sig) = (problem(&bytes), codesign::parse(&bytes).unwrap_or_default());
+    drop(bytes);
     if let Some(w) = wrong { return Err(w.into()); }
     // Without entitlements iOS gives a program no container: androk makes them from this file.
     if sig.ents.is_empty() { std::fs::write(bundle.join(codesign::UNSIGNED), id).map_err(|e| e.to_string())?; }
@@ -192,6 +225,39 @@ mod tests {
 
     fn info(id: &str, more: &str) -> Vec<u8> {
         format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>X</string>{more}</dict></plist>").into_bytes()
+    }
+
+    #[test]
+    fn code_is_made_ready_once() {
+        const TLS: u32 = 0xD53B_D063; // mrs x3, tpidrro_el0
+        let text = |s: &str| { let mut b = [0; 16]; b[..s.len()].copy_from_slice(s.as_bytes()); b };
+        let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let longs = |w: &[u64]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let section = |name, addr: u64, flags| [&text(name)[..], &text("__TEXT"), &longs(&[addr, 8]), &words(&[0, 2, 0, 0, flags, 0, 0, 0])].concat();
+        // Two words of code, then two that only look like it.
+        let mut one = [words(&[0xfeed_facf, 0x0100_000c, 0, 6, 1, 232, 0, 0, 0x19, 232]), text("__TEXT").to_vec(), longs(&[0x4000, 0x4000, 0, 280]), words(&[5, 5, 2, 0]),
+            section("__text", 0x4000 + 264, 0x8000_0400), section("__const", 0x4000 + 272, 0)].concat();
+        one.extend(words(&[TLS, 0xD65F_03C0, TLS, 7]));
+        let be = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+        let fat = [be(&[0xcafe_babe, 2, 12, 9, 48, 0, 0, 0x0100_000c, 0, 64, 280, 4]), vec![0; 16], one.clone()].concat();
+        let p = std::env::temp_dir().join(format!("androi-code-{}", std::process::id()));
+        for f in [&one, &fat] {
+            std::fs::write(&p, f).unwrap();
+            super::prepare(&p).unwrap();
+            let got = std::fs::read(&p).unwrap();
+            let mut want = one.clone();
+            want[28..32].copy_from_slice(&super::rewrite::mark(super::rewrite::pac()));
+            want[264..268].copy_from_slice(&0xAA12_03E3u32.to_le_bytes()); // mov x3, x18
+            assert_eq!(got, want);
+            assert!(super::rewrite::done(&std::fs::File::open(&p).unwrap(), super::rewrite::pac()));
+        }
+        // What is no program stays as it is.
+        for other in [&b""[..], b"\xca\xfe\xba\xbe\0\0\0\x34 a Java class", b"text"] {
+            std::fs::write(&p, other).unwrap();
+            super::prepare(&p).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), other);
+        }
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

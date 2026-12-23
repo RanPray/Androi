@@ -45,7 +45,7 @@ fn csops(a: [u64; 8]) -> R {
         16 => token(&sig().der),
         11 | 14 => {
             let s = sig();
-            let id = if a[1] == 11 { s.ident } else { s.team };
+            let id = if a[1] == 11 { &s.ident } else { &s.team };
             if id.is_empty() { return Err(2); }
             if size < 8 { return Err(34); }
             let len = id.len() as u32 + 9;
@@ -190,6 +190,21 @@ fn xattr_dir(p: &std::path::Path) -> Option<std::path::PathBuf> {
     xattrs_of(p).or_else(|| { let root = &fs().root; p.strip_prefix(root).ok().map(|r| root.join(".androk-xattr").join(r)) })
 }
 fn fd_path(fd: i32) -> Result<std::path::PathBuf, i32> { std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| EBADF) }
+
+/// Gives a file (a path, or an open one) another mode, made from the one it has.
+fn remode(p: Result<&CStr, i32>, to: impl FnOnce(u32) -> u32) -> R {
+    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    host(unsafe { match p { Ok(p) => libc::stat(p.as_ptr(), &mut s), Err(fd) => libc::fstat(fd, &mut s) } } as i64)?;
+    let mode = to(s.st_mode) & 0o7777;
+    host(unsafe { match p { Ok(p) => libc::chmod(p.as_ptr(), mode), Err(fd) => libc::fchmod(fd, mode) } } as i64)
+}
+/// chmod: a data vault stays one (darwin::VAULT).
+fn chmod(p: Result<&CStr, i32>, mode: u64) -> R {
+    remode(p, |was| if darwin::mode_flags(was).1 != 0 { mode as u32 | darwin::VAULT } else { mode as u32 })
+}
+fn chflags(p: Result<&CStr, i32>, flags: u64) -> R {
+    remode(p, |was| if was & libc::S_IFMT != libc::S_IFDIR { was } else if flags as u32 & darwin::UF_DATAVAULT != 0 { was | darwin::VAULT } else { was & !darwin::VAULT })
+}
 
 /// getxattr: the value from `position`, or its size when `value` is null.
 fn getxattr(p: &std::path::Path, name: u64, value: u64, size: u64, position: u64) -> R {
@@ -500,11 +515,11 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         27 => { let p = super::thread::port(); ipc::add_send_refs(p, 1, false); p as u64 } // a ref each time: callers deallocate it
         28 => ipc::TASK as u64,
         29 => ipc::HOST as u64,
-        // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags)
+        // _kernelrpc_mach_vm_allocate_trap(task, *addr, size, flags), _map_trap(task, *addr, size, mask, flags, protection)
         10 | 15 => {
             let size = vm::round(a[2]);
-            let anywhere = a[3] & 1 != 0 || n == 15;
-            let at = if anywhere { match vm::alloc(size, if n == 15 { a[3].wrapping_add(1).max(vm::PAGE) } else { vm::PAGE }) { Some(v) => v, None => return 3 } } else { unsafe { *(a[1] as *const u64) } };
+            let (mask, flags) = if n == 15 { (a[3], a[4]) } else { (0, a[3]) };
+            let Some(at) = vm::place(unsafe { *(a[1] as *const u64) }, size, mask.wrapping_add(1), flags as u32) else { return 3 };
             let r = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
             if r == libc::MAP_FAILED { return 3; } // KERN_NO_SPACE
             unsafe { *(a[1] as *mut u64) = at };
@@ -766,8 +781,8 @@ fn mmap(a: [u64; 8]) -> R {
     if len == 0 { return Err(EINVAL); }
     let len = vm::round(len);
     let fixed = flags & 0x10 != 0;
-    let at = if fixed { addr } else { vm::alloc(len, vm::PAGE).ok_or(12)? };
-    if !vm::inside(at, len) { return Err(EINVAL); }
+    if fixed && !vm::inside(addr, len) { return Err(EINVAL); }
+    let at = vm::place(addr, len, vm::PAGE, if fixed { 0x4000 } else { 1 }).ok_or(12)?;
     let anon = flags & 0x1000 != 0;
     // MAP_JIT (0x800) is shared memory: JavaScriptCore writes its code at a second address (vm::share), and
     // of private memory that can execute it got a copy, so Safari's pages ran into empty code.
@@ -789,17 +804,22 @@ fn mmap(a: [u64; 8]) -> R {
     }
     if !anon && prot & 4 != 0 {
         // Executable file pages: the thread-pointer reads become reads of x18 (see rewrite).
-        // shortcut: the whole mapping is scanned, data included; dyld maps code segments alone.
-        unsafe { libc::mprotect(at as _, len as usize, prot | libc::PROT_WRITE) };
-        let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (len / 4) as usize) };
-        let pac = unsafe { libc::getauxval(libc::AT_HWCAP) } & (1 << 30) != 0;
-        let mut n = 0;
-        for w in words.iter_mut() {
-            if let Some(v) = crate::rewrite::tls_word(*w).or_else(|| if pac { None } else { crate::rewrite::pac_word(*w) }) { *w = v; n += 1; }
+        use std::os::fd::FromRawFd;
+        let f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+        let pac = crate::rewrite::pac();
+        if !crate::rewrite::done(&f, pac) {
+            // The file's code sections in this mapping; all of it where they are not known.
+            let img = crate::codesign::Mapped::new(&f, false).and_then(|m| crate::macho::parse(&m));
+            let code: Vec<_> = img.map_or(vec![(off as u64, len)], |i| i.code.iter().filter_map(|&c| i.in_file(c)).map(|(o, n)| (o + i.base, n)).collect());
+            unsafe { libc::mprotect(at as _, len as usize, prot | libc::PROT_WRITE) };
+            let end = len.min((st.st_size - off).max(0) as u64);
+            let n: usize = code.iter().map(|&(o, n)| {
+                let (from, to) = (o.saturating_sub(off as u64), (o + n).saturating_sub(off as u64).min(end));
+                if from < to { super::rewrite(at + from, to - from, pac) } else { 0 }
+            }).sum();
+            unsafe { libc::mprotect(at as _, len as usize, prot) };
+            if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
         }
-        unsafe { libc::mprotect(at as _, len as usize, prot) };
-        super::clear_cache(at, len);
-        if unsafe { TRACE } { log(&format!("androk: {n} code words rewritten at {at:#x}")); }
     }
     ok(at)
 }
@@ -904,10 +924,10 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(n as u64)
         }
         474 => { let t = std::ffi::CString::new(cstr(a[0])?).map_err(|_| EINVAL)?; let p = at(a[1], a[2], false)?; as_root(&[&p], || unsafe { libc::symlink(t.as_ptr(), p.as_ptr()) } as i64) }
-        282 => { if a[3] as i32 == -1 { return ok(0) } let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[3] as u32 & 0o7777) } as i64) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
-        15 => { let p = path(a[0], true)?; host(unsafe { libc::chmod(p.as_ptr(), a[1] as u32) } as i64) }
-        283 => { if a[3] as i32 == -1 { return ok(0) } host(unsafe { libc::fchmod(fd, a[3] as u32 & 0o7777) } as i64) } // fchmod_extended(fd, uid, gid, mode, acl): likewise
-        124 => host(unsafe { libc::fchmod(fd, a[1] as u32) } as i64),
+        282 => { if a[3] as i32 == -1 { return ok(0) } chmod(Ok(&path(a[0], true)?), a[3]) } // chmod_extended(path, uid, gid, mode, acl): the ACL is not kept
+        15 => chmod(Ok(&path(a[0], true)?), a[1]),
+        283 => { if a[3] as i32 == -1 { return ok(0) } chmod(Err(fd), a[3]) } // fchmod_extended(fd, uid, gid, mode, acl): likewise
+        124 => chmod(Err(fd), a[1]),
         16 | 123 | 254 | 138 | 139 => ok(0), // chown, fchown, lchown, utimes, futimes: kept as they are
         41 => host(unsafe { libc::dup(fd) } as i64),
         90 => { if a[1] as i32 != fd { super::kevent::closed(a[1] as i32); } host(unsafe { libc::dup2(fd, a[1] as i32) } as i64) }
@@ -1095,6 +1115,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 if matches!(cstr(a[0])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[0])? == crate::audio::VOLUME)? as i64),
+        5 | 398 if cstr(a[0])? == crate::audio::HAPTIC => host(crate::audio::open_haptic()? as i64),
         5 | 398 if matches!(cstr(a[0])?, crate::camera::BACK | crate::camera::FRONT) => host(crate::camera::open(cstr(a[0])? == crate::camera::FRONT)? as i64),
         // The file system's event log. Without it fseventsd sleeps for good, and every process that asks
         // it to watch a folder (cfprefsd, configd, UserEventAgent) waits 10 s, one after the other.
@@ -1273,6 +1294,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
                 // amfi_launch_constraint_matches_process: every constraint matches (code 0).
                 (b"AMFI", 102) if a[2] != 0 => { let r = unsafe { *((a[2] + 0x30) as *const u64) }; put(r, 0u32)?; ok(0) }
                 (b"Sandbox", n @ (0 | 1 | 2 | 4 | 5 | 6 | 0x1e | 0x42)) => sandbox(n, a[2]),
+                // rootless_set_storage_class(fd, class): what a data vault is for, asked together with its flag.
+                (b"Sandbox", 0x105) => {
+                    let (fd, class) = unsafe { *(a[2] as *const (u64, u64)) };
+                    bsd(237, [fd, c"com.apple.rootless".as_ptr() as u64, class, cstr(class)?.len() as u64, 0, 0, 0, 0])
+                }
                 // Every other Sandbox call: allowed, nothing denied.
                 (b"Sandbox", _) => ok(0),
                 (p, n) => { log(&format!("androk: __mac_syscall {} {n} missing", String::from_utf8_lossy(p))); Err(ENOSYS) }
@@ -1430,9 +1456,11 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         486 => bsd(154, [a[0], a[2], a[3], a[4], 0, 0, 0, 0]),  // guarded_pwrite_np
         487 => bsd(121, [a[0], a[2], a[3], 0, 0, 0, 0, 0]),     // guarded_writev_np
         444 => ok(0), // change_fdguard_np
-        467 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::chmod(p.as_ptr(), a[2] as u32) } as i64) }
+        467 => chmod(Ok(&at(a[0], a[1], a[3] & 0x20 == 0)?), a[2]),
         466 => { let p = at(a[0], a[1], a[3] & 0x20 == 0)?; host(unsafe { libc::access(p.as_ptr(), a[2] as i32 & 7) } as i64) }
-        468 | 34 | 35 => ok(0), // fchownat, chflags, fchflags: owners and flags are not kept
+        34 => chflags(Ok(&path(a[0], true)?), a[1]),
+        35 => chflags(Err(fd), a[1]),
+        468 => ok(0), // fchownat: owners are not kept
         132 => { let p = path(a[0], true)?; host(unsafe { libc::mkfifo(p.as_ptr(), a[1] as u32) } as i64) }
         488 => { // renameatx_np: RENAME_SWAP (2), RENAME_EXCL (4) as renameat2's EXCHANGE, NOREPLACE
             let (f, t) = (at(a[0], a[1], false)?, at(a[2], a[3], false)?);
@@ -1805,6 +1833,20 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
 
 #[cfg(test)]
 mod xattr_tests {
+    #[test]
+    fn a_data_vault_stays_one() {
+        let d = std::env::temp_dir().join(format!("androk-vault-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = std::ffi::CString::new(d.to_str().unwrap()).unwrap();
+        let seen = || { use std::os::unix::fs::MetadataExt; crate::darwin::mode_flags(std::fs::metadata(&d).unwrap().mode()) };
+        super::chflags(Ok(&p), 0x80).unwrap();
+        super::chmod(Ok(&p), 0o755).unwrap();
+        assert_eq!(seen(), (0o40755, 0x80));
+        super::chflags(Ok(&p), 0).unwrap();
+        assert_eq!(seen(), (0o40755, 0));
+        std::fs::remove_dir(&d).unwrap();
+    }
+
     #[test]
     fn sidecar_values_are_found_up_the_tree() {
         let root = std::env::temp_dir().join(format!("androk-xa-{}", std::process::id()));

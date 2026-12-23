@@ -34,6 +34,12 @@ pub struct Image {
 }
 
 impl Image {
+    /// Where in the slice a section (unslid address, size) lies, and its size.
+    pub fn in_file(&self, (addr, size): (u64, u64)) -> Option<(u64, u64)> {
+        let s = self.segments.iter().find(|s| s.vmaddr <= addr && addr - s.vmaddr < s.filesize)?;
+        Some((s.fileoff + (addr - s.vmaddr), size.min(s.filesize - (addr - s.vmaddr))))
+    }
+
     /// Lowest and highest address of the segments above `floor` (skips __PAGEZERO).
     pub fn span(&self, floor: u64) -> (u64, u64) {
         let s = self.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr >= floor);

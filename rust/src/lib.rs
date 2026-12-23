@@ -9,6 +9,7 @@ pub mod camera;
 pub mod device;
 pub mod firmware;
 pub mod gfx;
+pub mod haptics;
 pub mod ios;
 pub mod ipa;
 pub mod logs;

@@ -8,6 +8,8 @@ on:
     # For the ui jobs alone: only the first steps, and whose log lines, calls and stacks to keep.
     inputs:
       only: {type: string, default: ''}
+      jobs: {type: string, default: ''} # as the ui jobs' matrix
+      do: {type: string, default: ''} # steps in place of the test's own: ui_test.py
       oslog: {type: string, default: ''}
       trace: {type: string, default: ''}
       dump: {type: string, default: ''}
@@ -212,7 +214,7 @@ jobs:
           (androgpu/reims/scripts/gpu-sources.sh reims-vgpu && IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle) || echo "reims bundle failed"
 
   # iOS without a phone: boots to the Home Screen with the app's GPU host on lavapipe, touches it
-  # over the panel socket, keeps screenshots and delays (tools/ui_test.py, artifact ui-test).
+  # over the panel socket, keeps screenshots and delays (tools/ui_test.py, artifacts ui*-test).
   # Nothing waits for it.
   ui:
     runs-on: ubuntu-24.04-arm
@@ -222,12 +224,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hz: [60, 120]
-    name: ui${{ matrix.hz == 120 && '-120' || '' }}
+        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60}]') }}
+    name: ${{ matrix.name }}
     env:
+      UI_TEST: ${{ matrix.name }}
       ANDROI_HZ: ${{ matrix.hz }}
       ONLY: ${{ inputs.only }}
-      ANDROK_OSLOG_FOR: ${{ inputs.oslog }}
+      DO: ${{ inputs.do }}
+      ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || '' }}
       ANDROK_TRACE_FOR: ${{ inputs.trace }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}
     steps:
@@ -302,25 +306,33 @@ jobs:
           path: iosapps
           key: ${{ steps.apps.outputs.cache-primary-key }}
 
+      - name: Open source apps
+        if: matrix.name == 'ui-ipa'
+        run: tools/fetch-ipas.sh ipas
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Boot, touch, look
         if: steps.fw.outputs.cache-hit == 'true'
         run: |
           tools/testapp/build.sh test.ipa
           cp -a iosapps/. iosroot/ && rm -rf iosapps ramdisk
           rust/target/release/androi-ci ready iosroot
+          # A photo to make a wallpaper of.
+          mkdir -p iosroot/private/var/mobile/Media/DCIM/100APPLE && cp tools/wallpaper.jpg iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG
           free -m | sed -n 2p; df -h . | tail -1
           # Writing the core of a crashed process took the machine for seconds.
           sudo sysctl -q -w kernel.core_pattern=core
           # Past the cap the kernel kills androk, not the runner.
           # As on Android, a thread may raise its niceness again.
-          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ matrix.hz == 60 && !inputs.only && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ matrix.name == 'ui' && !inputs.only && !inputs.do && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
           sudo dmesg | grep -i 'oom\|killed process' | tail -5
           ls -la ui; for l in ui/boot?.log; do tail -c 90000000 $l > ui/t && mv ui/t $l; done
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ui-test${{ matrix.hz == 120 && '-120' || '' }}
+          name: ${{ matrix.name }}-test
           path: |
             ui/*.png
             ui/*.txt

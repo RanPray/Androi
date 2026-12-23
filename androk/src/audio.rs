@@ -15,6 +15,17 @@ use std::sync::Mutex;
 pub const DEVICE: &[u8] = b"/dev/androi-audio";
 pub const VOLUME: &[u8] = b"/dev/androi-volume";
 
+/// The phone's motor for the driver's second device, the actuator: its writes go to the app as they
+/// come, a datagram an IO cycle, and nobody waits for them. Without the app the driver tries again later.
+pub const HAPTIC: &[u8] = b"/dev/androi-haptic";
+pub fn open_haptic() -> Result<i32, i32> {
+    use std::os::fd::IntoRawFd;
+    let s = std::os::unix::net::UnixDatagram::unbound().map_err(|_| crate::darwin::ENOENT)?;
+    s.connect(std::env::var_os("ANDROI_HAPTIC").ok_or(crate::darwin::ENOENT)?).map_err(|_| crate::darwin::ENOENT)?;
+    let _ = s.set_nonblocking(true);
+    Ok(s.into_raw_fd())
+}
+
 /// `volume`: the host's end of the guest's volume device.
 struct Clients { header: Option<[u8; 16]>, out: Vec<UnixStream>, volume: Option<i32> }
 static CLIENTS: Mutex<Clients> = Mutex::new(Clients { header: None, out: Vec::new(), volume: None });

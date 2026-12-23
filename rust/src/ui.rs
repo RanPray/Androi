@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -691,6 +691,11 @@ impl Ui {
                 crate::ios::set_refresh(hz);
                 let next = if crate::ios::running() { " from the next start" } else { "" };
                 self.toast(&format!("iOS at {hz} Hz{next}{}", match hz { 30 => ": for slow phones", 120 => ": for fast phones", _ => "" }));
+            },
+            Action::Smooth(n) => if n != crate::ios::smooth() {
+                crate::ios::set_smooth(n);
+                let next = if crate::ios::running() { " from the next start" } else { "" };
+                self.toast(&if n == 0 { format!("Smooth frames off{next}: touch answers fastest") } else { format!("Smoother on slow phones{next}, but touch feels late") });
             },
             Action::DriverMode => {
                 // Auto, System, Turnip, then Imported once a driver was imported.
@@ -1339,6 +1344,11 @@ impl Ui {
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
         let mut rows = vec![Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        // Only the GPU's frames are paced.
+        if !crate::ios::cpu_chosen() {
+            let n = crate::ios::smooth();
+            rows.push(Row::Choice("layers", "Smooth frames", ["Off", "1", "2"].iter().zip(0..).map(|(l, i)| (l.to_string(), i == n, Action::Smooth(i))).collect()));
+        }
         rows.extend(TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
         rows
     }

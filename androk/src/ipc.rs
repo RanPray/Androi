@@ -15,8 +15,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     let p = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
     (p != libc::MAP_FAILED).then_some(p as u64)
 };
-/// A free guest range of the given size (androk's allocator), for mach_vm_map anywhere.
-pub static mut VM_ALLOC: fn(u64) -> Option<u64> = |_| None;
+/// Where guest memory of an address, size, alignment and VM_FLAGS goes (androk's allocator); None: no space.
+pub static mut VM_PLACE: fn(u64, u64, u64, u32) -> Option<u64> = |_, _, _, _| None;
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
 pub(crate) fn log(s: &str) { unsafe { LOG(s) } }
@@ -2349,7 +2349,7 @@ fn vm_allocate(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (addr, size, flags) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 16));
     if task != me() || size == 0 { return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let Some(at) = (unsafe { VM_PLACE(addr, size, 0, flags) }) else { return Reply::simple(3, &[]) };
     let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
     if p == libc::MAP_FAILED { Reply::simple(3, &[]) } else { Reply::simple(0, &at.to_le_bytes()) }
 }
@@ -2361,8 +2361,7 @@ fn vm_map(task: usize, msg: &[u8]) -> Reply {
     let (addr, size, mask, flags, offset, copy, cur) = (get64(d, 0), get64(d, 8), get64(d, 16), get32(d, 24), get64(d, 28), get32(d, 36), get32(d, 40));
     let size = (size + 0x3fff) & !0x3fff;
     if task != me() || size == 0 { log(&format!("androk: vm_map size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    let _ = mask; // shortcut: alignment beyond 16 KiB is not honoured
-    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let Some(at) = (unsafe { VM_PLACE(addr, size, mask.wrapping_add(1), flags) }) else { return Reply::simple(3, &[]) };
     let obj = first_port(msg);
     if size >= 16 << 20 { log(&format!("androk: big vm_map {size:#x} object {obj:#x}")); }
     let p = if obj == 0 {
@@ -2431,7 +2430,7 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     if task != me() || size == 0 { log(&format!("androk: vm_remap size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let cur = prot_at(src);
     if cur == 0 { log(&format!("androk: vm_remap of unmapped {src:#x}")); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    let at = if flags & 1 != 0 { match unsafe { VM_ALLOC(size) } { Some(a) => a, None => return Reply::simple(3, &[]) } } else { addr };
+    let Some(at) = (unsafe { VM_PLACE(addr, size, 0, flags) }) else { return Reply::simple(3, &[]) };
     #[cfg(target_arch = "aarch64")]
     let shared = !copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at) && crate::run::vm::share(src, size, at);
     #[cfg(not(target_arch = "aarch64"))]

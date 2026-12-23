@@ -5,8 +5,11 @@ import android.app.NativeActivity;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.database.Cursor;
+import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.View;
@@ -301,6 +304,34 @@ public class MainActivity extends NativeActivity {
                 .getConnectionInfo().getCurrentSecurityType() == android.net.wifi.WifiInfo.SECURITY_TYPE_OPEN) metered |= 2; // iOS warns of it
         // Without a router the phone's own address says: everything goes out right here.
         return kind + " " + metered + " " + address + " " + (router != null ? router : address.substring(0, address.indexOf('/'))) + " " + look;
+    }
+
+    /** iOS's haptics (rust/src/haptics.rs): "tap (0 to 1) (Hz)", "hold (0 to 1)" or "rest". After iDroid's Haptics (GPL-3.0). */
+    @SuppressWarnings("deprecation") // the calls that every Android from 8 on has
+    public void vibrate(String what) {
+        Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        String[] w = what.split(" ");
+        if (!v.hasVibrator()) return;
+        if (w[0].equals("rest")) { v.cancel(); return; }
+        // iOS's light taps are a few percent of full scale, which a phone's motor plays below what a hand feels.
+        float asked = Float.parseFloat(w[1]), felt = 0.3f + 0.7f * (float) Math.sqrt(asked);
+        int level = v.hasAmplitudeControl() ? Math.max(1, Math.min(255, Math.round(255 * felt))) : VibrationEffect.DEFAULT_AMPLITUDE;
+        VibrationEffect e;
+        if (w[0].equals("hold")) {
+            e = VibrationEffect.createOneShot(1500, level); // told again each second
+        } else {
+            boolean sharp = Float.parseFloat(w[2]) >= 180;
+            int click = VibrationEffect.Composition.PRIMITIVE_CLICK, tick = VibrationEffect.Composition.PRIMITIVE_TICK;
+            if (Build.VERSION.SDK_INT >= 30 && v.areAllPrimitivesSupported(click, tick)) {
+                e = VibrationEffect.startComposition().addPrimitive(sharp && asked < 0.5f ? tick : click, felt).compose();
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                e = VibrationEffect.createPredefined(asked < 0.45f ? VibrationEffect.EFFECT_TICK : asked < 0.85f ? VibrationEffect.EFFECT_CLICK : VibrationEffect.EFFECT_HEAVY_CLICK);
+            } else {
+                e = VibrationEffect.createOneShot(sharp ? 8 : 12, level);
+            }
+        }
+        // Not touch feedback, which Android's own setting turns off: iOS has its settings.
+        v.vibrate(e, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
     }
 
     private android.widget.TextView overlay;

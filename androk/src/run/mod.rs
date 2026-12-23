@@ -73,20 +73,26 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
         }
         end = end.max(a + s.vmsize);
     }
-    let mut changed = 0;
-    for &(addr, size) in &img.code {
-        let words = unsafe { std::slice::from_raw_parts_mut((addr + slide) as *mut u32, (size / 4) as usize) };
-        changed += crate::rewrite::code(words, pac);
-    }
+    let done = crate::rewrite::done(file, pac);
+    let changed: usize = img.code.iter().filter(|_| !done).map(|&(addr, size)| rewrite(addr + slide, size, pac)).sum();
     for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
         let a = s.vmaddr + slide;
         unsafe { libc::mprotect(a as _, s.vmsize as usize, (s.initprot & 7) as i32) };
-        if s.initprot & 4 != 0 { clear_cache(a, s.vmsize); }
     }
     if mh == 0 { return Err("no Mach-O header mapped".into()); }
     let entry = match (img.thread_pc, img.main_off) { (Some(pc), _) => pc + slide, (None, Some(off)) => mh + off, _ => 0 };
     if unsafe { TRACE } { log(&format!("androk: mapped {:#x}..{end:#x}, entry {entry:#x}, {changed} code words rewritten", mh)); }
     Ok(Loaded { mh, entry, end })
+}
+
+/// Rewrites mapped code and makes it visible to the CPU; returns how many words changed.
+pub fn rewrite(at: u64, len: u64, pac: bool) -> usize {
+    let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (len / 4) as usize) };
+    words.chunks_mut(1024).map(|c| {
+        let n = crate::rewrite::code(c, pac);
+        if n != 0 { clear_cache(c.as_ptr() as u64, c.len() as u64 * 4); }
+        n
+    }).sum()
 }
 
 /// Make rewritten code visible to the CPU. Android's libgcc has no `__clear_cache`, so do it by hand
@@ -105,9 +111,9 @@ pub fn clear_cache(a: u64, len: u64) {
 
 fn open_image(fs: &Fs, guest: &str) -> Result<(std::fs::File, macho::Image), String> {
     let host = fs.host(guest.as_bytes(), true).map_err(|e| format!("{guest}: error {e}"))?;
-    let bytes = std::fs::read(&host).map_err(|e| format!("{guest}: {e}"))?;
-    let img = macho::parse(&bytes).map_err(|e| format!("{guest}: {e}"))?;
-    Ok((std::fs::File::open(&host).map_err(|e| e.to_string())?, img))
+    let file = std::fs::File::open(&host).map_err(|e| format!("{guest}: {e}"))?;
+    let img = crate::codesign::Mapped::new(&file, false).and_then(|m| macho::parse(&m)).map_err(|e| format!("{guest}: {e}"))?;
+    Ok((file, img))
 }
 
 /// The main stack as XNU builds it for dyld: mach_header, argc, argv, envp, apple[], then the strings.
@@ -290,8 +296,7 @@ fn handlers() {
 /// Pointer authentication keys off, as iDroid does: signed and plain pointers are then the same.
 fn pac_off() -> bool {
     const PR_PAC_SET_ENABLED_KEYS: i32 = 60;
-    let hw = unsafe { libc::getauxval(libc::AT_HWCAP) };
-    let pac = hw & (1 << 30) != 0; // HWCAP_PACA
+    let pac = crate::rewrite::pac();
     if pac { unsafe { libc::prctl(PR_PAC_SET_ENABLED_KEYS, 0xf, 0, 0, 0) }; }
     pac
 }
@@ -384,7 +389,7 @@ pub fn run(o: Options) -> Result<(), String> {
     unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
     unsafe {
         crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
-        crate::ipc::VM_ALLOC = |size| vm::alloc(size, vm::PAGE);
+        crate::ipc::VM_PLACE = vm::place;
         crate::ipc::VM_FREE = |addr, size| { let _ = vm::release(addr, size); };
         crate::ipc::MAP = |size| {
             let size = vm::round(size);

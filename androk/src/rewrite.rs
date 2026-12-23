@@ -50,6 +50,20 @@ pub fn pac_word(w: u32) -> Option<u32> {
     }
 }
 
+/// HWCAP_PACA: the CPU knows the ARMv8.3 instructions.
+pub fn pac() -> bool { unsafe { libc::getauxval(libc::AT_HWCAP) & 1 << 30 != 0 } }
+
+/// Stands in the header's `reserved` word of a program whose code the importer rewrote in its file (the app's
+/// ipa.rs). It is mapped as it lies on the disk then, and only the pages it runs are read, as on an iPhone.
+pub fn mark(pac: bool) -> [u8; 4] { (0x616b_0000 | pac as u32).to_le_bytes() }
+pub const MARK: u64 = 28;
+
+pub fn done(f: &std::fs::File, pac: bool) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut h = [0; 32];
+    f.read_exact_at(&mut h, 0).is_ok() && h[..4] == [0xcf, 0xfa, 0xed, 0xfe] && h[MARK as usize..] == mark(pac)
+}
+
 /// Rewrites an executable range in place; returns how many words changed.
 pub fn code(words: &mut [u32], pac: bool) -> usize {
     let mut n = 0;

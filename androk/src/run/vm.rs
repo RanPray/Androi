@@ -11,12 +11,67 @@ pub const COMMPAGE: u64 = 0xF_FFFF_C000;
 pub const COMMPAGE_RO: u64 = 0xF_FFFF_4000;
 pub const STACK_TOP: u64 = 0x1_7000_0000;
 pub const STACK_SIZE: u64 = 8 << 20;
-/// mmap(NULL) and vm_allocate hand out addresses from here up.
-static NEXT: AtomicU64 = AtomicU64::new(0x2_0000_0000);
-/// Ranges `release` gave back, sorted by address and merged when they touch: allocated again
-/// first-fit. The kernel's own VMAs would otherwise pile up one per freed range (65,517 is
-/// the limit: mmap then fails with ENOMEM, and vm_allocate answers KERN_NO_SPACE).
-static FREE: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+/// Which addresses are free. A page is free, or it is somebody's: memory asked for at a fixed address is
+/// only given where it is free (libmalloc grows a large block in place so, and got its neighbour's
+/// pages: two owners, zeroed for one and unmapped under the other when either let go).
+static RANGES: Mutex<Ranges> = Mutex::new(Ranges { free: Vec::new(), next: 0x2_0000_0000, low: 0x2_0000_0000 });
+
+struct Ranges {
+    /// What `release` gave back, sorted by address and merged when they touch: allocated again
+    /// first-fit. The kernel's own VMAs would otherwise pile up one per freed range (65,517 is
+    /// the limit: mmap then fails with ENOMEM, and vm_allocate answers KERN_NO_SPACE).
+    free: Vec<(u64, u64)>,
+    /// Nothing was ever given from here up.
+    next: u64,
+    /// Where `next` began: below it lie the program, its stack and the shared cache.
+    low: u64,
+}
+
+impl Ranges {
+    fn alloc(&mut self, size: u64, align: u64) -> Option<u64> {
+        let up = |a: u64| (a + align - 1) & !(align - 1);
+        // The lowest address that fits.
+        let given = self.free.iter().find_map(|&(base, len)| (up(base).checked_add(size)? <= base + len).then_some(up(base)));
+        let at = given.unwrap_or(up(self.next));
+        if at.checked_add(size)? > COMMPAGE_RO { return None; }
+        self.take(at, size);
+        Some(at)
+    }
+
+    /// Puts a range among the free ones, as one with all it touches or overlaps: munmap may name memory
+    /// that is partly free already, and what is there twice would be handed out twice.
+    fn put(&mut self, a: u64, len: u64) {
+        let end = (a + len).min(self.next); // what lies above `next` is free without being listed
+        if a >= end { return; }
+        let i = self.free.partition_point(|&(b, l)| b + l < a);
+        let n = self.free[i..].iter().take_while(|&&(b, _)| b <= end).count();
+        let (mut from, mut to) = (a, end);
+        if n != 0 { from = from.min(self.free[i].0); to = to.max(self.free[i + n - 1].0 + self.free[i + n - 1].1); }
+        self.free.splice(i..i + n, [(from, to - from)]);
+    }
+
+    fn is_free(&self, a: u64, len: u64) -> bool {
+        // What `put` merged is one entry, and the last may reach `next`.
+        let i = self.free.partition_point(|&(b, l)| b + l <= a);
+        let end = (a + len).min(self.next);
+        a >= self.next || self.free.get(i).is_some_and(|&(b, l)| b <= a && end <= b + l)
+    }
+
+    /// The range is somebody's now, whatever of it was free.
+    fn take(&mut self, a: u64, len: u64) {
+        let end = a + len;
+        if end > self.next {
+            let from = std::mem::replace(&mut self.next, end);
+            self.put(from, end - from);
+        }
+        let i = self.free.partition_point(|&(b, l)| b + l <= a);
+        let n = self.free[i..].iter().take_while(|&&(b, _)| b < end).count();
+        if n == 0 { return; }
+        let ((first, _), (last, l)) = (self.free[i], self.free[i + n - 1]);
+        let rest = [(first, a.saturating_sub(first)), (end, (last + l).saturating_sub(end))];
+        self.free.splice(i..i + n, rest.into_iter().filter(|r| r.1 != 0));
+    }
+}
 
 const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
 
@@ -30,58 +85,45 @@ pub fn reserve() -> Result<(), String> {
     Ok(())
 }
 
-/// A free range of `size` bytes aligned to `align` (a power of two, at least a page).
-pub fn alloc(size: u64, align: u64) -> Option<u64> {
-    let align = align.max(PAGE);
-    let size = round(size);
-    // A range `release` gave back first (lowest address that fits), splitting it when larger.
-    {
-        let mut free = FREE.lock().unwrap();
-        for i in 0..free.len() {
-            let (base, len) = free[i];
-            let a = (base + align - 1) & !(align - 1);
-            let Some(end) = a.checked_add(size) else { continue };
-            if end > base + len { continue; }
-            if a == base && end == base + len { free.remove(i); }
-            else if a == base { free[i] = (end, base + len - end); }
-            else { free[i] = (base, a - base); free.insert(i + 1, (end, base + len - end)); }
-            return Some(a);
-        }
-    }
-    let mut cur = NEXT.load(Ordering::Relaxed);
-    loop {
-        let a = (cur + align - 1) & !(align - 1);
-        let end = a.checked_add(size)?;
-        if end > COMMPAGE_RO { return None; }
-        match NEXT.compare_exchange(cur, end, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return Some(a),
-            Err(v) => cur = v,
-        }
-    }
-}
+/// A free range of `size` bytes aligned to `align` (at least a page).
+pub fn alloc(size: u64, align: u64) -> Option<u64> { RANGES.lock().unwrap().alloc(round(size), align.clamp(PAGE, HI).next_power_of_two()) }
 
 /// Moves allocations above `end` (the shared region's end).
-pub fn above(end: u64) { NEXT.fetch_max(round(end), Ordering::Relaxed); }
+pub fn above(end: u64) {
+    let mut r = RANGES.lock().unwrap();
+    r.next = r.next.max(round(end));
+    r.low = r.next;
+}
+
+/// Where the memory of a Mach call goes: anywhere (VM_FLAGS_ANYWHERE, 1), or at `addr` if that is free or
+/// may be replaced (VM_FLAGS_OVERWRITE, 0x4000). None is KERN_NO_SPACE.
+pub fn place(addr: u64, size: u64, align: u64, flags: u32) -> Option<u64> {
+    if flags & 1 != 0 { return alloc(size, align); }
+    let (at, size) = (addr & !(PAGE - 1), round(size));
+    if !inside(at, size) { return None; }
+    let mut r = RANGES.lock().unwrap();
+    if flags & 0x4000 == 0 && !r.is_free(at, size) && !(at + size <= r.low && unmapped(at, size)) { return None; }
+    r.take(at, size);
+    Some(at)
+}
+
+/// Nothing of the range is mapped: what lies around the program and its stack is not in the list.
+fn unmapped(a: u64, len: u64) -> bool {
+    std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().all(|l| {
+        let mut f = l.split_whitespace();
+        let Some((lo, hi)) = f.next().and_then(|r| r.split_once('-')) else { return false };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return false };
+        hi <= a || lo >= a + len || f.next().is_some_and(|p| p.starts_with("---"))
+    }))
+}
 
 /// Gives a range back to the reservation (inaccessible, no memory behind it) and to the free
 /// list, so the next alloc takes it again (merged with its neighbours).
 pub fn release(a: u64, len: u64) -> i32 {
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };
     if r == libc::MAP_FAILED { return super::host_err(); }
-    if len >= PAGE && a >= LO && a <= COMMPAGE_RO {
-        put(&mut FREE.lock().unwrap(), a, len);
-    }
+    if len >= PAGE && a >= LO && a <= COMMPAGE_RO { RANGES.lock().unwrap().put(a, len); }
     0
-}
-
-/// Puts a range among the free ones, as one with all it touches or overlaps: munmap may name memory
-/// that is partly free already, and what is there twice would be handed out twice.
-fn put(free: &mut Vec<(u64, u64)>, a: u64, len: u64) {
-    let i = free.partition_point(|&(b, l)| b + l < a);
-    let n = free[i..].iter().take_while(|&&(b, _)| b <= a + len).count();
-    let (mut from, mut to) = (a, a + len);
-    if n != 0 { from = from.min(free[i].0); to = to.max(free[i + n - 1].0 + free[i + n - 1].1); }
-    free.splice(i..i + n, [(from, to - from)]);
 }
 
 /// The range `share` holds read-only, and until when (monotonic ns; MAX while held) a write fault
@@ -162,13 +204,57 @@ fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn ranges() -> super::Ranges { super::Ranges { free: vec![], next: 1000, low: 0 } }
+
     #[test]
     fn free_ranges_are_there_once() {
-        let mut f = vec![];
-        for (a, len) in [(100, 10), (200, 10), (50, 10), (110, 5), (95, 10), (40, 5), (205, 20)] { super::put(&mut f, a, len); }
-        assert_eq!(f, [(40, 5), (50, 10), (95, 20), (200, 25)]);
-        super::put(&mut f, 45, 160);
-        assert_eq!(f, [(40, 185)]);
+        let mut r = ranges();
+        for (a, len) in [(100, 10), (200, 10), (50, 10), (110, 5), (95, 10), (40, 5), (205, 20)] { r.put(a, len); }
+        assert_eq!(r.free, [(40, 5), (50, 10), (95, 20), (200, 25)]);
+        r.put(45, 160);
+        assert_eq!(r.free, [(40, 185)]);
+        r.put(990, 50); // only what was ever given
+        assert_eq!(r.free, [(40, 185), (990, 10)]);
+    }
+
+    #[test]
+    fn a_block_grows_only_into_free_memory() {
+        let mut r = ranges();
+        let (a, b) = (r.alloc(64, 1).unwrap(), r.alloc(64, 1).unwrap());
+        assert_eq!((a, b), (1000, 1064));
+        assert!(!r.is_free(a + 64, 32)); // b's
+        r.put(b, 64);
+        assert!(r.is_free(a + 64, 32) && r.is_free(a + 64, 200)); // to beyond what was ever given
+        r.take(a + 64, 32);
+        assert_eq!(r.alloc(32, 1), Some(1096));
+        assert_eq!(r.alloc(32, 1), Some(1128));
+    }
+
+    #[test]
+    fn every_page_has_one_owner() {
+        // Random calls against a plain table of owners.
+        let mut r = super::Ranges { free: vec![], next: 100, low: 100 };
+        let mut owned = [false; 400];
+        let mut x = 7u64;
+        let mut rnd = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+        for _ in 0..200_000 {
+            let (a, len) = (100 + rnd(200), 1 + rnd(20));
+            let part = a as usize..(a + len) as usize;
+            match rnd(4) {
+                0 | 1 => {
+                    let align = 1 << rnd(4);
+                    let Some(at) = (r.next < 370).then(|| r.alloc(len, align).unwrap()) else { continue };
+                    assert_eq!(at % align, 0);
+                    for p in &mut owned[at as usize..(at + len) as usize] { assert!(!*p); *p = true; }
+                }
+                2 => { r.put(a, len); owned[part].fill(false); }
+                _ => {
+                    assert_eq!(r.is_free(a, len), !owned[part.clone()].iter().any(|&p| p));
+                    if rnd(2) == 0 { r.take(a, len); owned[part].fill(true); }
+                }
+            }
+        }
+        assert!(r.free.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
     }
 
     #[test]

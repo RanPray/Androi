@@ -430,8 +430,10 @@ def settings(scr, p, n):
     step(scr, p, f"b{n}-set", 351, 627, quiet=6)
     step(scr, p, f"b{n}-wifi", 207, 380, quiet=6)
     step(scr, p, f"b{n}-wifi-back", 30, 72, limit=8)
+    # To the end of the list: Wallpaper is up there then.
     step(scr, p, f"b{n}-set-scroll", 207, 700, 207, 200, limit=8)
-    step(scr, p, f"b{n}-wallpaper", 207, 160, quiet=5)
+    step(scr, p, f"b{n}-set-scroll-2", 207, 700, 207, 200, limit=8)
+    step(scr, p, f"b{n}-wallpaper", 207, 117, quiet=5)
     # "Add New Wallpaper" is under the pictures of the present one: the lowest place that answers.
     for y in range(680, 440, -40):
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
@@ -465,7 +467,12 @@ def every_app(scr, p, n):
         for app, x, y in spots:
             if app != "-":
                 step(scr, p, f"b{n}-app-{app}", x, y, quiet=2.5, limit=12)
+                changes = len(scr.changes)
                 step(scr, p, f"b{n}-app-{app}-home", 207, 892, 207, 450, 0.2, quiet=1.5, limit=6)
+                if len(scr.changes) == changes:
+                    # An alert keeps the app there (Location Services: "Cancel").
+                    step(scr, p, f"b{n}-app-{app}-cancel", 274, 507, quiet=1.5, limit=6)
+                    step(scr, p, f"b{n}-app-{app}-home", 207, 892, 207, 450, 0.2, quiet=1.5, limit=6)
 
 
 def camera(scr, p, n, lenses):
@@ -512,6 +519,42 @@ def imported(scr, p, n):
     step(scr, p, f"b{n}-ipa-back", 60, 450, 350, 450, quiet=3, limit=8)
 
 
+def ipas(scr, p, n):
+    """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
+    the second page, from its fourth row's last place on."""
+    spot = 15
+    for f in sorted(glob.glob("ipas/*.ipa")):
+        name, t = os.path.basename(f)[2:-4].lower(), time.monotonic()
+        r = subprocess.run(["rust/target/release/androi-ipa", f, ROOT], capture_output=True, text=True)
+        unpacked = time.monotonic()
+        if r.returncode:
+            say(f"import {name}: {r.stderr.strip()}")
+            continue
+        said = f"{ROOT}/private/var/db/androi-inbox/{r.stdout.split()[0]}.said"
+        while not (os.path.exists(said) and os.path.getsize(said)) and time.monotonic() - unpacked < 60:
+            time.sleep(0.1)
+        answer = open(said).read() if os.path.exists(said) else "no answer"
+        say(f"import {name}: {os.path.getsize(f) >> 20} MiB unpacked in {unpacked - t:.1f} s, installed after {time.monotonic() - unpacked:.1f} s more: {answer}")
+        if answer != "ok":
+            continue
+        settle(scr, 3, 10)
+        step(scr, p, f"b{n}-{name}", COLUMNS[spot % 4], 102 + 105 * (spot % 24 // 4), quiet=6, limit=40)
+        step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, quiet=2, limit=8)
+        spot += 1
+
+
+def do(scr, p, n, steps):
+    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40]", with ";" between them. Of steps in a row whose
+    names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
+    found = False
+    for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
+        if found and name[0] == "?":
+            continue
+        was, changes = b"".join(scr.rows(6)), len(scr.changes)
+        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: float(v) for k, v in (m.split("=") for m in more)})
+        found = name[0] == "?" and len(scr.changes) > changes and not same(was, b"".join(scr.rows(6)))
+
+
 def time_zone(name):
     """The phone's zone, as the app sets it before every boot (ios.rs, reset_timezone): the clock must show it."""
     d = f"{ROOT}/private/var/db/timezone"
@@ -546,6 +589,12 @@ def main():
             sleeps("unlock", 7)
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
             speaker.heard(f"b{n}-unlock")
+            if os.environ.get("DO"):
+                do(scr, p, n, os.environ["DO"])
+                continue
+            if os.environ.get("UI_TEST") == "ui-ipa":
+                ipas(scr, p, n)
+                continue
             only = os.environ.get("ONLY")
             if only and os.environ.get("ANDROI_HZ") == "120":
                 camera(scr, p, n, lenses)

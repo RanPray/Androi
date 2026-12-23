@@ -21,7 +21,9 @@ fn entries(l: &Link) -> [(String, String); 2] {
     let one = |k: &str, v: Ipv4Addr| format!("<key>{k}</key><array><string>{v}</string></array>");
     let plist = |body: String| format!("<plist version=\"1.0\"><dict>{body}</dict></plist>");
     let ip = one("Addresses", l.addr.into()) + &one("SubnetMasks", l.mask().into())
-        + &format!("<key>InterfaceName</key><string>en0</string><key>Router</key><string>{}</string>", Ipv4Addr::from(l.router));
+        // The router answered an ARP request: before that, Settings' Wi-Fi page keeps its wheel turning.
+        + &format!("<key>InterfaceName</key><string>en0</string><key>Router</key><string>{0}</string><key>ARPResolvedIPAddress</key><string>{0}</string>\
+            <key>ARPResolvedHardwareAddress</key><string>02:00:00:00:00:01</string>", Ipv4Addr::from(l.router));
     // The server is this phone's own (net::to_host).
     [(key("IPv4"), plist(ip)), (key("DNS"), plist(one("ServerAddresses", Ipv4Addr::LOCALHOST)))]
 }

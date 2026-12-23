@@ -48,6 +48,15 @@ pub fn open_flags(f: u64) -> i32 {
     o
 }
 
+/// A directory's UF_DATAVAULT is its set-user-ID bit here, which means nothing on one: each stat brings
+/// the flag along. No other file flag is kept.
+pub const UF_DATAVAULT: u32 = 0x80;
+pub const VAULT: u32 = 0o4000;
+/// A mode as the guest sees it, and the file's flags.
+pub fn mode_flags(mode: u32) -> (u32, u32) {
+    if mode & (libc::S_IFMT | VAULT) == libc::S_IFDIR | VAULT { (mode & !VAULT, UF_DATAVAULT) } else { (mode, 0) }
+}
+
 /// struct stat64 of XNU (144 bytes) from Linux's.
 pub fn stat64(s: &libc::stat) -> [u8; 144] {
     let mut b = [0u8; 144];
@@ -56,7 +65,9 @@ pub fn stat64(s: &libc::stat) -> [u8; 144] {
     // LaunchServices finds each file's volume.
     let _ = s.st_dev;
     put(0, &0x0100_0001i32.to_le_bytes());
-    put(4, &(s.st_mode as u16).to_le_bytes());
+    let (mode, flags) = mode_flags(s.st_mode);
+    put(4, &(mode as u16).to_le_bytes());
+    put(116, &flags.to_le_bytes());
     put(6, &(s.st_nlink as u16).to_le_bytes());
     put(8, &(s.st_ino as u64).to_le_bytes());
     // Files of the app's own host user are the system's: root and wheel.
@@ -87,7 +98,10 @@ mod tests {
         s.st_size = 42;
         let b = super::stat64(&s);
         assert_eq!(u16::from_le_bytes([b[4], b[5]]), 0o100644);
-        assert_eq!(b[96], 42);
+        assert_eq!((b[96], b[116]), (42, 0));
+        s.st_mode = 0o044700;
+        let b = super::stat64(&s);
+        assert_eq!((u16::from_le_bytes([b[4], b[5]]), b[116]), (0o040700, 0x80));
     }
 }
 
