@@ -382,6 +382,18 @@ fn change_bulk(id: u32, from: Option<&[u8]>, have: usize, changed: u64) -> Resul
     Ok(vec![])
 }
 
+/// A video's YCbCr matrix by a name that the GPU driver in iOS knows; it makes no texture with another, and
+/// the video is black. Android's encoders write 5, whose numbers are BT.601's, which iOS has a name for only as 6.
+fn known_matrix(k: &str, v: V) -> V {
+    match v {
+        V::Str(s) if k == "IOSurfaceYCbCrMatrix" && s.starts_with("YCbCrMatrix#") => {
+            crate::ipc::log(&format!("IOSurface: a video with {s}, shown as BT.601"));
+            V::Str("ITU_R_601_4".into())
+        }
+        v => v,
+    }
+}
+
 fn key_of(b: &[u8]) -> String { String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned() }
 
 /// A user-client method other than create (selector 0); its struct output.
@@ -417,7 +429,7 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             let t = table();
             let s = find(t, id_in(inb)).ok_or(NOT_FOUND)?;
             let mut d = values(s);
-            for (k, v) in ups { match d.iter_mut().find(|(n, _)| *n == k) { Some(e) => e.1 = v, None => d.push((k, v)) } }
+            for (k, v) in ups { let v = known_matrix(&k, v); match d.iter_mut().find(|(n, _)| *n == k) { Some(e) => e.1 = v, None => d.push((k, v)) } }
             store(s, d)?;
             let seed = (word(s, ST_ATTACH_SEED).load(Relaxed) | 1) + 2;
             word(s, ST_ATTACH_SEED).store(seed, Relaxed);
@@ -508,6 +520,13 @@ mod tests {
     }
 
     /// The call as iOS 18.7.2's IOSurfaceClientSetBulkAttachments makes it (0x90 bytes).
+    #[test]
+    fn a_matrix_has_a_name_the_gpu_knows() {
+        for (k, v, want) in [("IOSurfaceYCbCrMatrix", "YCbCrMatrix#5", "ITU_R_601_4"), ("IOSurfaceYCbCrMatrix", "ITU_R_709_2", "ITU_R_709_2"), ("Other", "YCbCrMatrix#5", "YCbCrMatrix#5")] {
+            assert!(matches!(known_matrix(k, V::Str(v.into())), V::Str(s) if s == want));
+        }
+    }
+
     #[test]
     fn bulk_attachments() {
         let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());

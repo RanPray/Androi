@@ -528,7 +528,7 @@ class Lenses:
         w, h = struct.unpack("<2I", take(io, 8))
         me["size"] = (w, h)
         x = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", f"{w}x{h}", "-r", "30", "-i", "-", "-c:v", "libx264",
-            "-x264-params", "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:range=tv", # as Android's says
+            "-x264-params", "colorprim=bt470bg:transfer=smpte170m:colormatrix=bt470bg:range=tv", # as Android's says
             "-preset", "ultrafast", "-tune", "zerolatency", "-bf", "0", "-g", "30", "-force_key_frames", "expr:eq(n,1)", "-flush_packets", "1", "-f", "flv", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
         def tag():
