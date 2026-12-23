@@ -242,11 +242,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60},{"name":"ui-tweaks","hz":60}]') }}
+        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60},{"name":"ui-tweaks","hz":60},{"name":"ui-ram","hz":60,"ram":1900}]') }}
     name: ${{ matrix.name }}
     env:
       UI_TEST: ${{ matrix.name }}
       ANDROI_HZ: ${{ matrix.hz }}
+      RAM: ${{ matrix.ram }}
       ONLY: ${{ inputs.only }}
       DO: ${{ inputs.do }}
       ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || matrix.name == 'ui-tweaks' && 'SpringBoard.app,Preferences.app,Sileo' || '' }}
@@ -360,9 +361,19 @@ jobs:
           free -m | sed -n 2p; df -h . | tail -1
           # Writing the core of a crashed process took the machine for seconds.
           sudo sysctl -q -w kernel.core_pattern=core
+          # RAM: only so many MB left, and swap in compressed memory, as on a phone whose other apps hold the rest.
+          SWAP=0
+          if [ -n "$RAM" ]; then
+            SWAP=infinity
+            sudo apt-get install -y -q linux-modules-extra-$(uname -r) > /dev/null || true
+            if sudo modprobe zram; then echo lz4 | sudo tee /sys/block/zram0/comp_algorithm; echo 4G | sudo tee /sys/block/zram0/disksize; Z=/dev/zram0
+            else Z=/mnt/swap; sudo fallocate -l 4G $Z; sudo chmod 600 $Z; fi
+            sudo mkswap $Z && sudo swapon -p 10 $Z; sudo sysctl -q -w vm.swappiness=100; swapon --show
+            sudo tools/balloon.py $RAM > balloon.txt & until grep -q ready balloon.txt; do sleep 1; done; cat balloon.txt
+          fi
           # Past the cap the kernel kills androk, not the runner.
           # As on Android, a thread may raise its niceness again.
-          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ inputs.only || matrix.name == 'ui' && !inputs.do && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
+          timeout 2100 sudo -E prlimit --nice=40:40 systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=$SWAP --uid=$(id -u) --gid=$(id -g) env PERF=$(ls /usr/lib/linux-tools/*/perf | tail -1) BOOTS=${{ inputs.only || matrix.name == 'ui' && !inputs.do && 2 || 1 }} GPU_HOST=tools/gpu-linux/out/gpu-host python3 tools/ui_test.py androk/target/release/androk iosroot ui || true
           sudo dmesg | grep -i 'oom\|killed process' | tail -5
           ls -la ui; for l in ui/boot?.log; do tail -c 90000000 $l > ui/t && mv ui/t $l; done
 

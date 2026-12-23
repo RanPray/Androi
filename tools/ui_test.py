@@ -252,7 +252,7 @@ class Crashes:
         out = []
         for line in b.decode(errors="replace").splitlines():
             pid = re.match(r"\[(\d+)\] ", line)
-            if pid and (start := re.search(r"androk 1\.0\.0: (.*?) \(LSE", line)):
+            if pid and (start := re.search(r"androk [\d.]+: (.*?) \(LSE", line)):
                 self.names[pid[1]] = os.path.basename(start[1])
             elif pid and "guest crashed" in line:
                 out.append(self.names.get(pid[1], pid[1]))

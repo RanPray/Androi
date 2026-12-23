@@ -89,6 +89,24 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
     Ok(Loaded { mh, entry, end })
 }
 
+/// launchd ends an extension that has not checked in after its 5 s, and what wants it asks again: on a slow phone the
+/// wallpaper's program never got there and the wallpaper stayed white. It waits four times as long here.
+fn patient(img: &macho::Image, slide: u64) -> bool {
+    img.code.iter().any(|&(addr, size)| {
+        let at = addr + slide;
+        let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (size / 4) as usize) };
+        let Some(i) = crate::rewrite::check_in(words) else { return false };
+        let page = (at + i as u64 * 4) & !(vm::PAGE - 1);
+        unsafe {
+            libc::mprotect(page as _, 2 * vm::PAGE as usize, libc::PROT_READ | libc::PROT_WRITE);
+            words[i..i + 2].copy_from_slice(&crate::rewrite::CHECK_IN_20_S);
+            libc::mprotect(page as _, 2 * vm::PAGE as usize, libc::PROT_READ | libc::PROT_EXEC);
+        }
+        clear_cache(at + i as u64 * 4, 8);
+        true
+    })
+}
+
 /// Rewrites mapped code and makes it visible to the CPU; returns how many words changed.
 pub fn rewrite(at: u64, len: u64, pac: bool) -> usize {
     let words = unsafe { std::slice::from_raw_parts_mut(at as *mut u32, (len / 4) as usize) };
@@ -391,6 +409,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let _ = (lo, hi);
     let exe = map(&ef, &eimg, slide, pac)?;
     log(&format!("androk: {} at {:#x} (slide {slide:#x})", o.argv[0], exe.mh));
+    if o.argv[0] == "/sbin/launchd" && !patient(&eimg, slide) { log("androk: launchd is not the one known here: its extensions keep 5 s to check in"); }
     let mut entry = exe.entry;
     if let Some(dl) = &eimg.dylinker {
         let (df, dimg) = open_image(&fs, dl)?;
@@ -430,6 +449,7 @@ pub fn run(o: Options) -> Result<(), String> {
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
     }
+    if o.argv[0] == "/sbin/launchd" { std::thread::spawn(crate::jetsam::run); }
     if o.argv[0] == "/usr/libexec/configd" { std::thread::spawn(crate::config::publish); }
     let sp = stack(&exe, &o.argv, o.argv0.as_ref(), &env)?;
     handlers();

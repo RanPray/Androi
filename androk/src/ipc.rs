@@ -69,9 +69,10 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 /// `container`: the data container the sandbox knows it by (NUL-terminated, empty without one);
 /// `once`: the names that are send-once rights, a bit each (mach_port_type tells them apart);
 /// `band`: the jetsam priority runningboardd gave it (memorystatus_control), 0 for idle; `suspended`: since
-/// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run).
+/// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run); `dirty`, `clean`: whether it
+/// has work, and since when it has none (dirty_control).
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, container: [u8; 1024] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared }
@@ -455,7 +456,7 @@ fn new_task_locked() -> Option<usize> {
     task.pid = 0;
     task.exe[0] = 0;
     task.springboard_boot_until = 0;
-    (task.band, task.suspended) = (-1, 0);
+    (task.band, task.suspended, task.dirty) = (-1, 0, 0);
     task.container[0] = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
@@ -558,54 +559,79 @@ pub fn set_band(pid: i32, band: i32) {
 }
 
 /// pid_suspend and pid_resume, which runningboardd calls as nothing or something needs a process again.
-/// False: no such process. shortcut: the process runs on (it seldom has anything to do), and the suspended ones
-/// past `kept` end, as iOS's jetsam does when it wants their memory. With none ending, every
-/// widget and intents extension of a boot stayed until the task table was full: no app opened any more.
+/// False: no such process. shortcut: the process runs on (it seldom has anything to do) until jetsam.rs ends it.
 pub fn suspend(pid: i32, on: bool) -> bool {
-    let kept = if memory_low() { 4 } else { 16 };
     let _g = lock();
-    let now = monotonic_seconds().max(1);
     let Some(t) = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid) else { return false };
-    if !on { t.suspended = 0; return true; }
-    if t.suspended != 0 { return true; }
-    t.suspended = now;
-    log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default()));
-    for (pid, since, path) in to_end(k().tasks.iter().filter(|t| t.used != 0 && t.pid > 0 && t.suspended != 0).map(|t| (t.pid, t.suspended, exe(t).unwrap_or_default())).collect(), now, kept) {
-        log(&format!("androk: jetsam: pid {pid}, suspended {} s ago, ends: {path}", now - since));
-        // With the lock held, so it does not end with a kernel table half changed; what runs of it
-        // stops within microseconds.
-        unsafe { libc::kill(pid, libc::SIGKILL); libc::usleep(100); }
-    }
+    if on == (t.suspended != 0) { return true; }
+    t.suspended = if on { monotonic_seconds().max(1) } else { 0 };
+    if on { log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default())); }
     true
 }
 
-/// Which of the suspended processes (pid, since when, executable) end so that `kept` stay: extensions before
-/// apps, the longest suspended first, and none within its first 10 s: its host may want it again at once.
-/// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
-/// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
-fn to_end(mut idle: Vec<(i32, u64, String)>, now: u64, kept: usize) -> Vec<(i32, u64, String)> {
-    let n = idle.len().saturating_sub(kept);
-    idle.retain(|p| now - p.1 >= 10);
-    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
-    idle.sort_by_key(|p| (rank(&p.2), p.1));
-    idle.truncate(n);
-    idle
+/// proc_info's dirty control (bsd/kern/kern_memorystatus.c): a daemon that tracks says when it has work, so the
+/// kernel may end it while it has none. The flags as proc_get_dirty tells them, and TERMINATED: asked to end.
+const TRACKED: u32 = 1;
+const MAY_EXIT: u32 = 2;
+const DIRTY: u32 = 4;
+const TERMINATED: u32 = 0x100;
+pub fn dirty_control(pid: i32, flavor: u64, arg: u64) -> Result<u64, i32> {
+    let _g = lock();
+    let mine = pid == k().tasks[me()].pid;
+    let t = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid).ok_or(3)?; // ESRCH
+    match flavor {
+        3 => return Ok((t.dirty & 0xf) as u64),
+        4 => return Ok(0), // DEFER and LAUNCH_IN_PROGRESS: neither kept
+        _ if !mine => return Err(1), // EPERM. shortcut: nobody else marks a process (proc_set_dirty of another, for a shutdown)
+        _ if t.dirty & TERMINATED != 0 && !(flavor == 2 && arg != 0 && t.dirty & DIRTY != 0) => return Err(16), // EBUSY: it exits then
+        1 => t.dirty |= TRACKED | if arg & 2 != 0 { MAY_EXIT } else { 0 },
+        _ => t.dirty = t.dirty & !DIRTY | if arg != 0 { DIRTY } else { 0 },
+    }
+    t.clean = monotonic_seconds().max(1);
+    Ok(0)
+}
+/// proc_terminate: SIGKILL for a daemon without work, SIGTERM for any other; it gets no new work.
+pub fn terminate(pid: i32) -> Result<i32, i32> {
+    let _g = lock();
+    let t = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid).ok_or(3)?;
+    t.dirty |= TERMINATED;
+    Ok(if t.dirty & (TRACKED | DIRTY) == TRACKED || t.suspended != 0 { 9 } else { 15 })
 }
 
-/// MemTotal and MemAvailable, in KiB.
-fn meminfo() -> Option<(u64, u64)> {
-    let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let kb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok());
-    kb("MemTotal:").zip(kb("MemAvailable:"))
+/// A program that nothing needs now, and since when: suspended by runningboardd, or a daemon without work.
+#[derive(Clone, Debug)]
+pub struct Idle { pub pid: i32, pub since: u64, pub exe: String, pub suspended: bool }
+fn idle_since(t: &TaskS) -> Option<(u64, bool)> {
+    if t.suspended != 0 { return Some((t.suspended, true)); }
+    (t.dirty & (TRACKED | MAY_EXIT | DIRTY) == TRACKED | MAY_EXIT).then_some((t.clean, false))
 }
-/// Whether Android is short of memory: under 12 % of it available (iDroid's threshold).
-fn memory_low() -> bool { meminfo().is_some_and(|(total, free)| free * 100 < total * 12) }
+pub fn idle() -> Vec<Idle> {
+    let _g = lock();
+    k().tasks.iter().filter(|t| t.used != 0 && t.pid > 0).filter_map(|t| {
+        let (since, suspended) = idle_since(t)?;
+        Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended })
+    }).collect()
+}
+/// Ends it if it is still idle; a daemon that has a message to read is not.
+pub fn end_idle(p: &Idle) -> bool {
+    let _g = lock();
+    let Some(t) = k().tasks.iter().position(|t| t.used != 0 && t.pid == p.pid) else { return false };
+    if idle_since(&k().tasks[t]) != Some((p.since, p.suspended)) { return false; }
+    if !p.suspended && k().ports.iter().any(|q| q.used != 0 && q.recv_task == t as i32 && q.kobj == Kobj::None && q.count != 0) { return false; }
+    // With the lock held, so it does not end with a kernel table half changed; what runs of it
+    // stops within microseconds.
+    unsafe { libc::kill(p.pid, libc::SIGKILL); libc::usleep(100); }
+    true
+}
+pub fn say(s: &str) { log(s) }
+
 /// What this process may still take, as iOS tells an app: up to half of the phone's memory, if Android has it.
 pub fn available_memory() -> u64 {
     let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
     let mut pages = statm.split(' ').skip(1).map(|n| n.parse::<u64>().unwrap_or(0));
     let mine = pages.next().unwrap_or(0).saturating_sub(pages.next().unwrap_or(0)) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
-    meminfo().map_or(0, |(total, free)| (total * 512).saturating_sub(mine).min(free * 1024))
+    let m = crate::jetsam::Memory::now();
+    ((m.total << 19).saturating_sub(mine)).min(m.free << 20)
 }
 
 /// Every live task: host pid, user, group, guest executable path.
@@ -3097,14 +3123,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_longest_suspended_extensions_end_first() {
-        let p = |pid, since, exe: &str| (pid, since, exe.to_string());
-        let idle = vec![p(1, 5, "/A.app/A"), p(2, 30, "/A.app/PlugIns/W.appex/W"), p(3, 20, "/B.appex/B"), p(4, 95, "/C.appex/C")];
-        let pids = |kept| to_end(idle.clone(), 100, kept).iter().map(|p| p.0).collect::<Vec<_>>();
-        assert_eq!((pids(4), pids(3), pids(1), pids(0)), (vec![], vec![3], vec![3, 2, 1], vec![3, 2, 1]));
-        let web = |pid, since, name: &str| p(pid, since, &format!("/System/Library/ExtensionKit/Extensions/{name}Extension.appex/com.apple.WebKit.{name}"));
-        let idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari"), p(8, 70, "/W.appex/W")];
-        assert_eq!(to_end(idle, 100, 0).iter().map(|p| p.0).collect::<Vec<_>>(), [8, 7, 6, 5]);
+    fn a_daemon_says_when_it_has_work() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let t = { let _g = lock(); new_task_locked().unwrap() };
+        let was = ME.swap(t as i32, Relaxed);
+        // A process that is not there: nothing real can be ended here.
+        k().tasks[t].pid = i32::MAX;
+        let (pid, idle) = (i32::MAX, || idle().iter().any(|p| p.pid == i32::MAX));
+        assert!(!idle()); // untracked: never idle
+        assert_eq!(dirty_control(pid, 1, 7), Ok(0));
+        assert_eq!((dirty_control(pid, 3, 0), idle()), (Ok(3), true));
+        assert_eq!(dirty_control(pid, 2, 1), Ok(0));
+        assert_eq!((dirty_control(pid, 3, 0), idle(), terminate(pid)), (Ok(7), false, Ok(15)));
+        assert_eq!((dirty_control(pid, 2, 0), terminate(pid)), (Err(16), Ok(15))); // it exits instead
+        assert!(suspend(pid, true) && idle());
+        assert_eq!((terminate(pid), dirty_control(pid - 1, 3, 0)), (Ok(9), Err(3)));
+        ME.store(was, Relaxed);
+        let _g = lock();
+        k().tasks[t].pid = 0;
+        task_gone(t);
     }
 
     #[test]

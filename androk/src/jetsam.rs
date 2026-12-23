@@ -1,0 +1,175 @@
+//! What runs when the phone is short of memory, as iOS's kernel decides it (jetsam). A daemon tells the kernel
+//! whether it has work (proc_track_dirty, proc_set_dirty), runningboardd which apps and extensions nothing needs
+//! (pid_suspend): those end, and launchd starts one again when something asks for it. The levels and the doubling
+//! wait are after iDroid's kernel/proc.cpp (GPL-3.0), which goes by the programs' names instead.
+//! It runs in launchd's process, once a second, and tells the log every half minute how the phone does.
+
+use crate::ipc::{self, Idle};
+use std::collections::HashMap;
+
+/// /proc/meminfo, in MB.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Memory { pub total: u64, pub free: u64, pub swap: u64, pub swap_free: u64 }
+
+impl Memory {
+    pub fn now() -> Memory { Memory::of(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()) }
+    fn of(s: &str) -> Memory {
+        let mb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) / 1024;
+        Memory { total: mb("MemTotal:"), free: mb("MemAvailable:"), swap: mb("SwapTotal:"), swap_free: mb("SwapFree:") }
+    }
+    fn swapped(&self) -> u64 { self.swap.saturating_sub(self.swap_free) }
+    /// Under 1.2 GB, or under 2 GB where a quarter of the memory's size is swapped out already: Android then keeps
+    /// some of it available by compressing pages that iOS wants back at once.
+    fn short(&self) -> bool { self.total != 0 && (self.free < 1200 || self.free < 2048 && self.swapped() * 4 >= self.total) }
+}
+
+/// When each program was ended last (seconds), and how often in a row it was soon back.
+#[derive(Default)]
+struct Waits(HashMap<String, (u64, u32)>);
+
+impl Waits {
+    /// One that came back at once is in use: ending it costs its start each time and gives nothing.
+    fn over(&self, exe: &str, now: u64) -> bool { self.0.get(exe).map_or(true, |&(at, again)| now - at >= 20 << again) }
+    fn ended(&mut self, exe: &str, now: u64) {
+        let again = self.0.get(exe).map_or(0, |&(at, again)| if now - at >= 40 << again { 0 } else { (again + 1).min(5) });
+        self.0.insert(exe.into(), (now, again));
+    }
+}
+
+/// Which idle programs end now. Suspended ones past the 16 (4 while memory is short) used last always do: with none
+/// ending, every widget and intents extension of a boot stayed until the task table was full. Daemons without work
+/// only while memory is short, the largest first, a few at a time. None within its first 10 s: it may be wanted again.
+/// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
+/// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
+fn ending(mut idle: Vec<Idle>, now: u64, short: bool, waits: &Waits, size: impl Fn(i32) -> u64) -> Vec<Idle> {
+    let kept = if short { 4 } else { 16 };
+    let extra = idle.iter().filter(|p| p.suspended).count().saturating_sub(kept);
+    idle.retain(|p| now.saturating_sub(p.since) >= 10);
+    let (mut out, mut daemons): (Vec<_>, Vec<_>) = idle.into_iter().partition(|p| p.suspended);
+    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
+    out.sort_by_key(|p| (rank(&p.exe), p.since));
+    out.truncate(extra);
+    if short {
+        daemons.retain(|p| waits.over(&p.exe, now));
+        daemons.sort_by_cached_key(|p| std::cmp::Reverse(size(p.pid)));
+        out.extend(daemons.into_iter().take(8));
+    }
+    out
+}
+
+/// A process's own memory: in RAM and in swap, in MB.
+fn own(pid: i32) -> (u64, u64) {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    let mb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
+    (mb("RssAnon:") / 1024, mb("VmSwap:") / 1024)
+}
+/// A process's name and the CPU time it used, in hundredths of a second.
+fn ticks(pid: i32) -> Option<(String, u64)> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (head, tail) = s.rsplit_once(')')?;
+    let f: Vec<&str> = tail.split_whitespace().collect();
+    Some((head.split_once('(')?.1.into(), f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
+}
+
+pub fn run() {
+    let (mut waits, mut used, mut told) = (Waits::default(), HashMap::new(), ipc::monotonic().as_secs());
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let (now, m) = (ipc::monotonic().as_secs(), Memory::now());
+        for p in ending(ipc::idle(), now, m.short(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
+            if !ipc::end_idle(&p) { continue; }
+            if !p.suspended { waits.ended(&p.exe, now); }
+            ipc::say(&format!("androk: jetsam: pid {}, {} for {} s, ends with {} MB free: {}", p.pid, if p.suspended { "suspended" } else { "without work" }, now - p.since, m.free, p.exe));
+        }
+        if now - told >= 30 { report(&m, now - told, &mut used); told = now; }
+    }
+}
+
+/// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
+fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, u64>) {
+    let names: HashMap<i32, String> = ipc::tasks().into_iter().map(|t| (t.0, t.3.rsplit('/').next().unwrap_or("").to_string())).collect();
+    let mine = unsafe { libc::getuid() };
+    let me = std::fs::read_link("/proc/self/exe").ok();
+    let (mut memory, mut cpu, mut now, mut left) = (vec![], vec![], HashMap::new(), 0);
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        if !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
+        let Some((name, t)) = ticks(pid) else { continue };
+        if !names.contains_key(&pid) && me.is_some() && std::fs::read_link(e.path().join("exe")).ok() == me { left += 1; }
+        let name = names.get(&pid).cloned().unwrap_or(name);
+        let (ram, swap) = own(pid);
+        memory.push((ram, swap, name.clone()));
+        cpu.push((t - used.get(&pid).copied().unwrap_or(0).min(t), name));
+        now.insert(pid, t);
+    }
+    let first = used.is_empty();
+    *used = now;
+    memory.sort_by_key(|p| std::cmp::Reverse(p.0 + p.1));
+    cpu.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let top = |v: Vec<String>| v.into_iter().take(8).collect::<Vec<_>>().join(", ");
+    let percent = |t: u64| t / secs.max(1);
+    let clocks: Vec<String> = clocks().iter().map(|(c, most)| format!("{:.1} of {:.1}", *c as f32 / 1e6, *most as f32 / 1e6)).collect();
+    ipc::say(&format!("androk: health: {} of {} MB free, {} MB swapped; {} programs, {} idle, {left} left over; {} MB, {} more in swap: {}; CPU {}: {}; GHz {}",
+        m.free, m.total, m.swapped(), names.len(), ipc::idle().len(), memory.iter().map(|p| p.0).sum::<u64>(), memory.iter().map(|p| p.1).sum::<u64>(),
+        top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
+        if first { "?".into() } else { format!("{} %", percent(cpu.iter().map(|p| p.0).sum())) },
+        top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
+}
+
+/// What each cluster of CPUs may run at now (heat and power saving lower it), and at most: kHz.
+fn clocks() -> Vec<(u64, u64)> {
+    let mut dirs: Vec<_> = std::fs::read_dir("/sys/devices/system/cpu/cpufreq").into_iter().flatten().flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    let khz = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).ok()?.trim().parse::<u64>().ok();
+    dirs.iter().filter_map(|d| khz(d, "scaling_max_freq").zip(khz(d, "cpuinfo_max_freq"))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }
+    fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
+
+    #[test]
+    fn the_longest_suspended_extensions_end_first() {
+        let mut idle: Vec<Idle> = (0..13).map(|i| p(20 + i, 40, "/K.app/K", true)).collect();
+        idle.extend([p(1, 5, "/A.app/A", true), p(2, 30, "/A.app/PlugIns/W.appex/W", true), p(3, 20, "/B.appex/B", true), p(4, 95, "/C.appex/C", true)]);
+        assert_eq!(pids(&idle, false, &Waits::default()), [3]);
+        assert_eq!(pids(&idle[13..], true, &Waits::default()), Vec::<i32>::new());
+        let web = |pid, since, name: &str| p(pid, since, &format!("/System/Library/ExtensionKit/Extensions/{name}Extension.appex/com.apple.WebKit.{name}"), true);
+        let mut idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari", true), p(8, 70, "/W.appex/W", true)];
+        idle.extend((0..4).map(|i| p(20 + i, 95, "/N.app/N", true)));
+        assert_eq!(pids(&idle, true, &Waits::default()), [8, 7, 6, 5]);
+    }
+
+    #[test]
+    fn daemons_without_work_end_only_while_memory_is_short() {
+        let idle: Vec<Idle> = (1..=10).map(|i| p(i, 50, &format!("/usr/libexec/d{i}"), false)).chain([p(99, 95, "/usr/libexec/new", false)]).collect();
+        let mut waits = Waits::default();
+        assert_eq!(pids(&idle, false, &waits), Vec::<i32>::new());
+        assert_eq!(pids(&idle, true, &waits), [10, 9, 8, 7, 6, 5, 4, 3]); // the largest first
+        waits.ended("/usr/libexec/d10", 85);
+        assert_eq!(pids(&idle, true, &waits)[0], 9);
+    }
+
+    #[test]
+    fn a_daemon_that_is_soon_back_stays_longer_each_time() {
+        let mut w = Waits::default();
+        let over = |w: &Waits, now| w.over("/d", now);
+        assert!(over(&w, 0));
+        w.ended("/d", 100);
+        assert_eq!((over(&w, 119), over(&w, 120)), (false, true));
+        w.ended("/d", 121);
+        assert_eq!((over(&w, 160), over(&w, 161)), (false, true));
+        w.ended("/d", 1000); // away long: as the first time
+        assert!(over(&w, 1020));
+    }
+
+    #[test]
+    fn a_phone_that_swaps_is_short_of_memory_sooner() {
+        let of = |free: u64, swap_free: u64| Memory::of(&format!("MemTotal: {} kB\nMemFree: 1 kB\nMemAvailable: {} kB\nSwapTotal: {} kB\nSwapFree: {} kB\n", 7400 << 10, free << 10, 4096 << 10, swap_free << 10)).short();
+        assert_eq!([of(1900, 4096), of(1900, 1000), of(1100, 4096), of(3000, 1000)], [false, true, true, false]);
+        assert!(!Memory::of("").short());
+    }
+}

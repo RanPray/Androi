@@ -18,6 +18,14 @@ pub fn tls_word(w: u32) -> Option<u32> {
     }
 }
 
+/// Where launchd turns the seconds an extension has to check in into nanoseconds (the only such place):
+/// `ldr w8, [x19, #0x374]; cbz w8, ..; mov w9, #1000000000 (two words); umull x1, w8, w9`.
+pub fn check_in(words: &[u32]) -> Option<usize> {
+    words.windows(5).position(|w| w[0] == 0xB943_7668 && w[2] == 0x5299_4009 && w[3] == 0x72A7_7349 && w[4] == 0x9BA9_7D01).map(|i| i + 2)
+}
+/// `mov w9, #4000000000`: each second counts four.
+pub const CHECK_IN_20_S: [u32; 2] = [0x5285_0009, 0x72BD_CD69];
+
 /// Bergamota's pacstrip `rewrite_word`, rewrites only: RETA*, BRA*, BLRA*, LDRA*, PAC*/AUT*/XPAC*, PACGA.
 pub fn pac_word(w: u32) -> Option<u32> {
     match w >> 24 {

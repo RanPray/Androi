@@ -1798,6 +1798,14 @@ fn proc_info(a: [u64; 8]) -> R {
         // proc_can_use_foreground_hw (chronod asks for each widget): yes, and why (PROC_FGHW_OK).
         (12, _) => { if a[4] != 0 && a[5] >= 4 { bytes(a[4], 4).fill(0); } return ok(1); }
         (11, _) => return ok(0), // LISTCOALITIONS: none told
+        (8, _) => return ipc::dirty_control(host_pid(a[1] as i32), a[2], a[3]).and_then(ok), // DIRTYCONTROL
+        (7, _) => { // TERMINATE: the signal it sent
+            let p = host_pid(a[1] as i32);
+            let sig = ipc::terminate(p)?;
+            log(&format!("androk: proc_terminate pid {p}: signal {sig}"));
+            if unsafe { libc::kill(p, sig) } < 0 { return Err(host_err()); }
+            return ok(sig as u64);
+        }
         (2, 1) => return ok(0), // PIDLISTFDS (runningboardd, before it freezes a process, which we do not): none told
         (9, _) => return ok(0), // proc_pid_rusage: callers zero the buffer, so all-zero usage is left as is
         _ => {}
@@ -1849,7 +1857,7 @@ fn proc_info(a: [u64; 8]) -> R {
         (2, 18) => { let mut b = [0u8; 192]; bsdinfo(&mut b); b[152..160].copy_from_slice(&(me as u64).to_le_bytes()); b[160..168].copy_from_slice(&(ppid as u64).to_le_bytes()); w(&mut b, 168, 1); out(&b) }
         (2, 30) => out(&2u32.to_le_bytes()), // PROC_PIDPLATFORMINFO: PLATFORM_IOS (after iDroid)
         (2, 20) => { let mut b = [0u8; 40]; b[0] = 1; b[8] = 2; out(&b) } // PROC_PIDCOALITIONINFO: resource and jetsam coalitions (after iDroid)
-        (5, _) | (8, _) => ok(0), // setcontrol (thread name, ...), dirtycontrol: nothing kept
+        (5, _) => ok(0), // setcontrol (thread name, ...): nothing kept
         (c, f) => { log(&format!("androk: proc_info call {c} flavor {f} missing")); Err(ENOTSUP) }
     }
 }

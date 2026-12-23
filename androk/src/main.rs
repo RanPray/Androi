@@ -17,6 +17,7 @@ mod shm;
 mod codesign;
 mod iokit;
 mod iosurface;
+mod jetsam;
 mod panel;
 mod hid;
 mod audio;
