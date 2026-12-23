@@ -54,6 +54,17 @@ impl Rec {
 
 struct Node { flags: u16, level: u16, recs: Vec<Rec> }
 
+fn digest(kind: u32, b: &[u8]) -> Option<Vec<u8>> {
+    use sha2::Digest;
+    Some(match kind {
+        1 => sha2::Sha256::digest(b).to_vec(),
+        2 => sha2::Sha512_256::digest(b).to_vec(),
+        3 => sha2::Sha384::digest(b).to_vec(),
+        4 => sha2::Sha512::digest(b).to_vec(),
+        _ => return None,
+    })
+}
+
 pub struct Reader {
     src: Source,
     blocks: u64,
@@ -63,6 +74,8 @@ pub struct Reader {
     root: u64,
     extent_root: u64,
     sealed: bool,
+    /// How a sealed volume names its nodes: 1 SHA-256, 2 SHA-512/256, 3 SHA-384, 4 SHA-512.
+    hash: u32,
     /// Regular files in the volume, for progress.
     pub files: u64,
     cache: HashMap<u64, std::rc::Rc<Vec<u8>>>,
@@ -73,7 +86,7 @@ pub enum Kind { Dir, File, Link, Other }
 impl Reader {
     pub fn open(src: Source) -> Result<Reader> {
         let blocks = src.size / BS;
-        let mut r = Reader { src, blocks, omap: 0, xid: 0, root_oid: 0, root: 0, extent_root: 0, sealed: false, files: 0, cache: HashMap::new() };
+        let mut r = Reader { src, blocks, omap: 0, xid: 0, root_oid: 0, root: 0, extent_root: 0, sealed: false, hash: 1, files: 0, cache: HashMap::new() };
         let mut nx = r.raw(0)?;
         if &nx[32..36] != b"NXSB" || le32(&nx[36..]) as u64 != BS { return Err(bad("not an APFS container with 4 KiB blocks")); }
         // Newest valid superblock in the checkpoint area.
@@ -101,6 +114,11 @@ impl Reader {
         r.sealed = le64(&vol[56..]) & 0x20 != 0;
         r.files = le64(&vol[184..]);
         r.root = r.mapping(r.omap, r.root_oid, r.xid)?;
+        let integrity = le64(&vol[1024..]);
+        if r.sealed && integrity != 0 {
+            let at = r.mapping(r.omap, integrity, r.xid)?;
+            r.hash = le32(&r.block(at)?[40..]);
+        }
         Ok(r)
     }
 
@@ -181,8 +199,8 @@ impl Reader {
         if depth >= MAX_DEPTH { return Err(bad("tree too deep")); }
         let d = self.load(addr, self.sealed)?;
         if let Some(h) = hash {
-            use sha2::Digest;
-            if sha2::Sha256::digest(&d[..]).as_slice() != &h[..] { return Err(bad("sealed child hash mismatch")); }
+            let is = digest(self.hash, &d).ok_or_else(|| bad(format!("unknown hash {}", self.hash)))?;
+            if h.get(..is.len()) != Some(&is[..]) { return Err(bad(format!("sealed child hash mismatch at block {addr:#x} (hash {}, {} bytes)", self.hash, h.len()))); }
         }
         let n = Self::node(&d)?;
         let tid = |r: &Rec| if physical { le64(&r.key) } else { r.oid() };
@@ -201,7 +219,7 @@ impl Reader {
                 if n.flags & NODE_HASHED != 0 {
                     if r.val.len() < 40 { return Err(bad("bad sealed child")); }
                     child += self.root_oid;
-                    ch = Some(r.val[8..40].to_vec());
+                    ch = Some(r.val[8..].to_vec());
                 }
                 child = self.mapping(self.omap, child, self.xid)?;
             }
