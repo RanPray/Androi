@@ -44,7 +44,7 @@ iOS 18.7.2 boots to its Home Screen on the owner's Poco F7 in well under a minut
 
 | Works on the phone | Works in CI, new on the phone | Missing |
 |---|---|---|
-| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, internet, photos from the camera, IPA import, Sileo with ElleKit, flashlight | Microphone (not yet on the phone), vibration, motion, the power button, the look for updates | New folders in Files (the app gives up on them after 1.5 s), Bluetooth, telephony, video recording, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
+| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, internet, photos from the camera, IPA import, Sileo with ElleKit, flashlight, microphone | Video recording (on the phone it saved, but black and without sound; fixed since), video decoding by the phone, new folders in Files, vibration, motion, the power button, the look for updates | Bluetooth, telephony, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
 
 What is open: `docs/roadmap.md`. The owner decides versions, Releases and pushes to `main`.
 
@@ -214,6 +214,9 @@ each lens iOS runs. After a change in `androcam/`: `./build.sh && cp out/H16ISP.
 | iOS draws all its icons at every start | `iconservicesagent` empties its store unless `com.apple.IconsCache` belongs to `_iconservices` (276); androk said root | `sys.rs`, `icon_store` |
 | Widgets' icons drawn at every start; "Unable to Save Wallpaper" | they are written as HEIC and nothing here encodes HEVC (-12782) | `cache.rs`, `CODE`: PNG or JPEG |
 | Files: "On My iPhone" stays empty | `openbyid_np` (479) was missing: a file by its number | `attrlist.rs`, `find` |
+| A video is black, "a texture over an IOSurface's plane is not built" in `gpu-host.log` | The GPU bundle makes no texture with a YCbCr matrix it has no name for; Android's encoders write 5 (`YCbCrMatrix#5`) | `iosurface.rs`, `known_matrix` |
+| A recording has no sound, Camera says -11814 | AVFoundation takes its audio device from `AVCaptureSession.plist`, whose `soun` entry must stay | `rust/src/camera.rs`, `profile` |
+| An app finds no hardware decoder and does not play | `VTIsHardwareDecodeSupported` makes one to see; `VideoDecoders/Slim.videodecoder` is ours (`androvideo/`), its other end `rust/src/decoder.rs` | after a change: `androvideo/build.sh`, copy both files to `rust/ios-drivers/System/Library/Video{En,De}coders/`, `git add -f` |
 | Files: a new folder fails, "Couldn't communicate with a helper application" | iOS gives a document an id: `UF_TRACKED` by `FSIOC_CAS_BSDFLAGS`, then `ATTR_CMN_DOCUMENT_ID`; androk had none | `attrlist.rs`, `make_document` |
 | Black screen after a slow start | iOS turns its display off 10 s after the Lock Screen, before the wallpaper came | `ios.rs`, `SBMinimumLockscreenIdleTime` |
 

@@ -74,6 +74,6 @@
 - [ ] **Photo flash:** the flashlight works, photos are taken without it.
 - [ ] Opening an `.ipa` from another app with Androi.
 - [ ] `kevent` for signals, Mach exception ports.
-- [ ] **A new folder in Files** shows up. androk writes file events for it since 0.1 (`fsevents.rs`); the app still
-  gives up after 1.5 s.
+- [x] **A new folder in Files** shows up at once: androk also tells of a file that is moved into or out of its folders
+  (`fsevents.rs`). Seen in CI, not yet on a phone.
 - [ ] File events (`/dev/fsevents`) beyond the folders the Files app shows.

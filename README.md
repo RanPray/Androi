@@ -67,15 +67,16 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **Touch, keyboard, sound, volume, battery** | done (Poco F7) |
 | ✅ | **Your photo as wallpaper**, on the Lock Screen and the Home Screen | done (Poco F7) |
 | ✅ | **Internet** over the phone's connection | done (Poco F7) |
-| ✅ | **Camera**: photos; the **flashlight** | done (Poco F7); no video recording yet, its timer stays at 0 |
+| ✅ | **Camera**: photos; the **flashlight** | done (Poco F7) |
+| 🟡 | **Video recording** | saves on the Poco F7; with picture and sound in CI, not yet on a phone |
 | ✅ | **Import IPA**: apps that are not encrypted, such as open source ones | done (Poco F7) |
 | ✅ | **Sileo**, the rootless bootstrap, tweaks with ElleKit | done (Poco F7) |
-| 🟡 | **Microphone** | works in CI, not yet on the Poco F7 |
+| ✅ | **Microphone** | done (Poco F7) |
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
-| 🟡 | **Files** opens | works in CI, new on phones; a new folder does not show up yet |
+| 🟡 | **Files** opens | works in CI, a new folder too; new on phones |
 | 🟡 | **The power button** as iOS's side button | new |
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
-| ⬜ | Bluetooth, telephony, video recording | planned |
+| ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
 | ⬜ | More firmware: other iOS versions, iPadOS | later |
 
