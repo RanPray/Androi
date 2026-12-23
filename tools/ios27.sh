@@ -10,7 +10,7 @@ if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   [ "$new" = "$old" ] && exit 0
   echo again=1 >> "$GITHUB_OUTPUT"
   git checkout -q --force "$new" && git log --oneline -1
-  (cd androk && cargo build --release) || exit 1
+  (cd androk && cargo build --release) && (cd rust && cargo build --release --bin androi-ci) || exit 1
   exec bash tools/ios27.sh
 fi
 pkill -KILL androk; rm -rf logs27
@@ -23,13 +23,12 @@ run() { # name, seconds, program and arguments
   head -c 1500 "logs27/$n.out" | head -20
 }
 ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
-python3 tools/prune_launchd.py iosroot
+rust/target/release/androi-ci ready iosroot
 run tzinit 180 /usr/libexec/tzinit
 run vm_stat 60 /usr/bin/vm_stat
-run launchd 40 /sbin/launchd
-pkill -KILL androk; sleep 1
-TRACE= run boot 180 /sbin/launchd
-pkill -KILL androk
-ls -la logs27
+# iOS on the GPU's path (lavapipe), with pictures of the screen.
+GPU_HOST=tools/gpu-linux/out/gpu-host timeout 330 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 240
+pkill -KILL androk; pkill -KILL gpu-host
+rm -f logs27/*.sock; ls -la logs27
 gzip -f logs27/*.log
 exit 0

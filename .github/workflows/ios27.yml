@@ -23,7 +23,13 @@ jobs:
       - name: Build
         run: |
           (cd androk && cargo build --release) & a=$!
-          (cd rust && cargo build --release --bin androi-desktop) && wait $a
+          (cd rust && cargo build --release --bin androi-desktop --bin androi-ci) && wait $a
+          sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers > /dev/null
+      # build.yml makes it.
+      - uses: actions/cache/restore@v4
+        with:
+          path: tools/gpu-linux/out
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
       # Not kept between runs: the cache's 10 GB are for iOS 18's files.
       - name: iOS 27 from Apple
         run: |
