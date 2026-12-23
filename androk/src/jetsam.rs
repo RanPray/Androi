@@ -18,9 +18,10 @@ impl Memory {
         Memory { total: mb("MemTotal:"), free: mb("MemAvailable:"), swap: mb("SwapTotal:"), swap_free: mb("SwapFree:") }
     }
     fn swapped(&self) -> u64 { self.swap.saturating_sub(self.swap_free) }
-    /// Under 1.2 GB, or under 2 GB where a quarter of the memory's size is swapped out already: Android then keeps
-    /// some of it available by compressing pages that iOS wants back at once.
-    fn short(&self) -> bool { self.total != 0 && (self.free < 1200 || self.free < 2048 && self.swapped() * 4 >= self.total) }
+    /// Under 700 MB, or under 1.2 GB with nearly all of the swap used. Swap in use says nothing: Android fills it on a phone
+    /// that has enough. A Poco F5 never had less than 1 GB and, with 1.2 GB as the limit, ended 200 programs in four
+    /// minutes; 122 came back, and each start costs over a second of CPU time.
+    fn short(&self) -> bool { self.total != 0 && (self.free < 700 || self.free < 1200 && self.swap_free * 10 < self.swap) }
 }
 
 /// When each program was ended last (seconds), and how often in a row it came back within minutes.
@@ -66,12 +67,14 @@ fn own(pid: i32) -> (u64, u64) {
     let mb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
     (mb("RssAnon:") / 1024, mb("VmSwap:") / 1024)
 }
-/// A process's name and the CPU time it used, in hundredths of a second.
-fn ticks(pid: i32) -> Option<(String, u64)> {
+/// A process's name, the CPU time it used, in hundredths of a second, how much of that in the host's kernel, and how often
+/// it waited for a page from swap or a file.
+fn ticks(pid: i32) -> Option<(String, [u64; 3])> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (head, tail) = s.rsplit_once(')')?;
     let f: Vec<&str> = tail.split_whitespace().collect();
-    Some((head.split_once('(')?.1.into(), f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
+    let n = |i: usize| f.get(i)?.parse::<u64>().ok();
+    Some((head.split_once('(')?.1.into(), [n(11)? + n(12)?, n(12)?, n(9)?]))
 }
 
 /// Daemons that end in one second at most: what they were for may start others.
@@ -102,11 +105,11 @@ pub fn run() {
 }
 
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
-fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, u64>) {
+fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
     let names: HashMap<i32, String> = ipc::tasks().into_iter().map(|t| (t.0, t.3.rsplit('/').next().unwrap_or("").to_string())).collect();
     let mine = unsafe { libc::getuid() };
     let me = std::fs::read_link("/proc/self/exe").ok();
-    let (mut memory, mut cpu, mut now, mut left) = (vec![], vec![], HashMap::new(), 0);
+    let (mut memory, mut cpu, mut now, mut left, mut all) = (vec![], vec![], HashMap::new(), 0, [0u64; 3]);
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
         if !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
@@ -115,7 +118,10 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, u64>) {
         let name = names.get(&pid).cloned().unwrap_or(name);
         let (ram, swap) = own(pid);
         memory.push((ram, swap, name.clone()));
-        cpu.push((t - used.get(&pid).copied().unwrap_or(0).min(t), name));
+        let was = used.get(&pid).copied().unwrap_or_default();
+        let new = [0, 1, 2].map(|i| t[i].saturating_sub(was[i]));
+        for i in 0..3 { all[i] += new[i]; }
+        cpu.push((new[0], name));
         now.insert(pid, t);
     }
     let first = used.is_empty();
@@ -128,7 +134,7 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, u64>) {
     ipc::say(&format!("androk: health: {} of {} MB free, {} MB swapped; {} programs, {} idle, {left} left over; {} MB, {} more in swap: {}; CPU {}: {}; GHz {}",
         m.free, m.total, m.swapped(), names.len(), ipc::idle().len(), memory.iter().map(|p| p.0).sum::<u64>(), memory.iter().map(|p| p.1).sum::<u64>(),
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
-        if first { "?".into() } else { format!("{} %", percent(cpu.iter().map(|p| p.0).sum())) },
+        if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back)", percent(all[0]), percent(all[1]), percent(all[2])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
 }
 
@@ -185,9 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_that_swaps_is_short_of_memory_sooner() {
+    fn a_phone_is_short_of_memory_sooner_when_its_swap_is_full() {
         let of = |free: u64, swap_free: u64| Memory::of(&format!("MemTotal: {} kB\nMemFree: 1 kB\nMemAvailable: {} kB\nSwapTotal: {} kB\nSwapFree: {} kB\n", 7400 << 10, free << 10, 4096 << 10, swap_free << 10)).short();
-        assert_eq!([of(1900, 4096), of(1900, 1000), of(1100, 4096), of(3000, 1000)], [false, true, true, false]);
+        assert_eq!([of(1900, 300), of(1100, 300), of(1100, 1000), of(650, 4096)], [false, true, false, true]);
         assert!(!Memory::of("").short());
     }
 }
