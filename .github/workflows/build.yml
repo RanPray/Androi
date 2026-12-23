@@ -34,6 +34,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # One key for every build, as iDroid has it: Android installs an update only over an app with the same key.
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then mkdir -p ~/.android && base64 -d <<< "$KEYSTORE" > ~/.android/debug.keystore
+          else echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run, so this APK does not install over another"; fi
+
       - name: Rust toolchain for Android
         run: |
           rustup toolchain install stable --profile minimal

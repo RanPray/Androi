@@ -22,7 +22,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            // shortcut: release is signed with the debug key so CI output installs directly; add a real keystore before publishing.
+            // The key is ~/.android/debug.keystore. CI puts the project's own there (the secret ANDROID_KEYSTORE in base64):
+            // Android installs an update only over an app with the same key.
             signingConfig signingConfigs.debug
         }
     }

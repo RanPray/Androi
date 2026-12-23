@@ -1224,6 +1224,14 @@ pub fn create_voucher(recipes: &[u8]) -> Result<u32, u32> {
     }
     Ok(if have { kernel_port_with(Kobj::Voucher, persona as u64) } else { 0 })
 }
+/// Whether this task takes on the persona a message brings: one of the system does (system 4, system
+/// proxy 6), an app stays in its own (XNU's bank.c, persona_is_adoption_allowed). The photo picker
+/// took PosterBoard's for its own, and fileproviderd turned it away.
+fn may_adopt() -> bool {
+    let k = k();
+    let own = k.tasks[me()].persona;
+    k.personas[..k.npersona as usize].iter().find(|p| u32_at(&p[..], 4) == own).is_none_or(|p| matches!(p[8], 4 | 6))
+}
 fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
 
 /// An mk_timer's expiry: the 48-byte message (header and 3 unused words) on its port.
@@ -1821,7 +1829,7 @@ fn receive(m: &Msg, id: u32) -> u64 {
     // Its voucher, for one that asks for it (MACH_RCV_VOUCHER) and is not of that persona itself: what a
     // daemon does for an app it does as the user (the photo picker's fileproviderd turned it away).
     let persona = u32_at(&msg, 16);
-    let told = persona != 0 && m.options & 0x800 != 0 && persona != k().tasks[me()].persona;
+    let told = persona != 0 && m.options & 0x800 != 0 && persona != k().tasks[me()].persona && may_adopt();
     put32(&mut msg, 16, if told { kernel_port_with(Kobj::Voucher, persona as u64) } else { 0 });
     if told { let b = u32_at(&msg, 0) | PORT_SEND << 16; put32(&mut msg, 0, b); }
     if let Some(b) = before {
@@ -1985,7 +1993,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let (key, cmd, n) = (arg(msg, 0), arg(msg, 1), arg(msg, 2));
             let cap = if n <= 4096 { u32_at(msg, 44 + ((n as usize + 3) & !3)) } else { 0 };
             if key != 3 || !(3..=4).contains(&cmd) || cap < 4 { Reply::simple(KERN_INVALID_ARGUMENT, &[]) }
-            else { Reply::simple(0, &u32s(&[4, if cmd == 3 { kdata as u32 } else { 1 }])) }
+            else { Reply::simple(0, &u32s(&[4, if cmd == 3 { kdata as u32 } else { may_adopt() as u32 }])) }
         }
         (Kobj::Task, 3404) => { let r = kt.registered; Reply::ports(&r.map(|id| name_in(me(), id)), PORT_SEND) } // mach_ports_lookup3
         (Kobj::Task, 3409) => Reply::port(name_in(me(), kt.special.get(arg(msg, 0) as usize).copied().unwrap_or(0)), PORT_SEND), // task_get_special_port
@@ -2795,7 +2803,11 @@ pub(crate) mod tests {
         assert_eq!(kind(own), Some(200));
         send(own, 19);
         assert_eq!(recv(0x800), (0, 0));
-        { let _g = lock(); k().tasks[me()].persona = NO_PERSONA; }
+        // An app stays in its own, whatever a message brings.
+        { let _g = lock(); let k = k(); let n = k.npersona as usize; persona_fill(&mut k.personas[n], 4242, 5, 501, "app"); k.npersona += 1; k.tasks[me()].persona = 4242; }
+        send(user, 19);
+        assert_eq!(recv(0x800), (0, 0));
+        { let _g = lock(); let k = k(); k.npersona -= 1; k.tasks[me()].persona = NO_PERSONA; }
     }
 
     #[test]
