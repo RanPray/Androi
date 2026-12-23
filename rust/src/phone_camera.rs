@@ -2,6 +2,7 @@
 //! side of the socket is in androcam/AndroiCamera.m: a byte for the lens comes first (0 back, 1
 //! front); then go out four u32, the sizes of a preview and of a still picture, and pictures (a byte:
 //! 0 preview, 1 still; the i64 time in ns; NV12). Every later byte that comes is the shutter.
+//! First byte 2: the LED, on while the connection lasts; every later byte is its level.
 //! After iDroid's CameraLink.java (GPL-3.0).
 
 use super::{best_size, four_by_three, nv12, Lens, Plane};
@@ -10,7 +11,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::time::Duration;
 
 type P = *mut c_void;
@@ -46,6 +47,7 @@ unsafe extern "C" {
     fn ACameraOutputTarget_create(window: P, out: *mut P) -> c_int;
     fn ACameraOutputTarget_free(t: P);
     fn ACaptureRequest_addTarget(r: P, t: P) -> c_int;
+    fn ACaptureRequest_setEntry_u8(r: P, tag: u32, count: u32, data: *const u8) -> c_int;
     fn ACaptureRequest_free(r: P);
     fn ACameraCaptureSession_setRepeatingRequest(s: P, calls: P, n: c_int, requests: *mut P, sequence: *mut c_int) -> c_int;
     fn ACameraCaptureSession_capture(s: P, calls: P, n: c_int, requests: *mut P, sequence: *mut c_int) -> c_int;
@@ -65,6 +67,8 @@ unsafe extern "C" {
 }
 
 // NdkCameraMetadataTags.h: a section's number << 16, and the place in it.
+const FLASH_MODE: u32 = 4 << 16 | 2;
+const HAS_FLASH: u32 = 5 << 16;
 const FACING: u32 = 8 << 16 | 5;
 const APERTURES: u32 = 9 << 16;
 const FOCAL_LENGTHS: u32 = 9 << 16 | 2;
@@ -118,6 +122,7 @@ impl Manager {
                 focal: entry::<f32>(m, FOCAL_LENGTHS).first().copied(),
                 aperture: entry::<f32>(m, APERTURES).first().copied(),
                 autofocus: entry::<u8>(m, AF_MODES).iter().any(|&a| a != 0),
+                flash: !front && entry::<u8>(m, HAS_FLASH).first() == Some(&1),
             };
             Some(Source { id, front, turns, preview, still, lens })
         })();
@@ -166,14 +171,30 @@ fn asked(s: &UnixStream) -> Asked {
     }
 }
 
+/// The LED's level as iOS wants it, 0 to 255, and whether the lens beside it is open: the LED then listens to that
+/// lens's requests alone (Open::light), at any other time to CameraManager's torch.
+static LED: AtomicU8 = AtomicU8::new(0);
+static IN_SESSION: AtomicBool = AtomicBool::new(false);
+
+fn torch(mut s: UnixStream, src: &Source) {
+    let light = |level| {
+        LED.store(level, Relaxed);
+        if !IN_SESSION.load(Relaxed) { crate::android::torch(&src.id.to_string_lossy(), level); }
+        log(&format!("torch at {level} of 255"));
+    };
+    let mut level = [0u8];
+    while s.read_exact(&mut level).is_ok() { light(level[0]); }
+    light(0);
+}
+
 /// One lens for one connection: None once iOS closed it. Android may take the camera away (another
 /// app, the background); it is opened again when it can be.
 fn run(mut s: UnixStream) -> Option<()> {
-    let mut front = [0u8];
-    s.read_exact(&mut front).ok()?;
-    let front = front[0] != 0;
+    let mut device = [0u8];
+    s.read_exact(&mut device).ok()?;
     let m = manager()?;
-    let mut src = m.sources().into_iter().find(|s| s.front == front)?;
+    let mut src = m.sources().into_iter().find(|s| if device[0] == 2 { s.lens.flash } else { s.front == (device[0] == 1) })?;
+    if device[0] == 2 { torch(s, &src); return None; }
     let (mut asked_user, mut told) = (false, false);
     loop {
         if !crate::android::camera_allowed(!asked_user) {
@@ -229,7 +250,7 @@ impl Drop for Stream {
 }
 
 /// An open camera with its session. `gone`: Android took it away (leaked: its threads may still say so later).
-struct Open { device: P, session: P, outputs: P, preview: Option<Stream>, still: Option<Stream>, gone: &'static AtomicBool }
+struct Open { device: P, session: P, outputs: P, preview: Option<Stream>, still: Option<Stream>, gone: &'static AtomicBool, led: Option<CString> }
 
 extern "C" fn disconnected(c: P, _: P) { unsafe { &*(c as *const AtomicBool) }.store(true, Relaxed); }
 extern "C" fn error(c: P, d: P, code: c_int) { log(&format!("Android's error {code}")); disconnected(c, d); }
@@ -238,7 +259,9 @@ impl Open {
     fn new(m: &Manager, src: &Source) -> Option<Open> {
         let gone: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let context = gone as *const AtomicBool as P;
-        let mut o = Open { device: null_mut(), session: null_mut(), outputs: null_mut(), preview: None, still: None, gone };
+        let led = src.lens.flash.then(|| src.id.clone());
+        if led.is_some() { IN_SESSION.store(true, Relaxed); }
+        let mut o = Open { device: null_mut(), session: null_mut(), outputs: null_mut(), preview: None, still: None, gone, led };
         // The NDK keeps the pointer to these for the device's life.
         let calls = Box::leak(Box::new(DeviceCalls { context, disconnected, error }));
         let r = unsafe { ACameraManager_openCamera(m.0, src.id.as_ptr(), calls, &mut o.device) };
@@ -257,10 +280,18 @@ impl Open {
         (r == 0).then_some(o)
     }
 
+    /// Has the LED on or off from the next picture on.
+    fn light(&mut self, on: bool) {
+        for s in self.preview.iter_mut().chain(&mut self.still) { unsafe { ACaptureRequest_setEntry_u8(s.request, FLASH_MODE, 1, &(2 * on as u8)); } }
+        let Some(p) = &mut self.preview else { return };
+        let r = unsafe { ACameraCaptureSession_setRepeatingRequest(self.session, null_mut(), 1, &mut p.request, null_mut()) };
+        log(&format!("LED with the camera: {on}, {r}"));
+    }
+
     /// Sends pictures until Android takes the camera (Some) or iOS closes it (None).
     fn frames(mut self, s: &mut UnixStream, src: &Source) -> Option<()> {
         let mut buf = Vec::new();
-        let mut shutter = false;
+        let (mut shutter, mut lit) = (false, false);
         while !self.gone.load(Relaxed) && crate::ios::IN_FRONT.load(Relaxed) {
             match asked(s) {
                 Asked::Close => return None,
@@ -270,6 +301,8 @@ impl Open {
                 },
                 Asked::Nothing => {}
             }
+            let on = self.led.is_some() && LED.load(Relaxed) != 0;
+            if on != std::mem::replace(&mut lit, on) { self.light(on); }
             let mut sent = false;
             for (stream, size, tag) in [(&self.preview, src.preview, 0u8), (&self.still, src.still, 1)] {
                 let Some(image) = stream.as_ref().and_then(|s| Image::next(s.reader)) else { continue };
@@ -294,6 +327,11 @@ impl Drop for Open {
             if !self.session.is_null() { ACameraCaptureSession_close(self.session); }
             if !self.device.is_null() { ACameraDevice_close(self.device); }
             if !self.outputs.is_null() { ACaptureSessionOutputContainer_free(self.outputs); }
+        }
+        if let Some(id) = &self.led {
+            IN_SESSION.store(false, Relaxed);
+            let level = LED.load(Relaxed);
+            if level != 0 { crate::android::torch(&id.to_string_lossy(), level); }
         }
     }
 }

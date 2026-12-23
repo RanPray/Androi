@@ -66,30 +66,47 @@ pub fn unpack(file: &File, root: &Path, said: &mut dyn FnMut(u64)) -> Result<(St
     let name = text("CFBundleDisplayName").or(text("CFBundleName")).unwrap_or(app.trim_end_matches(".app")).to_string();
     if let Some(v) = text("MinimumOSVersion").filter(|v| version(v) > version("18.7.2")) { return Err(format!("{name} needs iOS {v}, this is iOS 18.7.2")); }
 
-    let (total, mut before, mut shown) = (all.iter().map(|m| m.size).sum::<u64>().max(1), 0, 0);
+    let total = all.iter().map(|m| m.size).sum::<u64>().max(1);
     said(0);
     let inbox = root.join(INBOX);
     let tmp = inbox.join(".unpack");
     let _ = std::fs::remove_dir_all(&tmp);
     let done = (|| {
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        for m in &all {
-            let Some(rel) = m.name.strip_prefix("Payload/").filter(|r| r.split('/').next() == Some(app)) else { continue };
+        let (done, mut shown) = (std::sync::atomic::AtomicU64::new(0), 0);
+        let one = |m: &zip::Member| {
+            let Some(rel) = m.name.strip_prefix("Payload/").filter(|r| r.split('/').next() == Some(app)) else { return Ok(()) };
             // Nothing in a package leads out of it.
             if rel.split('/').any(|p| p == ".." || p == ".") || rel.contains("//") { return Err("This IPA is damaged".into()); }
             let out = tmp.join(rel);
             let dir = if rel.ends_with('/') { Some(out.as_path()) } else { out.parent() };
             std::fs::create_dir_all(dir.unwrap()).map_err(|e| e.to_string())?;
-            if rel.ends_with('/') { continue; }
-            prep::unpack(file, m, &out, &mut |n, _| {
-                let now = (before + n) * 100 / total;
-                if now >= shown + 5 { shown = now; said(now); }
-            }).map_err(|e| e.to_string())?;
-            before += m.size;
+            if rel.ends_with('/') { return Ok(()); }
+            prep::unpack(file, m, &out, &mut |_, _| {}).map_err(|e| e.to_string())?;
+            done.fetch_add(m.size, std::sync::atomic::Ordering::Relaxed);
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             if let Err(e) = prepare(&out) { log::warn!("IPA: {rel}: its code is made ready at every start: {e}"); }
-        }
+            Ok(())
+        };
+        // By several at a time, large files first: an app is hundreds of frameworks or one large program.
+        let mut left: Vec<_> = all.iter().collect();
+        left.sort_by_key(|m| m.size);
+        let left = Mutex::new(left);
+        std::thread::scope(|s| {
+            let work: Vec<_> = (0..std::thread::available_parallelism().map_or(2, |n| n.get().min(6))).map(|_| s.spawn(|| -> Result<(), String> {
+                loop {
+                    let Some(m) = left.lock().unwrap().pop() else { return Ok(()) };
+                    if let Err(e) = one(m) { left.lock().unwrap().clear(); return Err(e); }
+                }
+            })).collect();
+            while work.iter().any(|w| !w.is_finished()) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let now = done.load(std::sync::atomic::Ordering::Relaxed) * 100 / total;
+                if now >= shown + 5 { shown = now; said(now); }
+            }
+            work.into_iter().try_for_each(|w| w.join().unwrap_or(Err("This IPA is damaged".into())))
+        })?;
         let mut d = record(&tmp.join(app), "User", &id, &exe)?;
         d.insert("Path".into(), plist::Value::String(app.into()));
         // Its extensions (widgets, keyboards, share sheets) are registered with it.

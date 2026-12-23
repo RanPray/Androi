@@ -379,7 +379,10 @@ class Lenses:
             threading.Thread(target=self.lens, args=(c,), daemon=True).start()
 
     def lens(self, c, w=1920, h=1440, fps=15):
-        front = c.recv(1) == b"\1"
+        which = c.recv(1)
+        if which == b"\2":
+            return self.torch(c)
+        front = which == b"\1"
         me = {"lens": "front" if front else "back", "frames": 0, "stills": 0}
         self.seen.append(me)
         colour = bytes((160, 100) if front else (80, 180)) * (w // 2) * (h // 2)
@@ -399,6 +402,14 @@ class Lenses:
             pass
         me["closed"] = True
 
+    def torch(self, c):
+        """The LED: lit while the connection lasts, a byte for each level."""
+        me = {"lens": "torch", "levels": []}
+        self.seen.append(me)
+        while more := c.recv(16):
+            me["levels"] += more
+        me["closed"] = True
+
     def asked(self, name):
         say(f"{name}: lenses {self.seen}")
 
@@ -412,6 +423,8 @@ def typing(scr, p, n):
         # The QWERTY keyboard of a screen 414 points wide. The cursor blinks: the picture never stands still.
         for key, x, y in (("h", 248, 681), ("i", 310, 625)):
             step(scr, p, f"b{n}-{name}-{key}", x, y, limit=6)
+        for key, x, y in (("emoji", 45, 855), ("face", 60, 690), ("abc", 45, 855)):
+            step(scr, p, f"b{n}-{name}-{key}", x, y, limit=12)
         step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, limit=8)
 
 
@@ -544,14 +557,14 @@ def ipas(scr, p, n):
 
 
 def do(scr, p, n, steps):
-    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40]", with ";" between them. Of steps in a row whose
+    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48]", with ";" between them. Of steps in a row whose
     names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
     found = False
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
         if found and name[0] == "?":
             continue
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
-        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: float(v) for k, v in (m.split("=") for m in more)})
+        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k == "key" else float(v) for k, v in (m.split("=") for m in more)})
         found = name[0] == "?" and len(scr.changes) > changes and not same(was, b"".join(scr.rows(6)))
 
 
@@ -591,6 +604,7 @@ def main():
             speaker.heard(f"b{n}-unlock")
             if os.environ.get("DO"):
                 do(scr, p, n, os.environ["DO"])
+                lenses.asked("do")
                 continue
             if os.environ.get("UI_TEST") == "ui-ipa":
                 ipas(scr, p, n)
@@ -635,6 +649,9 @@ def main():
                     sleeps("home", 5)
                 step(scr, p, f"b{n}-{app}-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-control-center", 400, 2, 400, 500)
+            for name in ("torch-on", "torch-off"):
+                step(scr, p, f"b{n}-{name}", 80, 525, limit=8)
+                lenses.asked(name)
             step(scr, p, f"b{n}-control-center-home", 207, 892, 207, 450, 0.2, limit=8)
             step(scr, p, f"b{n}-switcher", 207, 892, 207, 500, 0.5, hold=0.6, limit=8)
         finally:

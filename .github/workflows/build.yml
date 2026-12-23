@@ -284,6 +284,17 @@ jobs:
             iosroot
           key: ios-22H124-lite-${{ hashFiles('rust/src/prep/**', 'rust/src/main.rs', 'rust/Cargo.lock', 'tools/fetch-member.py') }}
 
+      # GitHub's cache drops a download now and then.
+      - name: Cached iOS files, once more
+        id: fw2
+        if: steps.fw.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ramdisk
+            iosroot
+          key: ios-22H124-lite-${{ hashFiles('rust/src/prep/**', 'rust/src/main.rs', 'rust/Cargo.lock', 'tools/fetch-member.py') }}
+
       - name: Cached iOS apps
         id: apps
         uses: actions/cache/restore@v4
@@ -313,7 +324,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Boot, touch, look
-        if: steps.fw.outputs.cache-hit == 'true'
+        if: steps.fw.outputs.cache-hit == 'true' || steps.fw2.outputs.cache-hit == 'true'
         run: |
           tools/testapp/build.sh test.ipa
           cp -a iosapps/. iosroot/ && rm -rf iosapps ramdisk

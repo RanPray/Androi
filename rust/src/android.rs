@@ -110,6 +110,8 @@ pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 pub fn network() -> Option<String> { get_s(jni_str!("network")) }
 /// The phone's motor: "tap <strength> <Hz>", "hold <strength>" or "rest".
 pub fn vibrate(what: &str) { call_s(jni_str!("vibrate"), what); }
+/// The LED beside camera `id`, 0 (off) to 255, while no app has that camera open.
+pub fn torch(id: &str, level: u8) { call_s(jni_str!("torch"), &format!("{level} {id}")); }
 /// A small line over iOS's screen; "" takes it away.
 pub fn overlay(text: &str) { call_s(jni_str!("overlay"), text); }
 /// The phone's media volume: its step and the highest one.

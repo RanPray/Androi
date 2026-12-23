@@ -577,7 +577,10 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             let mut rd = Rd { d, p: 0 };
             let (nm, opts) = if id == 2805 { (rd.cstr(), 0) } else { let _plane = rd.cstr(); let nm = rd.cstr(); (nm, rd.u32()) };
             let p = props(n);
-            let mut v = p.get(&nm);
+            // XNU makes this one up: the names of all the others. libMobileGestalt knows the names it wants only by
+            // their hashes and looks for them in this list: without it the phone had no haptics.
+            let names = match &*p { V::Dict(d) if nm == "IORegistryEntryPropertyKeys" => Some(V::Arr(d.iter().map(|(k, _)| st(k)).collect())), _ => None };
+            let mut v = names.as_ref().or_else(|| p.get(&nm));
             if v.is_none() && opts & 2 != 0 { let mut c = reg()[n].parent; while let (None, Some(x)) = (v, c) { v = reg()[x].props.get(&nm); c = reg()[x].parent; } }
             let Some(v) = v else { return Out::err(NOT_FOUND) };
             let bytes = if id == 2805 || id == 2855 { let mut s = String::new(); xml(&mut s, v); let mut b = s.into_bytes(); b.push(0); b } else { serialize(v) };
@@ -792,6 +795,11 @@ mod tests {
         let Obj::Iter(up) = &serve(1, Some(card), 0, &mut (vec![], 0), 2833, &ask, &|_| ()).ports[0] else { panic!("no iterator") };
         assert_eq!(up.iter().find_map(|&i| reg()[i].props.get("local-mac-address")), Some(&data(&MAC)));
         assert_eq!(up.last(), Some(&0));
+        // The names of a node's properties, which libMobileGestalt compares by hash.
+        let ask = Out::ok().cstr("IOService").cstr("IORegistryEntryPropertyKeys").u32(0).data;
+        let names = serve(1, Some(found[0]), 0, &mut (vec![], 0), 2879, &ask, &|_| ()).ool.unwrap();
+        let V::Dict(d) = &reg()[found[0]].props else { panic!("no table") };
+        assert_eq!(unserialize(&names), Some(V::Arr(d.iter().map(|(k, _)| st(k)).collect())));
     }
 
     #[test]

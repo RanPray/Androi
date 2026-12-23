@@ -1116,7 +1116,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 if matches!(cstr(a[0])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[0])? == crate::audio::VOLUME)? as i64),
         5 | 398 if cstr(a[0])? == crate::audio::HAPTIC => host(crate::audio::open_haptic()? as i64),
-        5 | 398 if matches!(cstr(a[0])?, crate::camera::BACK | crate::camera::FRONT) => host(crate::camera::open(cstr(a[0])? == crate::camera::FRONT)? as i64),
+        5 | 398 if let Some(d) = crate::camera::device(cstr(a[0])?) => host(crate::camera::open(d)? as i64),
         // The file system's event log. Without it fseventsd sleeps for good, and every process that asks
         // it to watch a folder (cfprefsd, configd, UserEventAgent) waits 10 s, one after the other.
         5 | 398 if cstr(a[0])? == b"/dev/fsevents" => host(unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) } as i64),

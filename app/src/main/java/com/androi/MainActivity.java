@@ -5,6 +5,9 @@ import android.app.NativeActivity;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.database.Cursor;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
@@ -332,6 +335,20 @@ public class MainActivity extends NativeActivity {
         }
         // Not touch feedback, which Android's own setting turns off: iOS has its settings.
         v.vibrate(e, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+    }
+
+    /** iOS's flashlight: "(0, off, to 255) (camera)". */
+    public void torch(String what) {
+        String[] w = what.split(" ", 2);
+        int level = Integer.parseInt(w[0]);
+        CameraManager m = getSystemService(CameraManager.class);
+        try {
+            Integer steps = Build.VERSION.SDK_INT >= 33 ? m.getCameraCharacteristics(w[1]).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL) : null;
+            if (level > 0 && steps != null && steps > 1) m.turnOnTorchWithStrengthLevel(w[1], Math.max(1, Math.round(steps * level / 255f)));
+            else m.setTorchMode(w[1], level > 0);
+        } catch (CameraAccessException | IllegalArgumentException e) {
+            android.util.Log.w("androi", "torch: " + e); // another app has the camera, or the phone is too hot
+        }
     }
 
     private android.widget.TextView overlay;

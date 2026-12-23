@@ -16,6 +16,8 @@ pub struct Lens {
     pub focal: Option<f32>,
     pub aperture: Option<f32>,
     pub autofocus: bool,
+    /// The phone's LED is beside it.
+    pub flash: bool,
 }
 
 const FOLDER: &str = "System/Library/PrivateFrameworks/CMCapture.framework/N841";
@@ -61,13 +63,14 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
         let Some(lens) = lenses.iter().find(|l| l.front == front) else { continue };
         let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
         d.insert("MultiStream".into(), stream(lens, presets));
-        for k in ["visionDataDeliverySupported", "hasTorch", "hasFlash"] { if d.contains_key(k) { d.insert(k.into(), false.into()); } }
+        // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
+        for (k, v) in [("visionDataDeliverySupported", false), ("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
         if d.contains_key("hasAutoFocus") {
             for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
         }
         d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
         d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else { "PortTypeBack" }.into());
-        d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture)]
+        d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
             .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
         devices.push(Value::Dictionary(d));
     }
@@ -148,7 +151,7 @@ pub fn four_by_three(w: u32, h: u32) -> (u32, u32) {
 /// The phone's lenses. On a desktop (and in the UI test) two of them, 1920x1440.
 #[cfg(not(target_os = "android"))]
 pub fn lenses() -> Vec<Lens> {
-    [false, true].map(|front| Lens { front, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(4.25), aperture: Some(1.8), autofocus: !front }).into()
+    [false, true].map(|front| Lens { front, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(4.25), aperture: Some(1.8), autofocus: !front, flash: !front }).into()
 }
 
 #[cfg(not(target_os = "android"))]

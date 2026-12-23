@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // From iDroid (github.com/tiann/iDroid, guest/camera/{provider,preview-layer}.m, GPL-3.0), changed for
-// Androi: iOS 18's plug-in name and IOKit class, no torch and no video encoder yet.
+// Androi: iOS 18's plug-in name and IOKit class, no video encoder yet.
 //
 // The camera hardware, as iOS's capture daemon sees it: CMCapture loads this in the place of Apple's
 // image processor plug-in (H16ISP.mediacapture stands beside the IOKit class AppleH16CamIn, which
@@ -77,7 +77,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a, CFTypeRef* 
     NSMutableDictionary* names = [[empty mutableCopy] autorelease];
     for (NSString* name in values) names[name] = empty;
     pthread_mutex_lock(&s->lock);
-    for (NSString* name in @[ @"PixelSize", @"FocalLength", @"LensFNumber" ])
+    for (NSString* name in @[ @"PixelSize", @"FocalLength", @"LensFNumber", @"TorchLevel" ])
       if (s->properties[name]) names[name] = empty;
     pthread_mutex_unlock(&s->lock);
     names[@"StillImageCaptureNow"] = empty;
@@ -133,8 +133,36 @@ static NSDictionary* merged(NSDictionary* old, NSDictionary* changes) {
   return all;
 }
 
+// The phone's LED, for iOS's flashlight and for videos: a connection to the app that takes a byte for each new
+// level. The app turns the LED off where it ends, so also when this process does.
+static int torch(float level) {
+  static pthread_mutex_t lock = {0x32AAABA7, {0}};  // PTHREAD_MUTEX_INITIALIZER
+  static int connection;                            // + 1 while the LED is on
+  if (!(level >= 0 && level <= 1)) return kBadArgument;
+  const uint8_t byte = 1 + level * 254;
+  bool done = level == 0;
+  pthread_mutex_lock(&lock);
+  if (!done && !connection) connection = open("/dev/androi-torch", O_RDWR | O_CLOEXEC) + 1;
+  if (!done && connection) done = send(connection - 1, &byte, 1, MSG_DONTWAIT) == 1;
+  if (connection && (!done || level == 0)) {
+    close(connection - 1);
+    connection = 0;
+  }
+  pthread_mutex_unlock(&lock);
+  LOG("torch at %d of 255: %d", level == 0 ? 0 : byte, done);
+  return done ? 0 : kBadArgument;
+}
+
 static int stream_set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
   struct Stream* s = CMBaseObjectGetDerivedStorage(o);
+  if (CFEqual(k, CFSTR("TorchLevel"))) {
+    pthread_mutex_lock(&s->lock);
+    bool has = s->properties[(id)k] != nil;  // from the profile: the LED is beside this lens
+    pthread_mutex_unlock(&s->lock);
+    if (!has || !v) return kNoProperty;
+    int err = torch([(NSNumber*)v floatValue]);
+    if (err) return err;
+  }
   if (CFEqual(k, CFSTR("FormatIndex"))) return [(NSNumber*)v intValue] == 0 ? 0 : kNoProperty;
   if (CFEqual(k, CFSTR("StillImageCaptureNow"))) {
     int err = kBadArgument;
