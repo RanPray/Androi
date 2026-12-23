@@ -194,7 +194,7 @@ impl Builder {
         match name.as_str() {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
-                props.set("display-scale", u32d(2)); // the XR draws at @2x
+                props.set("display-scale", u32d(crate::display::screen().scale));
                 // iBoot puts them here. Without them libMobileGestalt waits without end for a card that has the address: mediaremoted
                 // hung so, and SpringBoard with it once Control Center or the volume asked it something.
                 for (i, k) in ["mac-address-wifi0", "mac-address-bluetooth0", "mac-address-ethernet0"].into_iter().enumerate() {
@@ -206,6 +206,7 @@ impl Builder {
                 for (k, v) in [("certificate-production-status", 1), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
                     ("effective-production-status-sep", 1), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
             }
+            "product" => for (k, v) in crate::display::screen().product() { props.set(k, data(&v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>())); },
             // One Data volume holds everything: no separate User volume to announce.
             "filesystems" => props.del("e-apfs"),
             _ => {}
@@ -725,10 +726,15 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
             if !ok || (inband_out as usize) < inband.len() - 8 { return Out::err(BAD_ARGUMENT); }
             obytes = inband[8..].to_vec();
         }
-        // The panel, as iBoot leaves it: the XR's 828 x 1792 at 326 ppi, on, the main display.
-        ("IOMobileFramebufferShim", 8) => { if oscal.len() >= 2 { oscal[0] = 828; oscal[1] = 1792; } }
-        ("IOMobileFramebufferShim", 28) => { if let Some(s) = oscal.first_mut() { *s = 326; } }
-        ("IOMobileFramebufferShim", 29) => { obytes.extend((1792.0f32 / 326.0).to_le_bytes()); obytes.extend((828.0f32 / 326.0).to_le_bytes()); }
+        // The panel, as iBoot leaves it: its pixels, pixels an inch and inches, on, the main display.
+        ("IOMobileFramebufferShim", 8 | 28 | 29) => {
+            let s = crate::display::screen();
+            match sel {
+                8 => if oscal.len() >= 2 { oscal[0] = s.w as u64; oscal[1] = s.h as u64; },
+                28 => if let Some(o) = oscal.first_mut() { *o = s.ppi() as u64; },
+                _ => for n in [s.h, s.w] { obytes.extend((n as f32 / s.ppi() as f32).to_le_bytes()); },
+            }
+        }
         // RequestPowerChange(on)
         ("IOMobileFramebufferShim", 12) if !scalars.is_empty() => crate::panel::power(scalars[0] != 0),
         ("IOMobileFramebufferShim", 18 | 25) => { if let Some(s) = oscal.first_mut() { *s = 1; } }

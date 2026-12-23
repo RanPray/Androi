@@ -248,6 +248,7 @@ jobs:
       UI_TEST: ${{ matrix.name }}
       ANDROI_HZ: ${{ matrix.hz }}
       RAM: ${{ matrix.ram }}
+      ANDROI_SCREEN: ${{ matrix.screen }}
       ONLY: ${{ inputs.only }}
       DO: ${{ inputs.do }}
       ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || matrix.name == 'ui-tweaks' && 'SpringBoard.app,Preferences.app,Sileo' || '' }}

@@ -138,6 +138,8 @@ pub fn mic_allowed(ask: bool) -> bool {
 }
 /// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
+/// "heat saving": how hot the phone is (0 to 6), and 1 while it saves power.
+pub fn heat() -> Option<String> { get_s(jni_str!("heat")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".
 pub fn network() -> Option<String> { get_s(jni_str!("network")) }
 /// The phone's motor: "tap <strength> <Hz>", "hold <strength>" or "rest".

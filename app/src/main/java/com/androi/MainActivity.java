@@ -248,6 +248,11 @@ public class MainActivity extends NativeActivity {
     @Override
     protected void onNewIntent(Intent i) { super.onNewIntent(i); takeShortcut(i); }
 
+    /** The native side neither leaves its loop at the activity's end nor starts twice in a process: super would wait for it forever. */
+    @Override
+    @android.annotation.SuppressLint("MissingSuperCall")
+    protected void onDestroy() { android.os.Process.killProcess(android.os.Process.myPid()); }
+
     private void takeShortcut(Intent i) { if (i != null && "com.androi.SETTINGS".equals(i.getAction())) settings = true; }
 
     /** "1" once after the launcher's Settings shortcut opened the app, else null. */
@@ -279,6 +284,12 @@ public class MainActivity extends NativeActivity {
 
     public void setMediaVolume(String step) {
         getSystemService(android.media.AudioManager.class).setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Integer.parseInt(step), 0);
+    }
+
+    /** How hot the phone is (PowerManager.THERMAL_STATUS_*, 0 to 6) and whether it saves power: both slow its processor down. */
+    public String heat() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        return (Build.VERSION.SDK_INT >= 29 ? pm.getCurrentThermalStatus() : 0) + " " + (pm.isPowerSaveMode() ? 1 : 0);
     }
 
     /** "percent status plugged present temperature voltage mA mAh cycles" for iOS's battery, or null. After iDroid's BatteryLink. */

@@ -78,6 +78,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
     first_boot_done(root);
     network_service(root);
+    if screen_changed(root, &screen(), quality() == 0).is_err() { prep_log("screen: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
     reset_timezone(root)
@@ -95,6 +96,8 @@ pub fn boot(androk: PathBuf) {
     status().lines.clear();
     set(Phase::Booting);
     std::thread::spawn(move || {
+        while ENDING.load(Relaxed) != 0 { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        end_all(&["androk", "libandrok.so", "libgpuhost.so"]);
         let log = crate::data_dir().join("androk.log");
         let _ = std::fs::remove_file(&log);
         let root = dir().join("root");
@@ -139,7 +142,7 @@ pub fn boot(androk: PathBuf) {
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
             vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
         ];
-        let mut code = 0;
+        let (mut code, mut mine) = (0, None);
         for args in runs {
             line(&format!("$ androk {}", args.iter().filter(|a| !a.contains('/') || a.starts_with("/bin")).cloned().collect::<Vec<_>>().join(" ")));
             if code != 0 || !busy() { break; }
@@ -147,9 +150,10 @@ pub fn boot(androk: PathBuf) {
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
-                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
-                    *CHILD.lock().unwrap() = Some(c.id() as i32);
+                    mine = Some(c.id() as i32);
+                    *CHILD.lock().unwrap() = mine;
                     let err = c.stderr.take();
                     let t = std::thread::spawn(move || if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { line(&l); } });
                     if let Some(o) = c.stdout.take() { for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { line(&l); } }
@@ -165,7 +169,9 @@ pub fn boot(androk: PathBuf) {
             if args.iter().any(|a| a == "--selftest") && code == 7 { code = 0; }
             log::info!("androk ended with {code}");
         }
-        *CHILD.lock().unwrap() = None;
+        // Another child, or none: stop() was here, and the next start may be under way.
+        if !(|c: &mut Option<i32>| { let own = *c == mine; if own { *c = None; } own })(&mut CHILD.lock().unwrap()) { return; }
+        end_all(&IOS);
         stop_gpu();
         if busy() { set(Phase::Ended(code)); }
     });
@@ -244,7 +250,9 @@ fn first_boot_done(root: &std::path::Path) {
     // And a Lock Screen that stays lit for 30 s: iOS's 10 s can end before a first start has drawn its wallpaper.
     let managed = root.join("private/var/Managed Preferences/mobile");
     ok &= std::fs::create_dir_all(&managed).is_ok();
-    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>")).is_ok();
+    // An iPhone's display itself blackens the island while it is empty: here iOS draws it.
+    let island = if screen().ends_with("island") { "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>" } else { "" };
+    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist(&format!("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>{island}"))).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");
@@ -468,6 +476,46 @@ pub const REFRESH: [u32; 3] = [30, 60, 120];
 pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(2) }
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
 
+/// How sharp iOS draws (Settings, file data/quality): 0 two pixels a point and no blur, 1 two, 2 three.
+pub fn quality() -> usize { choice("quality") }
+/// How large iOS draws things (Settings, file data/size): 0 small to 2 large.
+pub fn size() -> usize { choice("size") }
+fn choice(file: &str) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).filter(|n| *n < 3).unwrap_or(1) }
+pub fn choose(file: &str, n: usize) { let _ = std::fs::write(crate::data_dir().join(file), n.to_string()); }
+
+/// iOS's screen for androk and the GPU host: "<pixels>x<pixels>@<pixels a point>", with " island" for a Dynamic Island.
+/// Its points are always an iPhone's own, the only layouts iOS is made for.
+fn screen() -> String {
+    std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| screen_of(quality(), size(), setting("island", false)))
+}
+fn screen_of(quality: usize, size: usize, island: bool) -> String {
+    let (w, h) = if island { [(440, 956), (402, 874), (393, 852)] } else { [(428, 926), (414, 896), (375, 812)] }[size];
+    let scale = if quality == 2 { 3 } else { 2 };
+    format!("{}x{}@{scale}{}", w * scale, h * scale, if island { " island" } else { "" })
+}
+
+/// Makes iOS see another screen than at its last start: MobileGestalt keeps its answers, the screen's size among them, until a new iOS
+/// version. Low quality is also Reduce Transparency, whose blurs are the GPU's heaviest work; it is written once, so iOS's own switch stays the user's.
+fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io::Result<()> {
+    let mark = root.join("private/var/db/.androi-screen");
+    let last = std::fs::read_to_string(&mark).unwrap_or_else(|_| "828x1792@2,false".into());
+    let now = format!("{screen},{plain}");
+    if last == now { return Ok(()); }
+    let (was, was_plain) = last.split_once(',').unwrap_or_default();
+    if was != screen {
+        let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
+        match std::fs::remove_file(kept) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} }
+    }
+    if was_plain != plain.to_string() {
+        let p = root.join("private/var/mobile/Library/Preferences/com.apple.Accessibility.plist");
+        let mut d = plist::Value::from_file(&p).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+        d.insert("EnhancedBackgroundContrastEnabled".into(), plain.into());
+        plist::Value::Dictionary(d).to_file_binary(&p).map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    std::fs::create_dir_all(mark.parent().unwrap())?;
+    std::fs::write(mark, now)
+}
+
 /// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
 pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 4).unwrap_or(0) }
 pub fn set_driver_mode(m: u8) { let _ = std::fs::write(crate::data_dir().join("driver-mode"), m.to_string()); }
@@ -517,7 +565,7 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
-        cmd.args(["-v", "--mode", "828x1792"]);
+        cmd.args(["-v", "--mode", screen().split('@').next().unwrap()]);
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
         if adapt { cmd.arg("--adapt"); }
         // The display link (display.rs): the host draws iOS's frames into buffers the app shows,
@@ -562,8 +610,8 @@ fn keep_gpu(androk: &std::path::Path) {
 /// SIGTERM first: the host takes it as a quiesce and writes its pipeline cache (up to 2.5 s), so
 /// the next boot does not compile again what this one did (iDroid's Kernel.killAll). Killed
 /// after 3 s.
-fn stop_gpu() {
-    let Some(mut c) = GPU.lock().unwrap().take() else { return };
+fn stop_gpu() { if let Some(c) = GPU.lock().unwrap().take() { quiesce(c); } }
+fn quiesce(mut c: std::process::Child) {
     unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
     for _ in 0..30 {
         if c.try_wait().ok().flatten().is_some() { return; }
@@ -578,11 +626,41 @@ static CHILD: Mutex<Option<i32>> = Mutex::new(None);
 /// androk is running: the app UI can be shown while iOS keeps going.
 pub fn running() -> bool { CHILD.lock().unwrap().is_some() }
 
-/// Ends iOS: every androk process of the boot (launchd's children are in its process group).
-/// shortcut: a daemon that called setsid leaves the group and runs on; kill by the panel's peers if that bites
+/// How a program of iOS calls itself: launchd by its file, those it starts by the name androk gives them.
+const IOS: [&str; 2] = ["androk", "libandrok.so"];
+
+/// Ends every process of the app whose program has one of these names, of whatever start of iOS. Most of iOS's
+/// programs leave launchd's process group (setsid): once they stayed and took CPU and memory from every later start.
+fn end_all(names: &[&str]) {
+    for _ in 0..40 {
+        let left = processes(names);
+        if left.is_empty() { return; }
+        for pid in left { unsafe { libc::kill(pid, libc::SIGKILL) }; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+fn processes(names: &[&str]) -> Vec<i32> {
+    let me = unsafe { libc::getuid() };
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| {
+        let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+        if std::os::unix::fs::MetadataExt::uid(&e.metadata().ok()?) != me { return None; }
+        let line = std::fs::read(e.path().join("cmdline")).ok()?; // empty for one that has ended
+        let program = std::str::from_utf8(line.split(|&b| b == 0).next()?).ok()?;
+        names.contains(&program.rsplit('/').next()?).then_some(pid)
+    }).collect()
+}
+
+/// GPU hosts that are still writing their cache: the next start waits for them.
+static ENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Ends iOS.
 pub fn stop() {
     if let Some(pid) = CHILD.lock().unwrap().take() { unsafe { libc::kill(-pid, libc::SIGKILL); } }
-    std::thread::spawn(stop_gpu); // up to 3 s: not on the UI thread
+    end_all(&IOS);
+    if let Some(c) = GPU.lock().unwrap().take() { // up to 3 s: not on the UI thread
+        ENDING.fetch_add(1, Relaxed);
+        std::thread::spawn(move || { quiesce(c); ENDING.fetch_sub(1, Relaxed); });
+    }
     if busy() { set(Phase::Ended(-9)); }
     *SCREEN.lock().unwrap() = None;
 }
@@ -712,7 +790,12 @@ fn meter() {
 fn phone_link() {
     let (mut last, mut left) = (String::new(), 0);
     let (mut net, mut rings) = (String::new(), true); // iOS starts at ring
+    let mut heat = String::new();
     while busy() {
+        if let Some(h) = crate::android::heat().filter(|h| *h != heat) {
+            if let Some((hot, saving)) = h.split_once(' ') { log::info!("phone: heat {hot} of 6{}", if saving == "1" { ", saving power" } else { "" }); }
+            heat = h;
+        }
         follow_screen();
         crate::android::front(None);
         let there = TOUCH.lock().unwrap().is_some();
@@ -760,6 +843,23 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_that_left_its_group_ends_too() {
+        let dir = std::env::temp_dir().join(format!("androi-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("left-{}", std::process::id());
+        std::os::unix::fs::symlink("/bin/sleep", dir.join(&name)).unwrap();
+        let mut cmd = std::process::Command::new(dir.join(&name));
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut c = cmd.arg("60").spawn().unwrap();
+        let find = || super::processes(&[&name]);
+        while find().is_empty() { std::thread::yield_now(); } // between fork and exec it is still this test
+        assert_eq!((find(), super::processes(&["left"])), (vec![c.id() as i32], vec![]));
+        super::end_all(&[&name]);
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&c.wait().unwrap()), Some(libc::SIGKILL));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn our_network_service_comes_first() {
         let root = std::env::temp_dir().join(format!("androi-net-{}", std::process::id()));
@@ -821,6 +921,28 @@ mod tests {
             super::reset_timezone(&root).unwrap();
             assert_eq!(std::fs::read_link(tz.join("localtime")).unwrap(), std::path::Path::new("/usr/share/zoneinfo/UTC"));
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn another_screen_drops_what_ios_kept_of_the_last() {
+        assert_eq!(super::screen_of(1, 1, false), "828x1792@2"); // the XR's own
+        assert_eq!((super::screen_of(0, 2, true), super::screen_of(2, 0, false)), ("786x1704@2 island".into(), "1284x2778@3".into()));
+        let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
+        let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
+        let prefs = root.join("private/var/mobile/Library/Preferences");
+        for d in [kept.parent().unwrap(), &prefs] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(&kept, "").unwrap();
+        let blurs = || plist::Value::from_file(prefs.join("com.apple.Accessibility.plist")).ok().map(|v| !v.into_dictionary().unwrap()["EnhancedBackgroundContrastEnabled"].as_boolean().unwrap());
+        super::screen_changed(&root, "828x1792@2", false).unwrap(); // a root as it is today
+        assert!(kept.exists() && blurs().is_none());
+        super::screen_changed(&root, "828x1792@2", true).unwrap();
+        assert!(kept.exists() && blurs() == Some(false));
+        super::screen_changed(&root, "786x1704@2 island", false).unwrap();
+        assert!(!kept.exists() && blurs() == Some(true));
+        std::fs::write(&kept, "").unwrap();
+        super::screen_changed(&root, "786x1704@2 island", false).unwrap();
+        assert!(kept.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

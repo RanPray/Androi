@@ -27,6 +27,44 @@ pub fn hz() -> u64 {
     static HZ: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *HZ.get_or_init(|| std::env::var("ANDROI_HZ").ok().and_then(|v| v.parse().ok()).filter(|h| [30, 60, 120].contains(h)).unwrap_or(60))
 }
+
+/// iOS's screen: its pixels, the pixels of a point, and whether it has a Dynamic Island.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Screen { pub w: u32, pub h: u32, pub scale: u32, pub island: bool }
+
+/// As chosen in the app's Settings (ANDROI_SCREEN, such as "786x1704@2 island"): the XR's own otherwise.
+pub fn screen() -> Screen {
+    static S: std::sync::OnceLock<Screen> = std::sync::OnceLock::new();
+    *S.get_or_init(|| parse(&std::env::var("ANDROI_SCREEN").unwrap_or_default()).unwrap_or(Screen { w: 828, h: 1792, scale: 2, island: false }))
+}
+fn parse(s: &str) -> Option<Screen> {
+    let (size, island) = s.strip_suffix(" island").map_or((s, false), |s| (s, true));
+    let (px, scale) = size.split_once('@')?;
+    let (w, h) = px.split_once('x')?;
+    let s = Screen { w: w.parse().ok()?, h: h.parse().ok()?, scale: scale.parse().ok()?, island };
+    ((2..=3).contains(&s.scale) && (640..=1440).contains(&s.w) && (1136..=3200).contains(&s.h)).then_some(s)
+}
+
+/// iPhones by their screens: points wide and high, artwork-device-subtype, the corners' radius in half points.
+const SHAPES: [(u32, u32, u32, u32); 5] = [(375, 812, 2436, 78), (428, 926, 2778, 107), (393, 852, 2556, 110), (402, 874, 2622, 124), (440, 956, 2868, 124)];
+
+impl Screen {
+    /// Pixels an inch, on glass as wide as the XR's.
+    pub fn ppi(self) -> u32 { 326 * self.w / 828 }
+    /// What the device tree's /product says of this screen, where it is not the XR's: UIKit takes the shape (the corners, the status
+    /// bar around the camera) from it. After iDroid (GPL-3.0), whose name for the island is that of iOS 27; iOS 18.7.2 has this one.
+    pub fn product(self) -> Vec<(&'static str, Vec<u32>)> {
+        let mut v = vec![];
+        if let Some(&(.., subtype, corner)) = SHAPES.iter().find(|s| (s.0, s.1) == (self.w / self.scale, self.h / self.scale)) {
+            v.push(("artwork-device-subtype", vec![subtype]));
+            v.push(("display-corner-radius", vec![corner * self.scale / 2, self.scale]));
+        }
+        if self.scale != 2 { v.push(("artwork-scale-factor", vec![self.scale])); }
+        if self.island { v.push(("Zg7DduDoSCy6vY6mhy3n2w", vec![1])); }
+        v
+    }
+}
+
 fn period() -> u64 { 1_000_000_000 / hz() }
 /// The refreshes every picture is kept back for (the app's "Smooth frames": 0 to 2).
 fn held() -> u32 { std::env::var("ANDROI_SMOOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(2) }
@@ -319,6 +357,17 @@ mod tests {
             p.shown(&Shown { swap: i, glass, lead: LEAD, age: glass - beat, transit: work });
             (glass - asked) as i64 / period() as i64
         }).collect()
+    }
+
+    #[test]
+    fn the_screen_is_the_chosen_one() {
+        let s = parse("786x1704@2 island").unwrap();
+        assert_eq!((s, s.ppi()), (Screen { w: 786, h: 1704, scale: 2, island: true }, 309));
+        assert_eq!(s.product(), [("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![110, 2]), ("Zg7DduDoSCy6vY6mhy3n2w", vec![1])]);
+        let xr = Screen { w: 828, h: 1792, scale: 2, island: false };
+        assert_eq!((parse("828x1792@2"), xr.product(), xr.ppi()), (Some(xr), vec![], 326));
+        assert_eq!(parse("1242x2688@3").unwrap().product(), [("artwork-scale-factor", vec![3])]);
+        assert!(["", "0x0@2", "828x1792", "828x1792@9"].iter().all(|s| parse(s).is_none()));
     }
 
     #[test]

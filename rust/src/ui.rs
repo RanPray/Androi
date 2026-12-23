@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Quality(usize), Size(usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -248,12 +248,13 @@ pub enum Screen { Setup(u8), Main, Boot, Panel }
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 5] = [
+pub const TOGGLES: [(&str, &str, &str); 6] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera": older versions saved that as off while the switch did nothing.
     ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
+    ("island", "Dynamic Island", "Around the camera, from the next start of iOS"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
 ];
 /// The last switch: with Sileo, not with the display.
@@ -344,7 +345,7 @@ impl Ui {
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, crate::camera::by_default(), false, false],
+            toggles: [true, true, crate::camera::by_default(), false, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -742,6 +743,16 @@ impl Ui {
                 crate::ios::set_refresh(hz);
                 let next = if crate::ios::running() { " from the next start" } else { "" };
                 self.toast(&format!("iOS at {hz} Hz{next}{}", match hz { 30 => ": for slow phones", 120 => ": for fast phones", _ => "" }));
+            },
+            Action::Quality(n) => if n != crate::ios::quality() {
+                crate::ios::choose("quality", n);
+                let next = if crate::ios::running() { " from the next start" } else { "" };
+                self.toast(&format!("{}{next}", ["Low: no blur, less heat", "Medium: as an iPhone XR", "High: sharper, more work for the GPU"][n]));
+            },
+            Action::Size(n) => if n != crate::ios::size() {
+                crate::ios::choose("size", n);
+                let next = if crate::ios::running() { " from the next start" } else { "" };
+                self.toast(&format!("{}{next}", ["Smaller: more fits on the screen", "Medium", "Larger, and less work for the GPU"][n]));
             },
             Action::Smooth(n) => if n != crate::ios::smooth() {
                 crate::ios::set_smooth(n);
@@ -1420,6 +1431,10 @@ impl Ui {
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
         let mut rows = vec![Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        let mut three = |ic, title, labels: [&str; 3], now: usize, a: fn(usize) -> Action|
+            rows.push(Row::Choice(ic, title, labels.iter().zip(0..).map(|(l, i)| (l.to_string(), i == now, a(i))).collect()));
+        three("monitor-smartphone", "Render quality", ["Low", "Med", "High"], crate::ios::quality(), Action::Quality);
+        three("smartphone", "Interface size", ["S", "M", "L"], crate::ios::size(), Action::Size);
         // Only the GPU's frames are paced.
         if !crate::ios::cpu_chosen() {
             let n = crate::ios::smooth();
