@@ -57,6 +57,9 @@ impl Fs {
         let g = String::from_utf8_lossy(guest);
         if crate::ipc::TRACE.load(Relaxed) { unsafe { crate::ipc::LOG(&format!("path {g}")) }; }
         if HOST.contains(&g.as_ref()) { return Ok(PathBuf::from(g.as_ref())); }
+        // iOS 27's "/.nofollow/…": the path after it, in which no part may be a link.
+        let strict = g.starts_with("/.nofollow/");
+        let g = if strict { g[10..].to_owned().into() } else { g };
         let full = if g.starts_with('/') { g.into_owned() } else { format!("{}/{g}", self.cwd()) };
         let parts: Vec<&[u8]> = full.as_bytes().split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").collect();
         let (n, plain) = (parts.len(), !parts.contains(&b"..".as_slice()));
@@ -66,7 +69,7 @@ impl Fs {
         let moved = moved().load(Acquire);
         let (mut at, mut best) = (self.root.clone(), 0);
         // try_: a signal handler of the guest may come here while its thread holds this lock.
-        if let Some(k) = self.known.try_read().ok().filter(|k| plain && k.moved == moved) {
+        if let Some(k) = self.known.try_read().ok().filter(|k| plain && !strict && k.moved == moved) {
             if let Some((i, p)) = (1..n).rev().find_map(|i| Some((i, k.dirs.get(&whole[..ends[i]])?))) { at = p.clone(); best = i; }
         }
         // Each with the count of the guest path's parts that are done after it; 0 inside a link's target.
@@ -81,9 +84,10 @@ impl Fs {
                     at.push(OsStr::from_bytes(&c));
                     if gone || last && !follow { continue; } // nothing is under a folder that does not exist
                     match std::fs::read_link(&at) {
+                        Ok(_) if strict => return Err(crate::darwin::ELOOP),
                         Ok(t) => {
                             links += 1;
-                            if links > 32 { return Err(40); }
+                            if links > 32 { return Err(crate::darwin::ELOOP); }
                             if t.is_absolute() { at = self.root.clone(); } else { at.pop(); }
                             todo.extend(split(t.as_os_str().as_bytes()).into_iter().rev().enumerate().map(|(i, c)| (c, if i == 0 { done } else { 0 })));
                             continue;
@@ -126,6 +130,8 @@ mod tests {
         assert_eq!(fs.host(b"/var/tmp", true).unwrap(), root.join("private/var/tmp"));
         assert_eq!(fs.host(b"/var/up/../../../etc", true).unwrap(), root.join("etc"));
         assert_eq!(fs.host(b"/var", false).unwrap(), root.join("var"));
+        assert_eq!(fs.host(b"/.nofollow/private/var/tmp/new", true).unwrap(), root.join("private/var/tmp/new"));
+        assert_eq!(fs.host(b"/.nofollow/var/tmp", true), Err(crate::darwin::ELOOP));
         assert_eq!(fs.host(b"/dev/null", true).unwrap(), std::path::PathBuf::from("/dev/null"));
         assert_eq!(fs.guest(&root.join("private/var")), b"/private/var");
         // Known folders: one that goes, comes back or becomes a link.
@@ -141,7 +147,7 @@ mod tests {
         assert_eq!(fs.host(b"/var/tmp/a/b/c", true).unwrap(), root.join("private/b/c"));
         // Links to themselves, and a link in the middle whose target has more parts than the path.
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
-        assert_eq!(fs.host(b"/loop/x", true), Err(40));
+        assert_eq!(fs.host(b"/loop/x", true), Err(crate::darwin::ELOOP));
         std::fs::create_dir_all(root.join("private/var/d1/d2/d3")).unwrap();
         std::os::unix::fs::symlink("private/var/d1/d2", root.join("long")).unwrap();
         for _ in 0..2 { assert_eq!(fs.host(b"/long/d3/f", true).unwrap(), root.join("private/var/d1/d2/d3/f")); }

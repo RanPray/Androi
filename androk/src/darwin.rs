@@ -31,6 +31,7 @@ pub fn errno(e: i32) -> i32 {
 }
 
 pub const ENOENT: i32 = 2;
+pub const ELOOP: i32 = 62;
 pub const EBADF: i32 = 9;
 pub const EFAULT: i32 = 14;
 pub const EINVAL: i32 = 22;
