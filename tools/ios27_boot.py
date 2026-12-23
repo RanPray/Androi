@@ -54,8 +54,8 @@ if p.poll() is None:
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     ui.step(screen, p, "general", 101, 577, quiet=8, limit=40)
     # Where the row "About" stands is a guess: the second tap is for a page whose first one missed.
-    ui.step(screen, p, "about", 120, 340, quiet=8, limit=40)
-    ui.step(screen, p, "about2", 120, 385, quiet=8, limit=40)
+    ui.step(screen, p, "about", 120, 440, quiet=8, limit=40)
+    ui.step(screen, p, "about2", 207, 750, 207, 300, quiet=8, limit=40)
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=10, limit=30)
     ui.step(screen, p, "safari", 159, 830, quiet=8, limit=40)
     for name, x, y in (("photos", 252, 320), ("camera", 351, 320), ("notes", 159, 425), ("appstore", 252, 530),
