@@ -19,6 +19,8 @@ const PARTS: [Part; 3] = [
 const JB: &str = "private/var/jb";
 /// There once all of it is set up.
 const DONE: &str = "private/var/db/androi-sileo";
+/// Sileo's root helper looks for Sileo where a jailbreak with a writable system has it.
+const LINK: &str = "Applications/Sileo.app";
 /// The bootstrap's own preparation (it removes itself when it is through), then Sileo and ElleKit, which leaves
 /// launchd alone where Dopamine's mark says that something else starts it.
 const SET_UP: &str = "cd /var/jb/tmp && if [ -f /var/jb/prep_bootstrap.sh ]; then sh /var/jb/prep_bootstrap.sh; fi \
@@ -81,6 +83,7 @@ pub fn remove() {
     start("Removing", "Sileo and its packages are gone", || {
         let (root, old) = (crate::ios::root(), crate::ios::root().join("private/var/jb.old"));
         std::fs::remove_file(root.join(DONE))?;
+        let _ = std::fs::remove_file(root.join(LINK));
         let _ = std::fs::remove_dir_all(&old);
         std::fs::rename(root.join(JB), &old)?;
         tell_ios(&root)?;
@@ -113,6 +116,8 @@ pub fn set_up(root: &Path, folder: &Path, androk: &Path) -> Result<()> {
         for l in String::from_utf8_lossy(&out.stderr).lines().chain(String::from_utf8_lossy(&out.stdout).lines()).filter(|l| !l.contains("androk: ")).take(60) { log::warn!("{l}"); }
         return Err(Error::other(format!("its setup ended with {}", out.status)));
     }
+    let _ = std::fs::remove_file(root.join(LINK));
+    std::os::unix::fs::symlink("/var/jb/Applications/Sileo.app", root.join(LINK))?;
     std::fs::write(root.join(DONE), "")?;
     tell_ios(root)
 }

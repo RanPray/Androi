@@ -541,7 +541,12 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         // purgable_control(task, addr, control, *state): memory is never purged, so every region stays nonvolatile (0)
         11 => { if a[3] != 0 { unsafe { *(a[3] as *mut i32) = 0 } }; OK }
         12 => { vm::release(a[1] & !(vm::PAGE - 1), vm::round(a[2])); OK } // vm_deallocate
-        14 => { unsafe { libc::mprotect(a[1] as _, a[2] as usize, (a[4] & 7) as i32) }; OK } // vm_protect
+        // vm_protect(task, addr, size, set_maximum, protection) takes whole pages: ElleKit names the function it writes to.
+        14 => {
+            let from = a[1] & !(vm::PAGE - 1);
+            if unsafe { libc::mprotect(from as _, vm::round(a[1] + a[2] - from) as usize, (a[4] & 7) as i32) } == 0 { return OK; }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOMEM) { 1 } else { 2 } // KERN_INVALID_ADDRESS, KERN_PROTECTION_FAILURE
+        }
         16 | 24 => { // port allocate(task, right, *name), construct(task, options, context, *name)
             let p = if n == 24 { ipc::new_port_ctx(a[2]) } else if a[1] == 3 { ipc::new_set() } else { ipc::new_port() };
             unsafe { *((if n == 16 { a[2] } else { a[3] }) as *mut u32) = p };
@@ -1726,7 +1731,8 @@ fn proc_info(a: [u64; 8]) -> R {
         (2, 3) => { let mut b = [0u8; 136]; bsdinfo(&mut b); out(&b) }
         (2, 2) => { let mut b = [0u8; 232]; bsdinfo(&mut b); b[136..144].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
         (2, 4) => { let mut b = [0u8; 96]; b[..8].copy_from_slice(&(1u64 << 32).to_le_bytes()); out(&b) }
-        (2, 11) => { let mut p = exe.as_bytes().to_vec(); p.push(0); if cap < p.len() { return Err(12); } bytes(buf, p.len() as u64).copy_from_slice(&p); ok(0) }
+        // proc_pidpath: XNU tells where the file is, without links. Sileo's root helper compares it with a real path.
+        (2, 11) => { let mut p = fs().host(exe.as_bytes(), true).map_or(exe.as_bytes().to_vec(), |h| fs().guest(&h)); p.push(0); if cap < p.len() { return Err(12); } bytes(buf, p.len() as u64).copy_from_slice(&p); ok(0) }
         (2, 13) => {
             let mut b = [0u8; 64];
             for (i, v) in [me, ppid, me, 2].into_iter().enumerate() { w(&mut b, i * 4, v); }
@@ -1922,8 +1928,16 @@ mod call_tests {
         assert!(page[..5000].iter().all(|&b| b == 7) && page[5000..].iter().all(|&b| b == 0));
         std::fs::remove_file(&path).unwrap();
         let (jit, _) = super::mmap([0, 0x8000, 7, 0x1802, u64::MAX, 0, 0, 0]).unwrap(); // RWX, MAP_JIT | MAP_ANON | MAP_PRIVATE
-        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        let line = maps.lines().find(|l| l.starts_with(&format!("{jit:x}-")) || l.starts_with(&format!("{jit:08x}-"))).unwrap();
-        assert_eq!(line.split_whitespace().nth(1), Some("rwxs"));
+        let rights = |at: u64| {
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            let line = maps.lines().find(|l| l.starts_with(&format!("{at:x}-")) || l.starts_with(&format!("{at:08x}-"))).unwrap();
+            line.split_whitespace().nth(1).unwrap().to_string()
+        };
+        assert_eq!(rights(jit), "rwxs");
+        assert_eq!(super::mach(14, [0, jit + 0x3ffc, 8, 0, 1, 0, 0, 0]), 0); // vm_protect: both pages that the 8 bytes touch
+        assert_eq!(rights(jit), "r--s");
+        assert_eq!(unsafe { std::ptr::read_volatile((jit + 0x4000) as *const u8) }, 0);
+        assert_eq!(super::mach(14, [0, jit + 0x7f00, 8, 0, 0x13, 0, 0, 0]), 0); // read, write, VM_PROT_COPY
+        unsafe { std::ptr::write_volatile((jit + 0x7f00) as *mut u8, 1) };
     }
 }
