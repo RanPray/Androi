@@ -216,6 +216,9 @@ fn network_service(root: &std::path::Path) -> Option<()> {
     Some(())
 }
 
+/// iOS has a passcode: androk's key store keeps what checks it here.
+pub fn has_passcode(root: &std::path::Path) -> bool { root.join("private/var/keybags/androi.passcode").exists() }
+
 /// Puts the iOS drivers this app carries into the root, as on a phone that has them.
 /// Turns off the daemons of hardware this phone does not have (iDroid's list): launchd would
 /// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
@@ -232,12 +235,11 @@ fn first_boot_done(root: &std::path::Path) {
         <key>SetupState</key><string>SetupUsingAssistant</string><key>SetupVersion</key><integer>11</integer><key>ForceNoBuddy</key><true/>\
         <key>SetupLastExit</key><date>2026-12-01T00:00:00Z</date><key>setupMigratorVersion</key><integer>13</integer>\
         <key>HSA2UpgradeMiniBuddy3Ran</key><true/><key>PaymentMiniBuddy4Ran</key><true/><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")).is_ok();
-    // As a configuration profile leaves them (SpringBoard rewrites its own plist): the boot ends at
-    // the Home Screen and never locks; and an 8-bit framebuffer, which the CPU renderer and the
+    // As a configuration profile leaves them: an 8-bit framebuffer, which the CPU renderer and the
     // app's screen read (the firmware's deep one keeps alpha in a plane of its own). After iDroid.
     let managed = root.join("private/var/Managed Preferences/mobile");
     ok &= std::fs::create_dir_all(&managed).is_ok();
-    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDontLockEver</key><true/><key>SBDisallowGlassTime</key><true/>")).is_ok();
+    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist("<key>SBDisallowGlassTime</key><true/>")).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // Always: a boot that stopped half way may have left DataMigrator's own record.
     let migration = prefs.join("com.apple.migration.plist");
