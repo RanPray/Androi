@@ -5,6 +5,7 @@
 use super::{commpage, host_err, log, vm, TRACE};
 use crate::darwin::{self, EBADF, EFAULT, EINVAL, ENOENT, ENOSYS, ENOTSUP, ENOTTY};
 use crate::fsevents;
+use crate::jetsam;
 use crate::path::Fs;
 use std::ffi::CStr;
 use std::os::unix::ffi::OsStrExt;
@@ -428,8 +429,7 @@ fn count(x: &[u64; 31]) {
         let mut b = b.borrow_mut();
         if b.told == 3 { return None; }
         let call = x[16] as i64;
-        let i = if call < 0 { 640 + call.unsigned_abs() as usize } else if call == 0 { x[0] as usize } else { call as usize };
-        if let Some(c) = b.calls.get_mut(i) { *c += 1; }
+        b.calls[jetsam::kind(call, x[0], None).0] += 1;
         if call == -47 && x[1] & 1 != 0 {
             let id = (x[4] >> 32) as u32;
             let m = &mut b.messages[id as usize % 32];
@@ -452,11 +452,27 @@ fn count(x: &[u64; 31]) {
     if let Some(l) = line { log(&(l + &super::frames(x[29]))); }
 }
 
+thread_local! {
+    /// Which call of a thread is measured (jetsam::costs): from its id on, so that short lives count as much.
+    static MEASURE: std::cell::Cell<u32> = std::cell::Cell::new(unsafe { libc::gettid() } as u32);
+}
+fn cpu_ns() -> u64 {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
 pub fn call(m: &mut super::fast::Regs) {
     super::thread::enter_call(m);
     let hook = if unsafe { super::HOOKS } { super::fast::hooked(m, super::cache::kernel_text) } else { None };
     let pc = m.pc;
+    let measured = MEASURE.with(|n| { n.set(n.get().wrapping_add(1)); n.get() % jetsam::EVERY == 0 }).then(|| {
+        let x = &m.regs;
+        let message = (x[16] as i64 == -47 && x[1] & 1 != 0).then_some((x[4] >> 32) as u32);
+        (jetsam::kind(x[16] as i64, x[0], message), cpu_ns())
+    });
     dispatch(m);
+    if let Some((kind, was)) = measured { jetsam::cost(kind, cpu_ns() - was); }
     if let Some(was) = hook.filter(|_| m.pc == pc) { super::fast::past_hook(m, was); }
     super::thread::leave_call(m);
 }

@@ -79,7 +79,7 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], dyld: [u64; 2], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
-struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32 }
+struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, folders: AtomicU32, costs: [crate::jetsam::Cost; crate::jetsam::COSTS] }
 /// The last battery reading (none while `readings` is 0).
 #[repr(C)]
 struct Battery { readings: u32, last: crate::battery::Report }
@@ -839,6 +839,8 @@ fn kobject(t: usize, name: u32) -> Option<(Kobj, usize)> {
     let p = &k().ports[id as usize];
     (id != 0 && p.used != 0).then_some((p.kobj, p.kdata as usize))
 }
+/// What the calls of all programs cost.
+pub fn costs() -> &'static [crate::jetsam::Cost] { &k().costs }
 /// The IOSurface table, in the shared arena with the rest of the kernel.
 pub fn surfaces() -> &'static mut crate::iosurface::Table { &mut k().surfaces }
 /// A send right to a port standing for surface id (IOSurfaceCreateMachPort). The caller holds the lock (serve).

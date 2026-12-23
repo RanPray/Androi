@@ -6,6 +6,7 @@
 
 use crate::ipc::{self, Idle};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// /proc/meminfo, in MB.
 #[derive(Clone, Copy, Default, Debug)]
@@ -67,14 +68,51 @@ fn own(pid: i32) -> (u64, u64) {
     let mb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
     (mb("RssAnon:") / 1024, mb("VmSwap:") / 1024)
 }
-/// A process's name, the CPU time it used, in hundredths of a second, how much of that in the host's kernel, and how often
-/// it waited for a page from swap or a file.
-fn ticks(pid: i32) -> Option<(String, [u64; 3])> {
+/// A process's name, the CPU time it used, in hundredths of a second, how much of that in the host's kernel, how often
+/// it waited for a page from swap or a file, and how often it got one without a wait.
+fn ticks(pid: i32) -> Option<(String, [u64; 4])> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (head, tail) = s.rsplit_once(')')?;
     let f: Vec<&str> = tail.split_whitespace().collect();
     let n = |i: usize| f.get(i)?.parse::<u64>().ok();
-    Some((head.split_once('(')?.1.into(), [n(11)? + n(12)?, n(12)?, n(9)?]))
+    Some((head.split_once('(')?.1.into(), [n(11)? + n(12)?, n(12)?, n(9)?, n(7)?]))
+}
+
+/// One call in so many is measured.
+pub const EVERY: u32 = 64;
+/// The calls by number (Mach's from 640), then Mach messages by their id's remainder.
+pub const COSTS: usize = 768 + 1024;
+/// The measured calls of one kind since the last report: how many, their CPU time in ns, the message's id.
+#[repr(C)]
+pub struct Cost { n: AtomicU32, id: AtomicU32, ns: AtomicU64 }
+
+/// A call by its x16 and x0; `message`: the id of the one it sends.
+pub fn kind(x16: i64, x0: u64, message: Option<u32>) -> (usize, u32) {
+    if let Some(id) = message { return (768 + id as usize % 1024, id); }
+    let i = if x16 < 0 { 640 + x16.unsigned_abs() as usize } else if x16 == 0 { x0 as usize } else { x16 as usize };
+    (i.min(767), 0)
+}
+pub fn cost((i, id): (usize, u32), ns: u64) {
+    let c = &ipc::costs()[i];
+    c.n.fetch_add(1, Relaxed);
+    c.id.store(id, Relaxed);
+    c.ns.fetch_add(ns, Relaxed);
+}
+/// The dearest kinds of the last `secs` seconds, and all together.
+fn costs(secs: u64) -> String {
+    let (mut all, mut calls, mut ns) = (vec![], 0, 0);
+    for (i, c) in ipc::costs().iter().enumerate() {
+        let (n, t) = (c.n.swap(0, Relaxed) as u64, c.ns.swap(0, Relaxed));
+        if n == 0 { continue; }
+        (calls, ns) = (calls + n, ns + t);
+        let name = match i { 0..640 => crate::names::bsd(i as u64).to_string(), 640..768 => crate::names::mach(i as u64 - 640).to_string(), _ => { let id = c.id.load(Relaxed); format!("message {id:#x} {}", crate::names::mig(id)) } };
+        all.push((t, n, name));
+    }
+    all.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let (every, secs) = (EVERY as u64, secs.max(1));
+    let percent = |ns: u64| (ns * every) as f64 / secs as f64 / 1e7;
+    let most: Vec<String> = all.iter().take(14).map(|(t, n, name)| format!("{name} {:.1} % {}/s", percent(*t), n * every / secs)).collect();
+    format!("{} calls a second, CPU {:.0} %: {}", calls * every / secs, percent(ns), most.join(", "))
 }
 
 /// Daemons that end in one second at most: what they were for may start others.
@@ -105,11 +143,11 @@ pub fn run() {
 }
 
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
-fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
+fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
     let names: HashMap<i32, String> = ipc::tasks().into_iter().map(|t| (t.0, t.3.rsplit('/').next().unwrap_or("").to_string())).collect();
     let mine = unsafe { libc::getuid() };
     let me = std::fs::read_link("/proc/self/exe").ok();
-    let (mut memory, mut cpu, mut now, mut left, mut all) = (vec![], vec![], HashMap::new(), 0, [0u64; 3]);
+    let (mut memory, mut cpu, mut now, mut left, mut all) = (vec![], vec![], HashMap::new(), 0, [0u64; 4]);
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
         if !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
@@ -119,8 +157,8 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
         let (ram, swap) = own(pid);
         memory.push((ram, swap, name.clone()));
         let was = used.get(&pid).copied().unwrap_or_default();
-        let new = [0, 1, 2].map(|i| t[i].saturating_sub(was[i]));
-        for i in 0..3 { all[i] += new[i]; }
+        let new = [0, 1, 2, 3].map(|i| t[i].saturating_sub(was[i]));
+        for i in 0..4 { all[i] += new[i]; }
         cpu.push((new[0], name));
         now.insert(pid, t);
     }
@@ -134,8 +172,10 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
     ipc::say(&format!("androk: health: {} of {} MB free, {} MB swapped; {} programs, {} idle, {left} left over; {} MB, {} more in swap: {}; CPU {}: {}; GHz {}",
         m.free, m.total, m.swapped(), names.len(), ipc::idle().len(), memory.iter().map(|p| p.0).sum::<u64>(), memory.iter().map(|p| p.1).sum::<u64>(),
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
-        if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back)", percent(all[0]), percent(all[1]), percent(all[2])) },
+        if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back, {} others)", percent(all[0]), percent(all[1]), percent(all[2]), percent(all[3])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
+    let calls = costs(secs);
+    if !first { ipc::say(&format!("androk: health, calls: {calls}")); }
     // Android's group for this process and all it starts, and the CPUs that gives them. Told when it changes.
     static GROUP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default();
@@ -169,6 +209,18 @@ mod tests {
         let mut idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari", true), p(8, 70, "/W.appex/W", true)];
         idle.extend((0..4).map(|i| p(20 + i, 95, "/N.app/N", true)));
         assert_eq!(pids(&idle, true, &Waits::default()), [8, 7, 6, 5]);
+    }
+
+    #[test]
+    fn the_dearest_calls_come_first() {
+        let _serial = ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        ipc::init(None);
+        costs(1);
+        for _ in 0..10 { cost(kind(3, 0, None), 1_000); }
+        cost(kind(-47, 0, Some(2865)), 1_000_000);
+        assert_eq!((kind(0, 5, None), kind(-31, 0, None), kind(9999, 0, None)), ((5, 0), (671, 0), (767, 0)));
+        assert_eq!(costs(2), "352 calls a second, CPU 3 %: message 0xb31 io_connect_method 3.2 % 32/s, read 0.0 % 320/s");
+        assert_eq!(costs(2), "0 calls a second, CPU 0 %: ");
     }
 
     #[test]
