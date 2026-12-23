@@ -52,15 +52,22 @@ pub fn first_settings(prefs: &Path) -> bool {
 
 fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()) }
 
-/// Apple's profile for the iPhone XR with only these lenses, each with one stream of its size, 15 to
+/// Apple's profile for the iPhone XR with its microphone and only these lenses, each with one stream of its size, 15 to
 /// 30 frames a second, and nothing the phone's chip would do for it.
 fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
     let mut all = apple.into_dictionary()?;
-    let mut devices = Vec::new();
+    let (mut devices, mut seen) = (Vec::new(), false);
     for d in all.remove("AVCaptureDevices")?.into_array()? {
         let Some(mut d) = d.into_dictionary() else { continue };
+        if d.get("mediaType").and_then(Value::as_string) == Some("soun") {
+            // androaudio's microphone has one channel.
+            d.insert("stereoAudioCaptureSupported".into(), false.into());
+            devices.push(Value::Dictionary(d));
+            continue;
+        }
         let front = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => false, Some("Front Camera") => true, _ => continue };
         let Some(lens) = lenses.iter().find(|l| l.front == front) else { continue };
+        seen = true;
         let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
         d.insert("MultiStream".into(), stream(lens, presets));
         // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
@@ -74,7 +81,7 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
             .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
         devices.push(Value::Dictionary(d));
     }
-    if devices.is_empty() { return None; }
+    if !seen { return None; }
     all.insert("AVCaptureDevices".into(), Value::Array(devices));
     if let Some(common) = all.get_mut("AVCaptureDeviceCommonSettings").and_then(Value::as_dictionary_mut) {
         for k in ["BackgroundBlurSupported", "smartCameraSupported", "faceTrackingSupported", "HEVCPreferred"] {
@@ -191,18 +198,19 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_has_only_the_phones_lenses() {
+    fn the_profile_has_the_phones_lenses_and_the_microphone() {
         let device = |name: &str| dict([("uniqueName", name.into()), ("hasFlash", true.into()), ("hasAutoFocus", true.into()), ("MultiStream", dict([
             ("AVCaptureSessionPresets", dict([("Common", dict([("VideoCodec", "avc1".into())])), ("AVCaptureSessionPresetHigh", "AVCaptureSessionPreset1920x1080".into()),
                 ("AVCaptureSessionPreset1920x1080", dict([("DeviceFormat", "1080p30".into())])), ("AVCaptureSessionPresetPhoto", dict([("DeviceFormat", "12MP".into())]))])),
             ("AVCaptureDeviceFormats", dict([("12MP", dict([]))]))]))]);
-        let apple = dict([("AVCaptureDevices", Value::Array(["Back Camera", "Front Camera", "Microphone"].map(device).into())),
+        let microphone = |stereo: bool| dict([("uniqueName", "Microphone".into()), ("mediaType", "soun".into()), ("stereoAudioCaptureSupported", stereo.into())]);
+        let apple = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), device("Front Camera"), microphone(true)].into())),
             ("AVCaptureDeviceCommonSettings", dict([("HEVCPreferred", true.into())]))]);
         let back = Lens { autofocus: false, ..lenses()[0].clone() };
         let p = profile(apple.clone(), &[back]).unwrap().into_dictionary().unwrap();
         assert_eq!(p["AVCaptureDeviceCommonSettings"], dict([("HEVCPreferred", false.into())]));
         let devices = p["AVCaptureDevices"].as_array().unwrap();
-        assert_eq!(devices.len(), 1);
+        assert_eq!((devices.len(), &devices[1]), (2, &microphone(false)));
         let d = devices[0].as_dictionary().unwrap();
         assert_eq!((d["hasFlash"].as_boolean(), d["hasAutoFocus"].as_boolean(), d["AndroiPortType"].as_string()), (Some(false), Some(false), Some("PortTypeBack")));
         let m = d["MultiStream"].as_dictionary().unwrap();
