@@ -140,7 +140,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 13] = [
+const CODE_27: [(u64, u32, u32); 23] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -163,6 +163,21 @@ const CODE_27: [(u64, u32, u32); 13] = [
     // A phone of this kind has its exclaves draw it; without them QuartzCore ended SpringBoard ("Invalid indicator name Camera").
     (0x2_2872_aaac, 0xb024_fd08, 0x5280_0000),
     (0x2_2872_aab0, 0xb98d_1108, 0xd65f_03c0),
+    // QuartzCore, query_displays: chronod gave up after 5 s without an answer of the window server, which is slower at a first start.
+    // The same tries go on for 40 s (add x21, x19, x0, lsl #3). After iDroid's cache.go, as are the others below.
+    (0x1_8437_5944, 0x8b13_0015, 0x8b00_0e75),
+    // A photo as wallpaper: PNG and JPEG in the place of HEIC, as in CODE.
+    (0x1_b3f1_729c, 0xd016_1028, 0xb016_5ca8),
+    (0x1_b3f1_72a0, 0xf947_dd08, 0x911a_8108),
+    (0x1_c64f_1c24, 0x900c_e168, 0xf00d_2dc8),
+    (0x1_c64f_1c28, 0xf947_dd08, 0x911a_8108),
+    (0x1_b3ee_3c74, 0x9109_8108, 0x9108_0108),
+    (0x1_b3ee_3e54, 0x9109_8108, 0x9108_0108),
+    // ChronoServices' ImageFormat: PNG for the widgets' icons, as in CODE.
+    (0x1_8bee_b838, 0x5400_0261, 0x1400_0013),
+    (0x1_8bfc_71cc, 0xb500_0248, 0x1400_0012),
+    // FrontBoardServices, _FBSSnapshot: no picture of a window in extended colours, a surface of two planes that stays transparent.
+    (0x1_a84d_3790, 0x1a9f_17e2, 0x5280_0002),
 ];
 
 /// System calls without a trap (fast.rs).

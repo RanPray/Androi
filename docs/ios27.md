@@ -120,7 +120,8 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 - The rewriter must leave the cache's first part alone: it holds the list of libraries and no code. The address of
   `LearnedFeatures.framework` in that list, `0x291c4f000`, reads like an instruction of the A20. Rewritten, it lay below every other
   library, and `dyld` took their classes for its own: Photos, Notes and `maild` looked for their resources there and ended.
-- Open: icons for widgets fail to be written as HEIC.
+- Nothing here encodes HEVC stills: photos as wallpapers and the widgets' icons are kept as PNG or JPEG, as on 18.7.2. A window's
+  picture is taken without extended colours, and `chronod` waits 40 s for the window server, not 5 (`CODE_27` in `cache.rs`).
 - Only in the CI, whose system has no `/System/Library/LinguisticData`: `photoanalysisd` and Screen Time's widget end in `NPNameParser`.
 
 ## In which order
