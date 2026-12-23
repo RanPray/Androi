@@ -52,8 +52,8 @@ impl Screen {
     /// Pixels an inch, on glass as wide as the XR's.
     pub fn ppi(self) -> u32 { 326 * self.w / 828 }
     /// What the device tree's /product says of this screen, where it is not the XR's, by the nearest phone with an island: UIKit takes the shape (the corners, the status
-    /// bar around the camera) from it. After iDroid (GPL-3.0). Without the island too: UIKit has a status bar around a notch only for the
-    /// widths of real iPhones, and a red band for any other; the one around an island fits them all.
+    /// bar around the camera) from it. After iDroid (GPL-3.0). SpringBoard knows an island's place on real iPhones' widths only: any
+    /// other width gets the status bar of a phone with a notch (run/cache.rs, CODE), island or not.
     pub fn product(self) -> Vec<(&'static str, Vec<u32>)> {
         let mut v = vec![];
         if self.scale != 2 { v.push(("artwork-scale-factor", vec![self.scale])); }

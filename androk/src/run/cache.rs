@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 25] = [
+const CODE: [(u64, u32, u32); 27] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -75,6 +75,11 @@ const CODE: [(u64, u32, u32); 25] = [
     // other state SpringBoard also hides the status bar's time.
     (0x1_d896_a43c, 0x3400_00e0, 0x1400_0004),
     (0x1_d881_4bc8, 0xb940_0800, 0x5280_0040),
+    // UIKit: a screen as wide as no iPhone's (display.rs, Interface size) gets no status bar but a red
+    // band with a bug number, _UIStatusBarVisualProvider_Fallback. It gets the one of an iPhone 13
+    // (Split1170_Wide), whose notch leaves the most room beside it: adrp, add of the class.
+    (0x1_8670_6664, 0xd034_0608, 0xd034_06c8),
+    (0x1_8670_6668, 0x9120_a100, 0x9139_c100),
     // libsystem_kernel's mach_absolute_time: the commpage says "no user clock" (a phone's counter
     // is not 24 MHz), so each call would trap. It reads the counter and scales it as
     // commpage::absolute_time does (x3 is the commpage's 0x088; the factors are at SCALE):
