@@ -2,8 +2,7 @@
 
 Androi runs iOS inside an Android app. This page takes you from the APK to the first start.
 
-> iOS boots to its Home Screen on the phone Androi is made on, a Poco F7. The owner
-> also tested it on a Poco F5. Other phones are untested.
+> iOS boots to its Home Screen on the phone Androi is made on, a Poco F7. Other phones are untested.
 > See [Progress](../README.md#progress) for what works.
 
 ## 1. Get the APK

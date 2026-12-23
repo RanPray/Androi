@@ -32,8 +32,8 @@
 - The Weather and News widgets stay empty.
 - No Bluetooth, calls or SMS in iOS.
 - Import IPA only takes apps that are not encrypted.
-- Tested only on the Poco F5 and Poco F7. Other phones may have more problems, above all without an Adreno GPU.
+- Tested only on the Poco F7. Other phones may have more problems, above all without an Adreno GPU.
 
 ### Install
 
-Download **Androi.apk** below and open it. Steps and requirements are in the [README](https://github.com/RanPray/Androi#readme).
+Download **Androi.apk** below and open it. On Android 14 and newer, turn on *Developer options › Disable child process restrictions* before you start iOS. Without it Android stops iOS after a minute or two (*exit code 137*). Steps and requirements are in the [README](https://github.com/RanPray/Androi#readme).
