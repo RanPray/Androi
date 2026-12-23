@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- A page for Safari in the UI test: plays a movie the plain way, then through a media source with the sound
+     and the pictures apart, as YouTube and TikTok do. What happens goes to serve.py's log. -->
+<meta name="viewport" content="width=device-width">
+<style>body{margin:0;font:18px sans-serif}video{display:block;width:100%;height:240px;background:#000}button{display:block;width:100%;height:90px;font-size:28px}</style>
+<video id="v" playsinline></video>
+<button onclick="play('movie.mp4')">MP4</button>
+<button onclick="source('v.mp4','video/mp4; codecs=&quot;avc1.42C01E&quot;','a.mp4','audio/mp4; codecs=&quot;mp4a.40.2&quot;')">H.264 + AAC</button>
+<button onclick="source('v9.mp4','video/mp4; codecs=&quot;vp09.00.30.08&quot;','opus.mp4','audio/mp4; codecs=&quot;opus&quot;')">VP9 + Opus</button>
+<pre id="o"></pre>
+<script>
+const v = document.getElementById('v'), Source = self.ManagedMediaSource || self.MediaSource;
+let what = 'page';
+function say(t) { document.getElementById('o').textContent = t; navigator.sendBeacon('/log', what + ': ' + t); }
+function start(name) { what = name; const p = v.play(); if (p) p.then(() => say('play() ok'), e => say('play() failed: ' + e)); }
+function play(url) { v.srcObject = null; v.src = url; start(url); }
+async function source(vu, vt, au, at) {
+  what = vu;
+  if (!Source) return say('no media source');
+  say('supported: ' + vt + ' ' + Source.isTypeSupported(vt) + ', ' + at + ' ' + Source.isTypeSupported(at));
+  const m = new Source();
+  v.disableRemotePlayback = true;
+  v.src = URL.createObjectURL(m);
+  m.addEventListener('sourceopen', async () => {
+    try {
+      const fill = async (url, type) => {
+        const b = m.addSourceBuffer(type), data = await (await fetch(url)).arrayBuffer();
+        b.addEventListener('error', () => say('buffer error ' + url));
+        b.appendBuffer(data);
+        await new Promise(r => b.addEventListener('updateend', r, { once: true }));
+        say(url + ' buffered ' + (b.buffered.length ? b.buffered.end(0) : 0));
+      };
+      await Promise.all([fill(vu, vt), fill(au, at)]);
+      m.endOfStream();
+    } catch (e) { say('source: ' + e); }
+  }, { once: true });
+  start(vu);
+}
+v.addEventListener('error', () => say('error ' + (v.error && v.error.code + ' ' + v.error.message)));
+for (const e of ['stalled', 'waiting', 'playing', 'ended']) v.addEventListener(e, () => say(e + ' at ' + v.currentTime.toFixed(2)));
+setInterval(() => {
+  if (v.paused) return;
+  const q = v.getVideoPlaybackQuality();
+  say(`${v.currentTime.toFixed(2)} s, ready ${v.readyState}, ${v.videoWidth}x${v.videoHeight}, ${q.totalVideoFrames} frames, ${q.droppedVideoFrames} dropped`);
+}, 2000);
+say('loaded, ' + (Source ? Source.name : 'no media source') + ', ' + navigator.userAgent);
+</script>

@@ -362,7 +362,10 @@ jobs:
           # The test's stand-in for the phone's video encoder, and a movie that another program made.
           command -v ffmpeg || sudo apt-get install -y -q --no-install-recommends ffmpeg > /dev/null
           if [ -n "$DO" ]; then ffmpeg -v error -f lavfi -i testsrc=size=1280x720:rate=30:duration=10 -f lavfi -i sine=440:duration=10 -pix_fmt yuv420p -c:v libx264 -c:a aac \
-            iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0002.MP4; fi
+            iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0002.MP4
+            # hi.com is a page of our own that plays movies as YouTube's does.
+            mkdir -p web ui && tools/webtest/movies.sh web && echo '127.0.0.1 hi.com' | sudo tee -a /etc/hosts
+            sudo python3 tools/webtest/serve.py web 80 > ui/web.log 2> /dev/null & fi
           free -m | sed -n 2p; df -h . | tail -1
           # Writing the core of a crashed process took the machine for seconds.
           sudo sysctl -q -w kernel.core_pattern=core
