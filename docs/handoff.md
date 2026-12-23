@@ -44,7 +44,7 @@ iOS 18.7.2 boots to its Home Screen on the owner's Poco F7 in well under a minut
 
 | Works on the phone | Works in CI, new on the phone | Missing |
 |---|---|---|
-| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps | Internet and Wi-Fi, camera, flashlight, microphone, vibration, motion, IPA import, Sileo with ElleKit, passcode, the power button, a photo as wallpaper, the look for updates | Bluetooth, telephony, video recording, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
+| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps | Internet and Wi-Fi, camera, flashlight, microphone, vibration, motion, IPA import, Sileo with ElleKit, the power button, a photo as wallpaper, the look for updates | Bluetooth, telephony, video recording, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
 
 What is open: `docs/roadmap.md`. The owner decides versions, Releases and pushes to `main`.
 
@@ -196,10 +196,11 @@ each lens iOS runs. After a change in `androcam/`: `./build.sh && cp out/H16ISP.
 | iOS draws all its icons at every start | `iconservicesagent` empties its store unless `com.apple.IconsCache` belongs to `_iconservices` (276); androk said root | `sys.rs`, `icon_store` |
 | Widgets' icons drawn at every start; "Unable to Save Wallpaper" | they are written as HEIC and nothing here encodes HEVC (-12782) | `cache.rs`, `CODE`: PNG or JPEG |
 | Files: "On My iPhone" stays empty | `openbyid_np` (479) was missing: a file by its number | `attrlist.rs`, `find` |
+| Files: a new folder fails, "Couldn't communicate with a helper application" | iOS gives a document an id: `UF_TRACKED` by `FSIOC_CAS_BSDFLAGS`, then `ATTR_CMN_DOCUMENT_ID`; androk had none | `attrlist.rs`, `make_document` |
 | Black screen after a slow start | iOS turns its display off 10 s after the Lock Screen, before the wallpaper came | `ios.rs`, `SBMinimumLockscreenIdleTime` |
 
-**Passcode** (`androk/src/passcode.rs`): the AppleKeyStore calls keybagd and MobileKeyBag make. What is kept is a salted hash and
-the number of wrong tries; it locks the screen, it does not encrypt the files. Settings has "Remove iOS passcode".
+**No passcode in iOS**: the owner does not want one. "Turn Passcode On" does nothing, as LocalAuthentication finds no
+AppleCredentialManager. `androk/src/passcode.rs` answers keybagd's AppleKeyStore calls as a phone without a passcode.
 
 **Power button** (`ios.rs::follow_screen`, `android.rs::front`): the phone's button is iOS's while iOS is in front. iOS's Lock
 Screen stands before Android's only if iOS has a passcode or Android has no lock, never when the phone's screen went off

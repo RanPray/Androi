@@ -242,7 +242,6 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     b.service("IOCoreSurfaceRoot", "IOSurfaceRoot", &[], pf);
     b.service("AppleSEPManager", "AppleSEPManager", &[], pf);
     b.service("AppleKeyStore", "AppleKeyStore", &[], pf);
-    b.service("AppleCredentialManager", "AppleCredentialManager", &[], pf);
     b.service("IOKitDiagnostics", "IOKitDiagnostics", &[], pf);
     b.service("IOUserServer", "IOUserServer", &[], pf);
     // configd names no interface before this one is there, or 300 s have gone by; Settings and
@@ -709,10 +708,6 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         ("AppleKeyStore", 3 | 5 | 7 | 8 | 9 | 15 | 17 | 32 | 35 | 42) => match crate::passcode::call(sel, &scalars) {
             Ok((n, b)) => { if let Some(s) = oscal.first_mut() { *s = n; } obytes = b; }
             Err(e) => return Out::err(e),
-        },
-        ("AppleCredentialManager", _) => match crate::acm::call(sel, &inband, inband_out as usize) {
-            Ok((n, b)) => { if let Some(s) = oscal.first_mut() { *s = n; } obytes = b; }
-            Err(e) => { log(&format!("androk: credential manager {sel}, command {:#x}: {e:#x}", inband.get(4).copied().unwrap_or(0))); return Out::err(e); }
         },
         // aks_wrap_key: no SEP keeps the class keys here; a wrapped key is the key in an
         // envelope (magic 'IDKW', class) that only unwraps as that class (iDroid's way).

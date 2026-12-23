@@ -103,15 +103,10 @@ fn code(at: u64, len: u64) -> Result<Vec<u8>, i32> {
     Ok(unsafe { std::slice::from_raw_parts(at as *const u8, len as usize) }.to_vec())
 }
 
-/// aks_pack_data's items: the count, then each item's length and its bytes, up to a multiple of 4.
-fn packed(b: &[u8], item: usize) -> &[u8] {
-    let mut at = 4;
-    for i in 0.. {
-        let Some(n) = b.get(at..at + 4).map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize) else { break };
-        if i == item { return b.get(at + 4..at + 4 + n).unwrap_or(&[]); }
-        at += 4 + n.next_multiple_of(4);
-    }
-    &[]
+/// aks_pack_data's first item: the count, then each item's length and its bytes.
+fn first_packed(b: &[u8]) -> &[u8] {
+    let n = b.get(4..8).map_or(0, |n| u32::from_le_bytes(n.try_into().unwrap()) as usize);
+    b.get(8..8 + n).unwrap_or(&[])
 }
 
 /// A DER SET of (key, number), as the key store describes its state.
@@ -179,13 +174,8 @@ pub fn call(selector: u32, args: &[u64]) -> Result<(u64, Vec<u8>), i32> {
             let wait = s.until.saturating_sub(now()).div_ceil(1_000_000_000);
             Ok((0, der(&[("ss", s.locked as u64 | 4), ("sls", s.locked as u64), ("sb", wait), ("sfa", s.failed.min(9) as u64)])))
         }
-        // aks_verify_password(bag, flags, packed, length): the passcode, and the context that asks (acm.rs)
-        42 => {
-            let p = code(a(2), a(3))?;
-            check(packed(&p, 0))?;
-            if state().key.set != 0 { crate::acm::prove(packed(&p, 1)); }
-            number(0)
-        }
+        // aks_verify_password(bag, flags, packed, length)
+        42 => { check(first_packed(&code(a(2), a(3))?))?; number(0) }
         _ => Err(BAD_ARGUMENT),
     }
 }
@@ -199,9 +189,8 @@ mod tests {
         assert_eq!(der(&[("sls", 3)]), [0x31, 10, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 3]);
         assert_eq!(der(&[("sls", 1), ("sb", 300)]), [0x31, 20, 0x30, 8, 0x0c, 2, b's', b'b', 0x02, 2, 1, 0x2c, 0x30, 8, 0x0c, 3, b's', b'l', b's', 0x02, 1, 1]);
         assert_eq!(der(&[("sb", 200)])[8..], [0x02, 2, 0, 200]);
-        let two = [2, 0, 0, 0, 3, 0, 0, 0, b'a', b'b', b'c', 0, 1, 0, 0, 0, b'd', 0, 0, 0];
-        assert_eq!([packed(&two, 0), packed(&two, 1), packed(&two, 2)], [&b"abc"[..], b"d", b""]);
-        assert_eq!(packed(&[1, 0, 0, 0, 9, 0, 0, 0, b'a'], 0), b"");
+        assert_eq!(first_packed(&[2, 0, 0, 0, 3, 0, 0, 0, b'a', b'b', b'c', 0, 0, 0, 0, 0]), b"abc");
+        assert_eq!(first_packed(&[1, 0, 0, 0, 9, 0, 0, 0, b'a']), b"");
     }
 
     #[test]
