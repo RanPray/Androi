@@ -130,4 +130,5 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up: done.
 3. New calls and messages as the log asks for them; the lists of services.
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)): the app's part is
-   written, the Home Screen and the first apps appear.
+   written, the Home Screen, Settings, Safari, Photos, Camera, Notes, Mail, Messages, Music, Calendar, Health and the App Store
+   open in the CI. Not yet tried on a phone.
