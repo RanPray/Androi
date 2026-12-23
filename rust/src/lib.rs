@@ -95,6 +95,7 @@ impl App {
     fn resize(&mut self, w: u32, h: u32) {
         let Some(g) = &mut self.gfx else { return };
         let Some(r) = &self.renderer else { return };
+        *ios::PHONE.lock().unwrap() = (w, h);
         g.config.width = w.max(1);
         g.config.height = h.max(1);
         g.surface.configure(&r.device, &g.config);

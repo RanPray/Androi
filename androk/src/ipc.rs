@@ -612,12 +612,12 @@ pub fn idle() -> Vec<Idle> {
         Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended })
     }).collect()
 }
-/// Ends it if it is still idle; a daemon that has a message to read is not.
-pub fn end_idle(p: &Idle) -> bool {
+/// Ends it if it is still idle; a daemon that has a message to read is not, unless `force`.
+pub fn end_idle(p: &Idle, force: bool) -> bool {
     let _g = lock();
     let Some(t) = k().tasks.iter().position(|t| t.used != 0 && t.pid == p.pid) else { return false };
     if idle_since(&k().tasks[t]) != Some((p.since, p.suspended)) { return false; }
-    if !p.suspended && k().ports.iter().any(|q| q.used != 0 && q.recv_task == t as i32 && q.kobj == Kobj::None && q.count != 0) { return false; }
+    if !p.suspended && !force && k().ports.iter().any(|q| q.used != 0 && q.recv_task == t as i32 && q.kobj == Kobj::None && q.count != 0) { return false; }
     // With the lock held, so it does not end with a kernel table half changed; what runs of it
     // stops within microseconds.
     unsafe { libc::kill(p.pid, libc::SIGKILL); libc::usleep(100); }

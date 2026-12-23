@@ -228,11 +228,32 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Quality(usize), Size(usize), DriverMode, None }
+pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
+
+/// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick { Size, Quality, Island }
+impl Pick {
+    fn file(self) -> &'static str { ["size", "quality", "island"][self as usize] }
+    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island"][self as usize] }
+    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera."][self as usize] }
+    fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island() } }
+    /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
+    fn choices(self) -> Vec<(usize, String, String)> {
+        let pixels = |q, p| { let (w, h, scale) = crate::ios::sizes(q, p); format!("{}×{}", w * scale, h * scale) };
+        let q = crate::ios::quality();
+        match self {
+            Pick::Size => crate::ios::POINTS.iter().map(|&p| (p, if p == 0 { format!("Auto · {} pt", crate::ios::sizes(q, 0).0) } else { format!("{p} pt wide") }, pixels(q, p))).collect(),
+            Pick::Quality => ["2× · no blur", "2×", "3×"].iter().enumerate().map(|(i, l)| (i, l.to_string(), pixels(i, crate::ios::points()))).collect(),
+            Pick::Island => ["Off", "With Live Activities", "Always"].iter().enumerate().map(|(i, l)| (i, l.to_string(), String::new())).collect(),
+        }
+    }
+    fn value(self) -> String { let now = self.now(); self.choices().into_iter().find(|c| c.0 == now).map(|c| c.1).unwrap_or_default() }
+}
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -248,13 +269,12 @@ pub enum Screen { Setup(u8), Main, Boot, Panel }
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 6] = [
+pub const TOGGLES: [(&str, &str, &str); 5] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera": older versions saved that as off while the switch did nothing.
     ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
-    ("island", "Dynamic Island", "Around the camera, from the next start of iOS"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
 ];
 /// The last switch: with Sileo, not with the display.
@@ -345,7 +365,7 @@ impl Ui {
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, crate::camera::by_default(), false, false, false],
+            toggles: [true, true, crate::camera::by_default(), false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -607,6 +627,7 @@ impl Ui {
     fn run(&mut self, c: Confirm) {
         log::info!("confirmed {c:?}");
         match c {
+            Confirm::Pick(_) => {} // its rows act themselves
             Confirm::Limit => self.act(Action::LiftLimit),
             Confirm::RemoveFirmware | Confirm::CancelDownload => {
                 #[cfg(target_os = "android")]
@@ -744,16 +765,13 @@ impl Ui {
                 let next = if crate::ios::running() { " from the next start" } else { "" };
                 self.toast(&format!("iOS at {hz} Hz{next}{}", match hz { 30 => ": for slow phones", 120 => ": for fast phones", _ => "" }));
             },
-            Action::Quality(n) => if n != crate::ios::quality() {
-                crate::ios::choose("quality", n);
-                let next = if crate::ios::running() { " from the next start" } else { "" };
-                self.toast(&format!("{}{next}", ["Low: no blur, less heat", "Medium: as an iPhone XR", "High: sharper, more work for the GPU"][n]));
-            },
-            Action::Size(n) => if n != crate::ios::size() {
-                crate::ios::choose("size", n);
-                let next = if crate::ios::running() { " from the next start" } else { "" };
-                self.toast(&format!("{}{next}", ["Smaller: more fits on the screen", "Medium", "Larger, and less work for the GPU"][n]));
-            },
+            Action::Pick(p) => self.ask(Confirm::Pick(p)),
+            Action::Choose(p, n) => {
+                self.act(Action::CloseDialog);
+                if n == p.now() { return; }
+                crate::ios::choose(p.file(), n);
+                self.toast(if crate::ios::running() { "Saved, for the next start of iOS" } else { "Saved" });
+            }
             Action::Smooth(n) => if n != crate::ios::smooth() {
                 crate::ios::set_smooth(n);
                 let next = if crate::ios::running() { " from the next start" } else { "" };
@@ -1431,10 +1449,9 @@ impl Ui {
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
         let mut rows = vec![Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
-        let mut three = |ic, title, labels: [&str; 3], now: usize, a: fn(usize) -> Action|
-            rows.push(Row::Choice(ic, title, labels.iter().zip(0..).map(|(l, i)| (l.to_string(), i == now, a(i))).collect()));
-        three("monitor-smartphone", "Render quality", ["Low", "Med", "High"], crate::ios::quality(), Action::Quality);
-        three("smartphone", "Interface size", ["S", "M", "L"], crate::ios::size(), Action::Size);
+        for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island)] {
+            rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
+        }
         // Only the GPU's frames are paced.
         if !crate::ios::cpu_chosen() {
             let n = crate::ios::smooth();
@@ -1542,6 +1559,7 @@ impl Ui {
     /// iOS 27 alert: scales 1.2 -> 1 while fading in over 0.404 s; dismissal only fades.
     fn dialog(&mut self, d: &mut Draw) {
         let k = self.dlg.value().clamp(0.0, 1.0);
+        if let Confirm::Pick(p) = self.shown { return self.picker(d, p, k); }
         let newer = format!("Androi {} is out", self.newer);
         let (no, no_act, main) = match self.shown {
             Confirm::Update => ("Later", Action::CloseDialog, GREEN),
@@ -1549,6 +1567,7 @@ impl Ui {
             _ => ("Cancel", Action::CloseDialog, RED),
         };
         let (title, msg, yes) = match self.shown {
+            Confirm::Pick(_) => unreachable!(),
             Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
             Confirm::Limit => ("Android would stop iOS", "This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.", "Show how"),
             Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
@@ -1591,6 +1610,39 @@ impl Ui {
             let st = if i == 1 { GlassStyle::tinted(main, 0.3) } else { GlassStyle::tinted(0xFFFFFF, 0.1) };
             d.glass_top(bcx - bw * g / 2.0, bcy - 23.0 * g, bw * g, 46.0 * g, 23.0 * g, GlassStyle { press: p.clamp(0.0, 1.0), ..st });
             d.text_center(Layer::Top, bcx, bcy - 9.5 * sc, 15.5 * sc, FontW::Bold, rgba(c, 1.0), label);
+        }
+        d.top_alpha = ta;
+    }
+
+    /// The same alert with a list to choose from.
+    fn picker(&mut self, d: &mut Draw, p: Pick, k: f32) {
+        const ROW: f32 = 46.0;
+        let (list, now) = (p.choices(), p.now());
+        if self.confirm.is_some() { self.hits.clear(); self.hit(0.0, 0.0, self.w, self.h, Action::CloseDialog); }
+        d.rect(Layer::TopUnder, 0.0, 0.0, self.w, self.h, 0.0, rgba(0x000000, 0.45 * k));
+        let sc = self.dlg_scale.value();
+        let (w, h) = ((self.w - 48.0).min(340.0), 92.0 + ROW * list.len() as f32);
+        let (cx, cy) = (self.w / 2.0, self.h / 2.0);
+        let at = |x: f32, y: f32| (cx + (x - w / 2.0) * sc, cy + (y - h / 2.0) * sc); // from the panel's corner
+        let ta = d.top_alpha;
+        d.top_alpha = k;
+        let (x0, y0) = at(0.0, 0.0);
+        d.glass_top(x0, y0, w * sc, h * sc, 32.0 * sc, GlassStyle { frost: 1.0, ..GlassStyle::tinted(0x1C1C1E, 0.96) });
+        d.text_center(Layer::Top, cx, at(0.0, 20.0).1, 17.0 * sc, FontW::Bold, rgba(INK, 1.0), p.title());
+        d.text_center(Layer::Top, cx, at(0.0, 46.0).1, 14.0 * sc, FontW::Medium, rgba(MUTED, 1.0), p.note());
+        for (i, (n, label, px)) in list.iter().enumerate() {
+            let (a, y) = (Action::Choose(p, *n), 78.0 + ROW * i as f32);
+            if self.confirm.is_some() { let (hx, hy) = at(0.0, y); self.hit(hx, hy, w * sc, ROW * sc, a); }
+            let held = self.pressed(a).clamp(0.0, 1.0);
+            let (rx, ry) = at(10.0, y + 1.0);
+            if held > 0.01 { d.rect(Layer::Top, rx, ry, (w - 20.0) * sc, (ROW - 2.0) * sc, 14.0 * sc, rgba(0xFFFFFF, 0.08 * held)); }
+            let on = *n == now;
+            let (tx, ty) = at(24.0, y + 13.0);
+            d.text(Layer::Top, tx, ty, 16.0 * sc, if on { FontW::Bold } else { FontW::Medium }, rgba(INK, 1.0), label);
+            let (ex, _) = at(w - 56.0, 0.0);
+            let pw = d.measure(14.0 * sc, FontW::Medium, px);
+            d.text(Layer::Top, ex - pw, ty + 1.0 * sc, 14.0 * sc, FontW::Medium, rgba(MUTED, 1.0), px);
+            if on { d.icon(Layer::Top, "check", at(w - 44.0, 0.0).0, ty, 20.0 * sc, rgba(GREEN, 1.0)); }
         }
         d.top_alpha = ta;
     }

@@ -38,21 +38,22 @@ impl Waits {
 
 /// Which idle programs end now. Suspended ones past the 16 (4 while memory is short) used last always do: with none
 /// ending, every widget and intents extension of a boot stayed until the task table was full. Daemons without work
-/// only while memory is short, the largest first, a few at a time. None within its first 10 s: it may be wanted again.
+/// only while memory is short, the largest first. None within its first 10 s: it may be wanted again.
 /// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
 /// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
+/// The wallpaper's program goes late too: each look at the Lock Screen wants it, and it is slow to start.
 fn ending(mut idle: Vec<Idle>, now: u64, short: bool, waits: &Waits, size: impl Fn(i32) -> u64) -> Vec<Idle> {
     let kept = if short { 4 } else { 16 };
     let extra = idle.iter().filter(|p| p.suspended).count().saturating_sub(kept);
     idle.retain(|p| now.saturating_sub(p.since) >= 10);
     let (mut out, mut daemons): (Vec<_>, Vec<_>) = idle.into_iter().partition(|p| p.suspended);
-    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
+    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") || exe.ends_with("PosterExtension") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
     out.sort_by_key(|p| (rank(&p.exe), p.since));
     out.truncate(extra);
     if short {
         daemons.retain(|p| waits.over(&p.exe, now));
         daemons.sort_by_cached_key(|p| std::cmp::Reverse(size(p.pid)));
-        out.extend(daemons.into_iter().take(8));
+        out.extend(daemons);
     }
     out
 }
@@ -71,14 +72,27 @@ fn ticks(pid: i32) -> Option<(String, u64)> {
     Some((head.split_once('(')?.1.into(), f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?))
 }
 
+/// Daemons that end in one second at most: what they were for may start others.
+const AT_ONCE: u32 = 8;
+
 pub fn run() {
     let (mut waits, mut used, mut told) = (Waits::default(), HashMap::new(), ipc::monotonic().as_secs());
+    let mut held: HashMap<(i32, u64), u64> = HashMap::new(); // since when one is kept for a message it has not read
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let (now, m) = (ipc::monotonic().as_secs(), Memory::now());
-        for p in ending(ipc::idle(), now, m.short(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
-            if !ipc::end_idle(&p) { continue; }
-            if !p.suspended { waits.ended(&p.exe, now); }
+        let idle = ipc::idle();
+        held.retain(|k, _| idle.iter().any(|p| (p.pid, p.since) == *k));
+        let mut daemons = 0;
+        for p in ending(idle, now, m.short(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
+            // One that leaves a message for 10 s never reads it: launchd starts it again for that if it matters.
+            let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
+            if !ipc::end_idle(&p, force) { held.entry((p.pid, p.since)).or_insert(now); continue; }
+            if !p.suspended {
+                waits.ended(&p.exe, now);
+                daemons += 1;
+                if daemons == AT_ONCE { break; }
+            }
             ipc::say(&format!("androk: jetsam: pid {}, {} for {} s, ends with {} MB free: {}", p.pid, if p.suspended { "suspended" } else { "without work" }, now - p.since, m.free, p.exe));
         }
         if now - told >= 30 { report(&m, now - told, &mut used); told = now; }
@@ -148,7 +162,7 @@ mod tests {
         let idle: Vec<Idle> = (1..=10).map(|i| p(i, 50, &format!("/usr/libexec/d{i}"), false)).chain([p(99, 95, "/usr/libexec/new", false)]).collect();
         let mut waits = Waits::default();
         assert_eq!(pids(&idle, false, &waits), Vec::<i32>::new());
-        assert_eq!(pids(&idle, true, &waits), [10, 9, 8, 7, 6, 5, 4, 3]); // the largest first
+        assert_eq!(pids(&idle, true, &waits), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]); // the largest first
         waits.ended("/usr/libexec/d10", 85);
         assert_eq!(pids(&idle, true, &waits)[0], 9);
     }

@@ -42,25 +42,25 @@ fn parse(s: &str) -> Option<Screen> {
     let (px, scale) = size.split_once('@')?;
     let (w, h) = px.split_once('x')?;
     let s = Screen { w: w.parse().ok()?, h: h.parse().ok()?, scale: scale.parse().ok()?, island };
-    ((2..=3).contains(&s.scale) && (640..=1440).contains(&s.w) && (1136..=3200).contains(&s.h)).then_some(s)
+    ((2..=3).contains(&s.scale) && (640..=1600).contains(&s.w) && (1136..=3700).contains(&s.h)).then_some(s)
 }
 
-/// iPhones by their screens: points wide and high, artwork-device-subtype, the corners' radius in half points.
-const SHAPES: [(u32, u32, u32, u32); 5] = [(375, 812, 2436, 78), (428, 926, 2778, 107), (393, 852, 2556, 110), (402, 874, 2622, 124), (440, 956, 2868, 124)];
+/// The iPhones with an island this iOS knows: points wide and high, artwork-device-subtype, the corners' radius in points.
+const ISLANDS: [(u32, u32, u32, u32); 4] = [(393, 852, 2556, 55), (402, 874, 2622, 62), (430, 932, 2796, 55), (440, 956, 2868, 62)];
 
 impl Screen {
     /// Pixels an inch, on glass as wide as the XR's.
     pub fn ppi(self) -> u32 { 326 * self.w / 828 }
-    /// What the device tree's /product says of this screen, where it is not the XR's: UIKit takes the shape (the corners, the status
+    /// What the device tree's /product says of this screen, where it is not the XR's, by the nearest phone with an island: UIKit takes the shape (the corners, the status
     /// bar around the camera) from it. After iDroid (GPL-3.0), whose name for the island is that of iOS 27; iOS 18.7.2 has this one.
     pub fn product(self) -> Vec<(&'static str, Vec<u32>)> {
         let mut v = vec![];
-        if let Some(&(.., subtype, corner)) = SHAPES.iter().find(|s| (s.0, s.1) == (self.w / self.scale, self.h / self.scale)) {
-            v.push(("artwork-device-subtype", vec![subtype]));
-            v.push(("display-corner-radius", vec![corner * self.scale / 2, self.scale]));
-        }
         if self.scale != 2 { v.push(("artwork-scale-factor", vec![self.scale])); }
-        if self.island { v.push(("Zg7DduDoSCy6vY6mhy3n2w", vec![1])); }
+        if self.island {
+            let away = |s: &(u32, u32, u32, u32)| s.0.abs_diff(self.w / self.scale).pow(2) + s.1.abs_diff(self.h / self.scale).pow(2);
+            let &(.., subtype, corner) = ISLANDS.iter().min_by_key(|s| away(s)).unwrap();
+            v.extend([("Zg7DduDoSCy6vY6mhy3n2w", vec![1]), ("artwork-device-subtype", vec![subtype]), ("display-corner-radius", vec![corner * self.scale, self.scale])]);
+        }
         v
     }
 }
@@ -363,7 +363,8 @@ mod tests {
     fn the_screen_is_the_chosen_one() {
         let s = parse("786x1704@2 island").unwrap();
         assert_eq!((s, s.ppi()), (Screen { w: 786, h: 1704, scale: 2, island: true }, 309));
-        assert_eq!(s.product(), [("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![110, 2]), ("Zg7DduDoSCy6vY6mhy3n2w", vec![1])]);
+        assert_eq!(s.product(), [("Zg7DduDoSCy6vY6mhy3n2w", vec![1]), ("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![110, 2])]);
+        assert_eq!(parse("1242x2760@3 island").unwrap().product()[2], ("artwork-device-subtype", vec![2796]));
         let xr = Screen { w: 828, h: 1792, scale: 2, island: false };
         assert_eq!((parse("828x1792@2"), xr.product(), xr.ppi()), (Some(xr), vec![], 326));
         assert_eq!(parse("1242x2688@3").unwrap().product(), [("artwork-scale-factor", vec![3])]);

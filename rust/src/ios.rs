@@ -148,7 +148,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -250,8 +250,8 @@ fn first_boot_done(root: &std::path::Path) {
     // And a Lock Screen that stays lit for 30 s: iOS's 10 s can end before a first start has drawn its wallpaper.
     let managed = root.join("private/var/Managed Preferences/mobile");
     ok &= std::fs::create_dir_all(&managed).is_ok();
-    // An iPhone's display itself blackens the island while it is empty: here iOS draws it.
-    let island = if screen().ends_with("island") { "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>" } else { "" };
+    // An iPhone's display itself blackens the island while it is empty: for "always" iOS draws it.
+    let island = if screen().ends_with("island") && island() != 1 { "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>" } else { "" };
     ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist(&format!("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>{island}"))).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // Always: a boot that stopped half way may have left DataMigrator's own record.
@@ -477,21 +477,39 @@ pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth"
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
 
 /// How sharp iOS draws (Settings, file data/quality): 0 two pixels a point and no blur, 1 two, 2 three.
-pub fn quality() -> usize { choice("quality") }
-/// How large iOS draws things (Settings, file data/size): 0 small to 2 large.
-pub fn size() -> usize { choice("size") }
-fn choice(file: &str) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).filter(|n| *n < 3).unwrap_or(1) }
+pub fn quality() -> usize { choice("quality", 1).min(2) }
+/// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always.
+pub fn island() -> usize { choice("island", 0).min(2) }
+/// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
+pub fn points() -> usize { choice("size", 0) }
+pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
+fn choice(file: &str, unset: usize) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(unset) }
 pub fn choose(file: &str, n: usize) { let _ = std::fs::write(crate::data_dir().join(file), n.to_string()); }
 
-/// iOS's screen for androk and the GPU host: "<pixels>x<pixels>@<pixels a point>", with " island" for a Dynamic Island.
-/// Its points are always an iPhone's own, the only layouts iOS is made for.
-fn screen() -> String {
-    std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| screen_of(quality(), size(), setting("island", false)))
-}
-fn screen_of(quality: usize, size: usize, island: bool) -> String {
-    let (w, h) = if island { [(440, 956), (402, 874), (393, 852)] } else { [(428, 926), (414, 896), (375, 812)] }[size];
+/// The app's window in pixels: iOS's screen takes its shape.
+pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+/// iOS's screen in points and the pixels of a point, for these choices. After iDroid's PhoneDisplay (GPL-3.0): an iPhone's own shape
+/// where the window's is no phone's (tablets, unfolded ones).
+pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) { fit(quality, points, *PHONE.lock().unwrap()) }
+fn fit(quality: usize, points: usize, (w, h): (u32, u32)) -> (u32, u32, u32) {
+    const XR: f32 = 896.0 / 414.0;
     let scale = if quality == 2 { 3 } else { 2 };
-    format!("{}x{}@{scale}{}", w * scale, h * scale, if island { " island" } else { "" })
+    let (short, long) = (w.min(h), w.max(h));
+    let shape = long as f32 / short.max(1) as f32;
+    let phone = (XR..=21.0 / 9.0).contains(&shape);
+    let wide = if POINTS[1..].contains(&points) { points }
+        else if phone { *POINTS[1..].iter().filter(|p| **p <= 414 && **p as u32 * scale <= short).max().unwrap_or(&POINTS[1]) }
+        else { 414 } as u32;
+    (wide, 2 * (wide as f32 * if phone { shape } else { XR } / 2.0).round() as u32, scale)
+}
+
+/// The same for androk and the GPU host: "<pixels>x<pixels>@<pixels a point>", with " island" for a Dynamic Island. CI says its own.
+fn screen() -> String {
+    std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        let (w, h, scale) = sizes(quality(), points());
+        format!("{}x{}@{scale}{}", w * scale, h * scale, if island() > 0 { " island" } else { "" })
+    })
 }
 
 /// Makes iOS see another screen than at its last start: MobileGestalt keeps its answers, the screen's size among them, until a new iOS
@@ -926,8 +944,9 @@ mod tests {
 
     #[test]
     fn another_screen_drops_what_ios_kept_of_the_last() {
-        assert_eq!(super::screen_of(1, 1, false), "828x1792@2"); // the XR's own
-        assert_eq!((super::screen_of(0, 2, true), super::screen_of(2, 0, false)), ("786x1704@2 island".into(), "1284x2778@3".into()));
+        assert_eq!((super::fit(1, 0, (0, 0)), super::fit(1, 0, (1600, 2560))), ((414, 896, 2), (414, 896, 2))); // the XR's own
+        assert_eq!((super::fit(1, 0, (1080, 2400)), super::fit(2, 0, (1080, 2400)), super::fit(2, 0, (1220, 2712))), ((414, 920, 2), (360, 800, 3), (390, 866, 3)));
+        assert_eq!((super::fit(0, 320, (1080, 2400)), super::fit(1, 7, (720, 1600))), ((320, 712, 2), (360, 800, 2)));
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
         let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
         let prefs = root.join("private/var/mobile/Library/Preferences");
