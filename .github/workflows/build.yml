@@ -35,10 +35,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       # One key for every build, as iDroid has it: Android installs an update only over an app with the same key.
+      # Gradle takes it from ANDROID_USER_HOME; without that it looked in a folder of the runner's and made a new one.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
         run: |
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE" ]; then mkdir -p ~/.android && base64 -d <<< "$KEYSTORE" > ~/.android/debug.keystore
           else echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run, so this APK does not install over another"; fi
 
@@ -135,6 +137,13 @@ jobs:
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk out/Androi.apk
           ls -la out
+
+      - name: The APK has the project's key
+        run: |
+          # Signed with any other, it could never be updated.
+          K=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sha256sum | cut -d' ' -f1)
+          C=$("$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs out/Androi.apk | grep -o 'certificate SHA-256 digest: .*' | cut -d' ' -f4)
+          echo "key $K, APK $C"; [ "$K" = "$C" ]
 
       - uses: actions/upload-artifact@v4
         with:

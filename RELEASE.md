@@ -154,7 +154,7 @@ download anything. More: [Phones](https://github.com/RanPray/Androi/blob/main/do
 6. Tap **Start iOS**.
 
 **If an older build of Androi is installed** and Android says *App not installed* or *conflicts with an existing
-package*: builds from before 23 December 2026 each had their own signature. Uninstall Androi once, which removes
+package*: the test builds before this release each had their own signature. Uninstall Androi once, which removes
 iOS too, and install this one. From now on updates go over the old version and keep iOS.
 
 ## The first start

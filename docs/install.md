@@ -79,7 +79,7 @@ notification. **Settings › Check for updates** asks at once. **Download** open
 Install the new APK over the old one: iOS, your apps and settings stay.
 
 If Android says that the app is *not installed* or that it *conflicts with an existing package*, the
-two APKs have different signatures: builds from before 23 December 2026 each had their own. Uninstall
+two APKs have different signatures: the test builds before release 0.1 each had their own. Uninstall
 Androi once, which removes iOS too, and install the new one.
 
 ## Something went wrong
