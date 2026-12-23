@@ -15,6 +15,7 @@ steps.txt has the frame rates and crashes from androk's log.
 import array
 import collections
 import glob
+import gzip
 import math
 import os
 import re
@@ -700,15 +701,21 @@ def time_zone(name):
 
 
 def memory(n):
-    """b<n>-memory.txt: the programs' own memory (changed pages, in RAM or swapped out) by the kind of mapping, in all and for the largest."""
+    """b<n>-memory.txt: the programs' own memory (changed pages, in RAM or swapped out) by the kind of mapping, in all and for the largest.
+    b<n>-cache-pages.txt.gz: each page of the shared cache some program changed, and how many did."""
     androk = os.path.realpath(ANDROK)
-    kinds, programs = {}, []
+    exe = {}
+    for l in open(os.path.join(OUT, f"boot{n}.log"), errors="replace"):
+        if m := re.match(r"\[(\d+)\] androk [\d.]+: (/.*?) \(LSE", l):
+            exe[m[1]] = m[2]
+    kinds, programs, changed = {}, [], collections.Counter()
+    page = os.sysconf("SC_PAGE_SIZE")
     for d in glob.glob("/proc/[0-9]*"):
         try:
             if os.path.realpath(f"{d}/exe") != androk:
                 continue
-            name = open(f"{d}/cmdline").read().split("\0")
             text = open(f"{d}/smaps").read()
+            pages = open(f"{d}/pagemap", "rb")
         except OSError:
             continue
         mine, kind = {}, None
@@ -719,6 +726,10 @@ def memory(n):
                 file = f[5] if len(f) > 5 else ""
                 if 0x180000000 <= at < 0x300000000:
                     kind = "shared cache " + ("code" if "x" in f[1] else "data")
+                    pages.seek(at // page * 8)
+                    for i, (e,) in enumerate(struct.iter_unpack("<Q", pages.read((end - at) // page * 8))):
+                        if e >> 62 and not e >> 61 & 1:  # in RAM or swapped out, and no longer the file's
+                            changed[at + i * page] += 1
                 elif "memfd" in file or "/dev/shm" in file:
                     kind = "shared arena"
                 elif file.startswith("["):
@@ -731,13 +742,16 @@ def memory(n):
                 mine[kind] = mine.get(kind, 0) + int(f[1])
         for k, v in mine.items():
             kinds[k] = kinds.get(k, 0) + v
-        programs.append((sum(mine.values()), next((a for a in name if a.startswith("/") and os.path.realpath(a) not in (androk, os.path.realpath(ROOT))), " ".join(name))[-60:], mine))
+        programs.append((sum(mine.values()), exe.get(os.path.basename(d), "androk")[-60:], mine))
     programs.sort(key=lambda p: -p[0])
     mb = lambda d: ", ".join(f"{k} {v / 1024:.1f}" for k, v in sorted(d.items(), key=lambda x: -x[1]) if v > 99)
     with open(os.path.join(OUT, f"b{n}-memory.txt"), "w") as f:
         print(f"{len(programs)} programs, {sum(p[0] for p in programs) / 1024:.0f} MB: {mb(kinds)}", file=f)
         for total, name, mine in programs:
             print(f"{total / 1024:7.1f}  {name}: {mb(mine)}", file=f)
+    with gzip.open(os.path.join(OUT, f"b{n}-cache-pages.txt.gz"), "wt") as f:
+        for at, times in sorted(changed.items()):
+            print(f"{at:x} {times}", file=f)
 
 
 def main():
@@ -830,6 +844,7 @@ def main():
             memory(n)
             stop(p)
             kept(n)
+            report("start")
             for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):
                 shutil.copy(f, f"{OUT}/b{n}-{os.path.basename(f)}")
             host, HOST = HOST, None
@@ -837,8 +852,6 @@ def main():
                 host.terminate()
                 host.wait()
         told(n)
-        if n == 1:
-            report("start")
         report("pages")
         report_sleeps("unlock")
         report_sleeps("pages")
