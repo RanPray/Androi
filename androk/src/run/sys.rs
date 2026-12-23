@@ -752,10 +752,17 @@ fn i64v(v: i64) -> Vec<u8> { v.to_le_bytes().to_vec() }
 fn ncpu() -> i32 { unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) as i32 } }
 fn memsize() -> i64 { unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as i64 * libc::sysconf(libc::_SC_PAGESIZE) as i64 } }
 /// The host's boot time as a Darwin timeval (seconds, microseconds).
-fn boottime() -> Vec<u8> {
+fn boottime() -> Vec<u8> { since_boot(0) }
+fn since_boot(later: i64) -> Vec<u8> {
     let t = |c| { let mut ts: libc::timespec = unsafe { std::mem::zeroed() }; unsafe { libc::clock_gettime(c, &mut ts) }; ts.tv_sec as i64 * 1_000_000 + ts.tv_nsec as i64 / 1000 };
-    let us = t(libc::CLOCK_REALTIME) - t(libc::CLOCK_BOOTTIME);
+    let us = t(libc::CLOCK_REALTIME) - t(libc::CLOCK_BOOTTIME) + later;
     [us / 1_000_000, us % 1_000_000].iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+/// When a process (the host's pid) started, as a timeval. Without it YouTube takes itself for as old as 1970.
+fn start_time(host: i32) -> Option<Vec<u8>> {
+    let stat = std::fs::read_to_string(format!("/proc/{host}/stat")).ok()?;
+    let ticks: i64 = stat.rsplit(')').next()?.split_whitespace().nth(19)?.parse().ok()?;
+    Some(since_boot(ticks * 1_000_000 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as i64))
 }
 fn hwcap(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP) } & bit != 0) as i32 }
 fn hwcap2(bit: u64) -> i32 { (unsafe { libc::getauxval(libc::AT_HWCAP2) } & bit != 0) as i32 }
@@ -1886,6 +1893,7 @@ fn kinfo_proc(p: u32) -> Vec<u8> {
     let me = (p == pid()).then(|| { let (u, g) = ipc::creds(); (p, ppid(), u, g, unsafe { (*std::ptr::addr_of!(EXE)).clone() }) });
     let Some((p, pp, uid, gid, exe)) = me.or_else(|| proc_of(p)) else { return Vec::new() };
     let mut b = vec![0u8; 648];
+    if let Some(t) = start_time(host_pid(p as i32)) { b[..16].copy_from_slice(&t); }
     let mut w = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
     w(32, 4); // P_LP64
     w(40, p);
@@ -1942,6 +1950,7 @@ fn proc_info(a: [u64; 8]) -> R {
         let n = name.len().min(31);
         b[64..64 + n].copy_from_slice(&name[..n]);
         w(b, 100, me);
+        if let Some(t) = start_time(host_pid(me as i32)) { b[120..136].copy_from_slice(&t); }
     };
     match (a[0], a[2]) {
         (1, _) => { // LISTPIDS: every live process
@@ -2179,6 +2188,14 @@ mod call_tests {
         let mut last = 7u64;
         super::bsd(54, [fd as u64, 0x4008_7367, &mut last as *mut u64 as u64, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(last, 0);
+    }
+
+    #[test]
+    fn a_program_knows_when_it_started() {
+        let started = super::start_time(std::process::id() as i32).unwrap();
+        let word = |i: usize| i64::from_le_bytes(started[i..i + 8].try_into().unwrap());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!((now - 600..=now + 1).contains(&word(0)) && (0..1_000_000).contains(&word(8)), "{started:?} at {now}");
     }
 
     #[test]
