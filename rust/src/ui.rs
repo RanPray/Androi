@@ -228,11 +228,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo }
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -248,13 +248,16 @@ pub enum Screen { Setup(u8), Main, Boot, Panel }
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 4] = [
+pub const TOGGLES: [(&str, &str, &str); 5] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera": older versions saved that as off while the switch did nothing.
     ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
+    ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
 ];
+/// The last switch: with Sileo, not with the display.
+const TWEAKS: usize = TOGGLES.len() - 1;
 
 pub struct Ui {
     pub w: f32,
@@ -338,7 +341,7 @@ impl Ui {
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, crate::camera::by_default(), false],
+            toggles: [true, true, crate::camera::by_default(), false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -436,8 +439,9 @@ impl Ui {
         if crate::ios::take_cpu_notice() { self.toast = Some(("GPU not available: iOS runs on the CPU, slower".into(), 5.0)); }
         let importing = crate::ipa::busy();
         if let Some(n) = crate::ipa::take_news() { self.toast = Some((n, if importing { 60.0 } else { 5.0 })); }
+        if let Some(n) = crate::sileo::take_news() { self.toast = Some((n, 5.0)); }
         self.time += dt;
-        let mut moving = importing | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
+        let mut moving = importing | crate::sileo::step().is_some() | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
         moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);
         if self.trans.x >= 0.999 { self.prev = None; }
         // Lens lift: held at least 0.22 s, and dropped only once the lens is near its slot.
@@ -594,6 +598,11 @@ impl Ui {
                 let _ = std::fs::remove_dir_all(crate::data_dir().join("driver"));
                 self.toast("GPU driver removed");
             }
+            Confirm::InstallSileo => {
+                #[cfg(target_os = "android")]
+                if let Some(d) = crate::android::native_dir() { crate::sileo::install(std::path::PathBuf::from(d).join("libandrok.so"), crate::android::fetch_file); }
+            }
+            Confirm::RemoveSileo => crate::sileo::remove(),
             Confirm::NewSerial => {
                 let mut x = (self.time.to_bits() as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5;
                 let abc = b"ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
@@ -658,7 +667,7 @@ impl Ui {
             Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
                 let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();
-                let summary = format!("Androi {} build {}\nFirmware: {:?}\n{}", env!("CARGO_PKG_VERSION"), option_env!("GITHUB_SHA").unwrap_or("local"), self.fw, rows.join("\n"));
+                let summary = format!("Androi {} build {}\nFirmware: {:?}\n{}", crate::VERSION, option_env!("GITHUB_SHA").unwrap_or("local"), self.fw, rows.join("\n"));
                 #[cfg(target_os = "android")]
                 crate::android::share_logs(&summary);
                 #[cfg(not(target_os = "android"))]
@@ -673,6 +682,10 @@ impl Ui {
                 if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
                 #[cfg(target_os = "android")]
                 crate::android::pick_ipa();
+            }
+            Action::Sileo => {
+                if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                if crate::sileo::step().is_none() { self.ask(if crate::sileo::on() { Confirm::RemoveSileo } else { Confirm::InstallSileo }); }
             }
             // Android tells the name only to apps that may know where the phone is.
             Action::WifiName => if wifi_named() { self.toast("iOS shows your Wi-Fi's own name"); } else {
@@ -858,11 +871,13 @@ impl Ui {
         y = self.group(d, x, y, w, "GPU", &gpu);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        let sileo = self.sileo_rows();
+        y = self.group(d, x, y, w, "SILEO", &sileo);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
-        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", env!("CARGO_PKG_VERSION")));
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", crate::VERSION));
         self.end_page(PAGE_PANEL, y + 30.0 + sy);
     }
 
@@ -1328,6 +1343,8 @@ impl Ui {
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
         let gpu = self.gpu_rows();
         y = self.group(d, x, y, w, "GPU", &gpu);
+        let sileo = self.sileo_rows();
+        y = self.group(d, x, y, w, "SILEO", &sileo);
         y = self.group(d, x, y, w, "FIRMWARE", &[
             Row::Value("file-up", "Import IPSW", String::new(), Action::Import),
             Row::Danger("trash-2", "Remove firmware", Action::DeleteFirmware),
@@ -1337,7 +1354,7 @@ impl Ui {
             Row::Value("refresh-cw", "Run setup again", String::new(), Action::RedoSetup),
             Row::Value("github", "Source code", "GitHub".into(), Action::Source),
         ]);
-        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", env!("CARGO_PKG_VERSION")));
+        d.text_center(Layer::Scene, self.w / 2.0, y + 4.0, 12.5, FontW::Medium, rgba(MUTED, 0.85), &format!("Androi {} · GPL-3.0", crate::VERSION));
         self.end_page(2, y + 30.0 + sy);
     }
 
@@ -1349,8 +1366,14 @@ impl Ui {
             let n = crate::ios::smooth();
             rows.push(Row::Choice("layers", "Smooth frames", ["Off", "1", "2"].iter().zip(0..).map(|(l, i)| (l.to_string(), i == n, Action::Smooth(i))).collect()));
         }
-        rows.extend(TOGGLES.iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
+        rows.extend(TOGGLES[..TWEAKS].iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
         rows
+    }
+
+    fn sileo_rows(&self) -> [Row; 2] {
+        let now = crate::sileo::step().unwrap_or_else(|| if crate::sileo::on() { "On" } else { "Off" }.into());
+        let t = TOGGLES[TWEAKS];
+        [Row::Value("package", "Sileo and bootstrap", now, Action::Sileo), Row::Toggle(t.1, t.2, self.toggles[TWEAKS], Action::Toggle(TWEAKS))]
     }
 
     fn gpu_rows(&self) -> Vec<Row> {
@@ -1450,6 +1473,8 @@ impl Ui {
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
+            Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),
+            Confirm::RemoveSileo => ("Remove Sileo?", "The bootstrap goes with every package and tweak that was installed through it.", "Remove"),
             Confirm::RemoveDriver => ("Remove GPU driver?", "iOS uses the phone's own GPU driver from the next start.", "Remove"),
         };
         // While open, only the alert takes taps; a tap outside is Cancel.

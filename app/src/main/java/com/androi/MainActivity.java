@@ -427,6 +427,25 @@ public class MainActivity extends NativeActivity {
         }
     }
 
+    /** Downloads what the first line names into the file that the second one names; answers what went wrong. */
+    public String fetchFile(String fromAndTo) {
+        String[] p = fromAndTo.split("\n", 2);
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(p[0]).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(30000);
+            try (java.io.InputStream in = c.getInputStream(); java.io.OutputStream out = new java.io.FileOutputStream(p[1])) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                return "";
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception e) {
+            return String.valueOf(e);
+        }
+    }
+
     /** Where Android unpacked the app's native files: androk is there as libandrok.so. */
     public String nativeDir() { return getApplicationInfo().nativeLibraryDir; }
 

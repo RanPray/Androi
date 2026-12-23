@@ -400,7 +400,9 @@ pub fn run(o: Options) -> Result<(), String> {
     if crate::ipc::task() < 0 { return Err("no Mach task".into()); }
     crate::ipc::set_task(crate::ipc::task(), unsafe { libc::getpid() }, &o.argv[0]);
     if o.argv[0] == "/sbin/launchd" { crate::ipc::set_init_pid(unsafe { libc::getpid() }); }
-    unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log: o.log.clone(), trace: o.trace }) };
+    // A child starts in its starter's folder, so the log's path must not depend on it.
+    let log = o.log.as_ref().map(|l| std::path::absolute(l).map_or(l.clone(), |p| p.to_string_lossy().into_owned()));
+    unsafe { proc::SPAWN = Some(proc::Spawn { root: std::fs::canonicalize(&o.root).unwrap_or(o.root.clone()), log, trace: o.trace }) };
     unsafe {
         crate::gpu::WINDOW = |size| vm::alloc(size, vm::PAGE);
         crate::ipc::VM_PLACE = vm::place;

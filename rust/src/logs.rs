@@ -41,7 +41,7 @@ pub fn collect() -> String {
     let cap = 200_000;
     let cur = std::fs::read_to_string(path()).unwrap_or_default();
     let prev = std::fs::read_to_string(crate::data_dir().join("androi.prev.log")).unwrap_or_default();
-    let mut s = format!("Androi {} log\n\n== this run ==\n{cur}\n== previous run ==\n{prev}", env!("CARGO_PKG_VERSION"));
+    let mut s = format!("Androi {} log\n\n== this run ==\n{cur}\n== previous run ==\n{prev}", crate::VERSION);
     if s.len() > cap {
         let mut cut = s.len() - cap;
         while !s.is_char_boundary(cut) { cut += 1; }

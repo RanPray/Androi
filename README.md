@@ -33,7 +33,7 @@ iOS process is an ordinary Linux process inside the app; androk answers its syst
 The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 1.0.0: iOS boots to its Home Screen.** On a Poco F7 iOS starts, unlocks and runs its own
+> **Version 0.1: iOS boots to its Home Screen.** On a Poco F7 iOS starts, unlocks and runs its own
 > apps, drawn by the phone's GPU at up to 120 Hz, with touch, the battery and the volume keys. It is
 > young: phones other than that one are untested, there is no internet in iOS yet, and the camera
 > shows no picture. What works and what does not is under [Progress](#progress).

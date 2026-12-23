@@ -15,6 +15,7 @@ pub mod ipa;
 pub mod logs;
 pub mod motion;
 pub mod prep;
+pub mod sileo;
 pub mod sound;
 pub mod ui;
 
@@ -24,6 +25,9 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
+
+/// Cargo's 0.1.0 as people read it: 0.1 (as `versionName` in app/build.gradle).
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
 
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -258,7 +262,7 @@ impl ApplicationHandler for App {
 }
 
 pub fn run(event_loop: EventLoop<()>) {
-    log::info!("Androi {} on {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+    log::info!("Androi {} on {} ({})", VERSION, std::env::consts::OS, std::env::consts::ARCH);
     let mut app = App {
         instance: None,
         renderer: None,

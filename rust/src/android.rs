@@ -143,6 +143,15 @@ pub fn fetch(url: &str) -> std::io::Result<Vec<u8>> {
         Ok(Some(env.cast_local::<jni::objects::JString>(s)?.to_string()))
     }).flatten().map(String::into_bytes).ok_or_else(|| std::io::Error::other(format!("download failed: {url}")))
 }
+/// A download into a file, through Java too.
+pub fn fetch_file(url: &str, to: &std::path::Path) -> std::io::Result<()> {
+    let failed = with_env(|env, act| {
+        let a = jstr(env, &format!("{url}\n{}", to.display()))?;
+        let s = env.call_method(act, jni_str!("fetchFile"), jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"), &[JValue::Object(&a)])?.l()?;
+        Ok(env.cast_local::<jni::objects::JString>(s)?.to_string())
+    }).unwrap_or_else(|| "no answer from Java".into());
+    if failed.is_empty() { Ok(()) } else { Err(std::io::Error::other(format!("the download failed ({failed})"))) }
+}
 /// The folder of the app's native files (androk is `libandrok.so` there).
 pub fn native_dir() -> Option<String> { get_s(jni_str!("nativeDir")) }
 /// Share logs: Java zips the logs in `files/` with this device summary (LogShare).

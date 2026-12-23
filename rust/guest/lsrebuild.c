@@ -5,7 +5,8 @@
 // keeps its database: DONE says a boot finished it (ios.rs removes it when it stages apps), and the
 // database must still know Settings. Then it stays, and installs what Import IPA (ipa.rs) puts into
 // INBOX: a folder named after the app's identifier, with the app and record.plist, what LaunchServices
-// is told of it; the answer goes into a file beside it. Built by build.sh on Linux.
+// is told of it; the answer goes into a file beside it. The file .sileo there (sileo.rs) says that /var/jb came or
+// went: Procursus's own uicache tells LaunchServices of its apps. Built by build.sh on Linux.
 typedef void *id;
 typedef void *SEL;
 typedef signed char BOOL;
@@ -18,6 +19,9 @@ extern int close(int);
 extern int rename(const char *, const char *);
 extern int unlink(const char *);
 extern unsigned sleep(unsigned);
+extern int posix_spawn(int *, const char *, void *, void *, char *const *, char *const *);
+extern int waitpid(int, int *, int);
+static char **environment;
 #define DONE "/private/var/db/.androi-apps-registered"
 #define INBOX "/private/var/db/androi-inbox"
 
@@ -112,7 +116,27 @@ static void take(id fm) {
     }
 }
 
-int main(void) {
+/// The apps in /var/jb, which the bootstrap or a package put there, are made known; those that went with it are forgotten.
+static void sileo(id fm) {
+    id folder = str("/var/jb/Applications"), apps = m2(fm, "contentsOfDirectoryAtPath:error:", folder, 0);
+    for (unsigned long i = 0; i < count(apps); i++) {
+        if (!ask(at(apps, i), "hasSuffix:", str(".app"))) continue;
+        char *args[] = {"uicache", "-p", (char *)m0(join(folder, at(apps, i)), "fileSystemRepresentation"), 0};
+        int pid, status = -1;
+        if (!posix_spawn(&pid, "/var/jb/usr/bin/uicache", 0, 0, args, environment)) waitpid(pid, &status, 0);
+        say(status ? "lsrebuild: uicache failed for " : "lsrebuild: registered "), say(args[2]), say("\n");
+    }
+    if (!access("/var/jb", 0)) return;
+    id all = m0(ws, "allInstalledApplications");
+    for (unsigned long i = 0; i < count(all); i++) {
+        id url = m0(at(all, i), "bundleURL"), path = m0(url, "path");
+        if (ask(path, "hasPrefix:", str("/var/jb/")) || ask(path, "hasPrefix:", str("/private/var/jb/"))) ask(ws, "unregisterApplication:", url);
+    }
+}
+
+int main(int argc, char **argv, char **envp) {
+    environment = envp;
+    BOOL forgot = 0; // LaunchServices, the apps in /var/jb
     void *objc = dlopen("/usr/lib/libobjc.A.dylib", 2);
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", 2);
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", 2);
@@ -131,15 +155,18 @@ int main(void) {
     } else {
         BOOL ok = ((BOOL (*)(id, SEL, BOOL, BOOL, BOOL))send)(ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), 1, 0, 0);
         say(ok ? "lsrebuild: system apps registered\n" : "lsrebuild: rebuild failed\n");
+        forgot = ok;
         if (ok) { int fd = open(DONE, 0x200 | 1, 0644); if (fd >= 0) close(fd); } // O_CREAT | O_WRONLY
     }
     take(fm);
     pop(pool);
-    for (;;) {
-        sleep(1);
-        if (unlink(INBOX "/.new")) continue;
+    for (;; sleep(1)) {
+        int ipa = !unlink(INBOX "/.new"), jb = !unlink(INBOX "/.sileo") || forgot;
+        forgot = 0;
+        if (!ipa && !jb) continue;
         pool = push();
-        take(fm);
+        if (ipa) take(fm);
+        if (jb) sileo(fm);
         pop(pool);
     }
 }

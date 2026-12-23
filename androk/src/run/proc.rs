@@ -86,6 +86,32 @@ fn interpreter(head: &[u8]) -> Option<Vec<Vec<u8>>> {
     (!words.is_empty()).then_some(words)
 }
 
+/// Tweaks (Settings, "Enable tweak injection"), after iDroid's proc.cpp (GPL-3.0): dyld is told to load the injector that a
+/// package put into /var/jb, in SpringBoard, in apps and in the daemons that a tweak's filter names. It picks the tweaks.
+/// Not where a tweak ended SpringBoard: the hooking library's own guard leaves a file then, or says so in the environment.
+fn inject(path: &str, env: &mut Vec<CString>, root: &std::path::Path) {
+    if std::env::var_os("ANDROI_TWEAKS").is_none_or(|v| v != "1") { return; }
+    let jb = root.join("private/var/jb");
+    let Some(injector) = ["usr/lib/TweakInject.dylib", "usr/lib/ellekit/libinjector.dylib"].iter().find(|p| jb.join(p).exists()) else { return };
+    let unsafe_now = ["private/var/mobile/.eksafemode", "private/var/jb/var/mobile/.eksafemode", "private/var/jb/usr/lib/ellekit/.safemode"].iter().any(|p| root.join(p).exists());
+    if unsafe_now || env.iter().any(|e| matches!(e.to_bytes(), b"_SafeMode=1" | b"_MSSafeMode=1")) { return; }
+    let tweaks: Vec<_> = std::fs::read_dir(jb.join("usr/lib/TweakInject")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    if !tweaks.iter().any(|p| p.extension().is_some_and(|x| x == "dylib")) { return; }
+    let app = path == "/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+        || ["/Applications/", "/System/Applications/", "/private/var/containers/Bundle/Application/", "/var/containers/Bundle/Application/", "/var/jb/Applications/", "/private/var/jb/Applications/"].iter().any(|d| path.starts_with(d));
+    // A filter is a property list of any kind: the name in it is enough, the injector reads it rightly.
+    let named = || {
+        let name = path.rsplit('/').next().unwrap_or("").as_bytes();
+        let has = |b: &[u8], w: &[u8]| b.windows(w.len()).any(|x| x == w);
+        tweaks.iter().filter(|p| p.extension().is_some_and(|x| x == "plist")).any(|p| std::fs::read(p).is_ok_and(|b| has(&b, b"Executables") && has(&b, name)))
+    };
+    if path == "/sbin/launchd" || !(app || named()) { return; }
+    let mut value = b"DYLD_INSERT_LIBRARIES=".to_vec();
+    if let Some(i) = env.iter().position(|e| e.to_bytes().starts_with(&value)) { value = [&env.remove(i).into_bytes()[..], b":"].concat(); }
+    value.extend(format!("/var/jb/{injector}").bytes());
+    env.push(CString::new(value).unwrap());
+}
+
 /// One file action, worked out before the fork (the child only makes system calls).
 enum Act { Open(i32, CString, i32, u32), Close(i32), Dup2(i32, i32), Inherit(i32), Chdir(CString) }
 
@@ -187,7 +213,8 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     if setexec { crate::ipc::exec_ports(&ports); }
     let task = if setexec { crate::ipc::task() } else { crate::ipc::spawn_task(&ports).ok_or_else(|| { log("androk: task table full: nothing more starts"); 35 })? };
     if let Some(p) = persona { crate::ipc::adopt_persona(task, p); }
-    let env = strings(a[4]);
+    let mut env = strings(a[4]);
+    inject(&String::from_utf8_lossy(&path), &mut env, &sp.root);
     if let Some(c) = container(&d, &env, &path) { crate::ipc::set_container(task, c); }
     // The new androk: --root, --shm, --task, the log, the environment, then the program and its arguments.
     let mut args: Vec<CString> = vec![c"androk".into(), c"--root".into(), CString::new(sp.root.as_os_str().as_encoded_bytes()).unwrap()];
@@ -243,6 +270,35 @@ mod tests {
     /// Stands in for androk's guest range: the tests run on the host, so their stack is "the guest"
     /// and anything below 4 GiB is a pointer the guest never had (the port name 0x1a03 among them).
     fn inside(a: u64, len: u64) -> bool { a >= 0x1_0000_0000 && a.checked_add(len).is_some() }
+
+    #[test]
+    fn tweaks_load_into_apps_and_the_daemons_they_name() {
+        let root = std::env::temp_dir().join(format!("androk-tweaks-{}", std::process::id()));
+        let lib = root.join("private/var/jb/usr/lib");
+        std::fs::create_dir_all(lib.join("TweakInject")).unwrap();
+        std::fs::create_dir_all(root.join("private/var/mobile")).unwrap();
+        std::fs::write(lib.join("TweakInject.dylib"), "").unwrap();
+        let ask = |path: &str, env: &[&str]| {
+            let mut v: Vec<CString> = env.iter().map(|e| CString::new(*e).unwrap()).collect();
+            inject(path, &mut v, &root);
+            v.last().map(|e| e.to_str().unwrap().to_string()).unwrap_or_default()
+        };
+        let (app, daemon) = ("/Applications/MobileSafari.app/MobileSafari", "/usr/libexec/locationd");
+        std::env::set_var("ANDROI_TWEAKS", "1");
+        assert_eq!(ask(app, &["A=1"]), "A=1"); // no tweak yet
+        std::fs::write(lib.join("TweakInject/a.dylib"), "").unwrap();
+        std::fs::write(lib.join("TweakInject/a.plist"), "Filter = { Executables = ( \"locationd\" ); };").unwrap();
+        let loads = "DYLD_INSERT_LIBRARIES=/var/jb/usr/lib/TweakInject.dylib";
+        assert_eq!([ask(app, &["A=1"]), ask(daemon, &[]), ask("/usr/libexec/lsd", &[]), ask("/sbin/launchd", &[])], [loads, loads, "", ""]);
+        assert_eq!(ask(app, &["DYLD_INSERT_LIBRARIES=/x"]), "DYLD_INSERT_LIBRARIES=/x:/var/jb/usr/lib/TweakInject.dylib");
+        assert_eq!(ask(app, &["_SafeMode=1"]), "_SafeMode=1");
+        std::fs::write(root.join("private/var/mobile/.eksafemode"), "").unwrap();
+        assert_eq!(ask(app, &[]), "");
+        std::fs::remove_file(root.join("private/var/mobile/.eksafemode")).unwrap();
+        std::env::remove_var("ANDROI_TWEAKS");
+        assert_eq!(ask(app, &[]), ""); // switched off
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_script_names_its_interpreter() {

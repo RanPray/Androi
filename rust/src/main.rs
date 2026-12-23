@@ -113,7 +113,7 @@ fn shot(args: &[String], out: &str) {
         Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, frac: 0.41, left: Some(272) }),
         Some(m @ "boot") => {
             u.screen = ui::Screen::Boot;
-            for l in ["$ androk --selftest", "androk 1.0.0: /bin/hello (LSE true, PAC true)"] { androi::ios::line(l); }
+            for l in ["$ androk --selftest", concat!("androk ", env!("CARGO_PKG_VERSION"), ": /bin/hello (LSE true, PAC true)")] { androi::ios::line(l); }
             androi::ios::set(androi::ios::Phase::Booting);
             let _ = m;
         }

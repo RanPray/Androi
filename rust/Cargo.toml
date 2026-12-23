@@ -1,6 +1,6 @@
 [package]
 name = "androi"
-version = "1.0.0"
+version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
@@ -40,6 +40,7 @@ lzfse_rust = "0.2"
 flate2 = "1"
 # Bundle identifiers of the staged system apps (binary Info.plist).
 plist = { version = "1", default-features = false }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"

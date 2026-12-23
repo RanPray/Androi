@@ -7,7 +7,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-const INBOX: &str = "private/var/db/androi-inbox";
+pub const INBOX: &str = "private/var/db/androi-inbox";
 /// Whose apps these are, for one without a signature (androk's codesign.rs says the same).
 const TEAM: &str = "ANDROIAPPS";
 
