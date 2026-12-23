@@ -24,7 +24,7 @@ extern int waitpid(int, int *, int);
 static char **environment;
 #define DONE "/private/var/db/.androi-apps-registered"
 #define INBOX "/private/var/db/androi-inbox"
-#define AWAKE "/private/var/db/.androi-auto-lock"
+#define AUTO_LOCK "/private/var/db/.androi-auto-lock"
 
 static void say(const char *s) { unsigned long n = 0; while (s[n]) n++; write(2, s, n); }
 
@@ -135,13 +135,13 @@ static void sileo(id fm) {
     }
 }
 
-/// Auto-Lock begins at Never: Android's own screen timeout stands for it. Settings changes it as on any iPhone.
-static void stay_awake(void) {
+/// Auto-Lock begins at 5 minutes: the phone's screen stays on for as long as iOS's does. Settings changes it as on any iPhone.
+static void auto_lock(void) {
     dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration", 2);
     id shared = m0(cls("MCProfileConnection"), "sharedConnection");
     if (!shared) return;
-    m2(shared, "setValue:forSetting:", ((id (*)(id, SEL, int))send)(cls("NSNumber"), sel("numberWithInt:"), 0x7fffffff), str("maxInactivity"));
-    int fd = open(AWAKE, 0x200 | 1, 0644); // O_CREAT | O_WRONLY
+    m2(shared, "setValue:forSetting:", ((id (*)(id, SEL, int))send)(cls("NSNumber"), sel("numberWithInt:"), 300), str("maxInactivity"));
+    int fd = open(AUTO_LOCK, 0x200 | 1, 0644); // O_CREAT | O_WRONLY
     if (fd >= 0) close(fd);
 }
 
@@ -170,7 +170,7 @@ int main(int argc, char **argv, char **envp) {
         if (ok) { int fd = open(DONE, 0x200 | 1, 0644); if (fd >= 0) close(fd); } // O_CREAT | O_WRONLY
     }
     take(fm);
-    if (access(AWAKE, 0)) stay_awake();
+    if (access(AUTO_LOCK, 0)) auto_lock();
     pop(pool);
     for (;; sleep(1)) {
         int ipa = !unlink(INBOX "/.new"), jb = !unlink(INBOX "/.sileo") || forgot;
