@@ -9,8 +9,8 @@ run() { # name, seconds, program and arguments
   head -c 1500 "logs27/$n.out" | head -20
 }
 ls iosroot/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/ | wc -l
-run tzinit 120 /usr/libexec/tzinit
-run vm_stat 30 /usr/bin/vm_stat
+run tzinit 180 /usr/libexec/tzinit
+run vm_stat 60 /usr/bin/vm_stat
 run launchd 90 /sbin/launchd
 tail -n 60 logs27/launchd.log | cut -c1-240
 gzip -f logs27/*.log
