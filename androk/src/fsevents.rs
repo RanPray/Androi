@@ -65,6 +65,9 @@ fn event(kind: u32, pid: u32, f: &File, guest: &[u8], to: Option<&[u8]>) -> Vec<
 /// at all; opened for both ways, so that writing never raises SIGPIPE.
 pub fn tell(fs: &crate::path::Fs, kind: u32, pid: u32, f: &File, to: Option<&Path>) {
     let e = event(kind, pid, f, &fs.guest(&f.path), to.map(|t| fs.guest(t)).as_deref());
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    let told = TOLD.fetch_add(1, Relaxed) + 1;
+    if told % 256 == 0 { crate::ipc::log(&format!("androk: {told} file events, now {kind} of {}", f.path.display())); }
     let Ok(p) = std::ffi::CString::new(fs.root.join(PIPE).as_os_str().as_bytes()) else { return };
     unsafe {
         let fd = libc::open(p.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC);

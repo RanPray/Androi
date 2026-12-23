@@ -929,10 +929,14 @@ fn news(n: u64, a: &[u64; 8]) -> Option<News> {
     use fsevents::*;
     const CWD: u64 = -2i64 as u64;
     // A whole path without "Containers" leads to none of those folders.
-    let at = |dir: u64, p: u64, follow: bool| {
-        let g = cstr(p).ok()?;
-        if g.first() == Some(&b'/') && has(g, b"/Containers/").is_none() { return None; }
+    let near = |p: u64| cstr(p).is_ok_and(|g| g.first() != Some(&b'/') || has(g, b"/Containers/").is_some());
+    let any = |dir: u64, p: u64, follow: bool| {
         at(dir, p, follow).ok().map(|p| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(p.as_bytes())))
+    };
+    let at = |dir: u64, p: u64, follow: bool| if near(p) { any(dir, p, follow) } else { None };
+    // Moved in or out: the Files app makes a new folder elsewhere and moves it to its place.
+    let moved = |d: u64, p: u64, e: u64, q: u64| {
+        if near(p) || near(q) { (RENAMED, any(d, p, false), any(e, q, false)) } else { (RENAMED, None, None) }
     };
     let open = |dir: u64, p: u64, flags: u64| if flags & 0x203 != 0 { at(dir, p, flags & 0x100 == 0) } else { None }; // to write or to create
     let of = || fd_path(a[0] as i32).ok();
@@ -947,8 +951,8 @@ fn news(n: u64, a: &[u64; 8]) -> Option<News> {
         462 | 471 => (CREATED, at(a[2], a[3], false), None),
         10 | 137 => (DELETED, at(CWD, a[0], false), None),
         472 => (DELETED, at(a[0], a[1], false), None),
-        128 => (RENAMED, at(CWD, a[0], false), at(CWD, a[1], false)),
-        465 | 488 => (RENAMED, at(a[0], a[1], false), at(a[2], a[3], false)),
+        128 => moved(CWD, a[0], CWD, a[1]),
+        465 | 488 => moved(a[0], a[1], a[2], a[3]),
         200 => (WRITTEN, at(CWD, a[0], true), None),
         15 | 34 | 282 => (STAT, at(CWD, a[0], true), None),
         221 => (STAT, at(CWD, a[0], a[4] & 1 == 0), None),
@@ -2101,7 +2105,9 @@ mod call_tests {
         let call = |n: u64, x: u64, y: u64, z: u64| super::bsd(n, [x, y, z, 0, 0, 0, 0, 0]).unwrap().0;
         call(136, a.as_ptr() as u64, 0o755, 0); // mkdir
         call(128, a.as_ptr() as u64, b.as_ptr() as u64, 0); // rename
-        call(136, c"/private/var/elsewhere".as_ptr() as u64, 0o755, 0); // no event
+        let elsewhere = c"/private/var/elsewhere".as_ptr() as u64;
+        call(136, elsewhere, 0o755, 0); // no event
+        call(128, elsewhere, name("c").as_ptr() as u64, 0); // moved in, as the Files app does with a new folder
         let new = call(5, f.as_ptr() as u64, 0x201, 0o644); // open(O_CREAT | O_WRONLY)
         call(6, new, 0, 0); // close
         call(6, call(5, f.as_ptr() as u64, 0, 0), 0, 0); // no event: only read
@@ -2117,7 +2123,7 @@ mod call_tests {
             i += 2;
         }
         use crate::fsevents::*;
-        assert_eq!(kinds, [FOLDER, RENAMED, CREATED, WRITTEN, DELETED]);
+        assert_eq!(kinds, [FOLDER, RENAMED, RENAMED, CREATED, WRITTEN, DELETED]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
