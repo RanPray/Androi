@@ -45,7 +45,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 23] = [
+const CODE: [(u64, u32, u32); 25] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -98,6 +98,11 @@ const CODE: [(u64, u32, u32); 23] = [
     (0x1_a810_f8a0, 0xf944_0508, 0x9126_e108),
     (0x1_a4a1_9d88, 0x9122_2108, 0x9120_a108),
     (0x1_a4a1_9f24, 0x9122_2108, 0x9120_a108),
+    // ChronoServices' ImageFormat: the widgets' icons are kept as HEIC too, so chronod drew them all
+    // again at every start. The name of the default format's type (its file, and what is written in
+    // it) stays public.png, which is in the registers already. After iDroid's cache.go.
+    (0x1_90da_b5f8, 0x5400_0261, 0x1400_0013),
+    (0x1_90e1_057c, 0xb500_0268, 0x1400_0013),
 ];
 
 /// The words of the cache at [addr, addr + size), from its files.
