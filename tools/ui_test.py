@@ -115,7 +115,7 @@ class Screen:
         return out
 
     def shot(self, name):
-        png(name, self.rows(2))
+        png(name, self.rows(1 if os.environ.get("DO") else 2))  # whole for the workflow's own steps: docs/images
 
 
 def png(name, rows):
@@ -620,7 +620,7 @@ def ipas(scr, p, n):
         if answer != "ok":
             continue
         settle(scr, 3, 10)
-        step(scr, p, f"b{n}-{name}", COLUMNS[spot % 4], 102 + 105 * (spot % 24 // 4), quiet=6, limit=40)
+        step(scr, p, f"b{n}-{name}", COLUMNS[spot % 4], 102 + 105 * (spot % 24 // 4), quiet=6, limit=100 if name == "retroarch" else 40)  # it unpacks its files at first
         step(scr, p, f"b{n}-{name}-home", 207, 892, 207, 450, 0.2, quiet=2, limit=8)
         spot += 1
 

@@ -109,6 +109,9 @@ public class MainActivity extends NativeActivity {
         DownloadService.start(this, url, FIRMWARE_SIZE);
     }
 
+    /** Keeps the app going behind other apps while it unpacks iOS; an empty word ends that. */
+    public void preparing(String on) { DownloadService.preparing(getApplicationContext(), !on.isEmpty()); }
+
     /** "status done total" of the firmware download (1 waiting, 2 running, 4 stopped, 8 done, 16 failed), or null. */
     public String downloadState() { return DownloadService.state(this, FIRMWARE_SIZE); }
 

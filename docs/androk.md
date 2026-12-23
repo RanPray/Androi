@@ -106,7 +106,9 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   framebuffer (IOMobileFramebuffer), IOSurface, HID, and the GPU accelerator.
 - **Devices:** the framebuffer's swaps and the GPU's commands go to the app, touches, buttons and the
   battery come from it (`panel.rs`, `gpu.rs`), sound and volume pass both ways (`audio.rs`).
-- **Not yet:** NECP paths (so iOS believes it is offline), camera pictures, microphone, vibration, motion sensors, Bluetooth, telephony.
+- **Network:** iOS sees the phone's Wi-Fi or mobile data as `en0` (`net.rs`, `config.rs`, `wifi.rs`); its sockets are the phone's.
+- **Hardware:** camera, flashlight, microphone, vibration motor and motion sensors come from the app over sockets (`camera.rs`, `audio.rs`, `hid.rs`).
+- **Not yet:** video recording, Bluetooth, telephony, `kevent` for files and signals, Mach exception ports.
   Every missing call is written to the log with its name.
 
 ## Running androk

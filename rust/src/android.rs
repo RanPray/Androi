@@ -53,6 +53,8 @@ pub fn sdk() -> i32 {
 
 /// Starts the firmware download, or goes on from where Stop left it (DownloadService, HTTP ranges).
 pub fn start_download(url: &str) -> bool { call_s(jni_str!("startDownload"), url) }
+/// Android lets the app go on behind other apps, and with the screen off.
+pub fn preparing(on: bool) -> bool { call_s(jni_str!("preparing"), if on { "on" } else { "" }) }
 /// "status done total" (status: 1 waiting for the network, 2 running, 4 stopped, 8 done, 16 failed), or None with no download.
 pub fn download_state() -> Option<(i32, u64, u64)> {
     let s = get_s(jni_str!("downloadState"))?;

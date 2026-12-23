@@ -61,7 +61,7 @@ Tap **Prepare iOS** on the firmware card. Androi:
 4. unpacks the SystemOS and AppOS cryptexes.
 
 It takes about 8 minutes on a Poco F7 (459 s) and needs about 20 GB. It uses under 100 MB of RAM. The card shows one bar for all four steps and the time left.
-Keep Androi open until it is done. The decryption key is fetched from Apple once.
+It goes on behind other apps and with the screen off, with a notification. The decryption key is fetched from Apple once.
 
 More in [Firmware](firmware.md).
 

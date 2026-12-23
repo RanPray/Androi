@@ -33,10 +33,11 @@ iOS process is an ordinary Linux process inside the app; androk answers its syst
 The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 0.1: iOS boots to its Home Screen.** On a Poco F7 iOS starts, unlocks and runs its own
-> apps, drawn by the phone's GPU at up to 120 Hz, with touch, the battery and the volume keys. It is
-> young: phones other than that one are untested, there is no internet in iOS yet, and the camera
-> shows no picture. What works and what does not is under [Progress](#progress).
+> **Version 0.1: iOS boots to its Home Screen and uses the phone's hardware.** On a Poco F7 iOS starts,
+> unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with touch, the keyboard,
+> sound, the battery and the volume keys. Internet, camera, microphone, IPA import and Sileo are new:
+> they work in CI and have yet to prove themselves on phones. What works and what does not is under
+> [Progress](#progress).
 
 ## Quick start
 
@@ -58,11 +59,14 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **androk**: Mach-O and dyld, system calls, Mach IPC between processes, `kevent`, `posix_spawn`, XPC | done |
 | ✅ | **The system**: launchd, about 360 programs, SpringBoard, backboardd | done |
 | ✅ | **Display and GPU**: IOSurface, the framebuffer, Metal on the phone's Vulkan, 30, 60 or 120 Hz | done (Poco F7) |
-| ✅ | **Touch, battery** | done (Poco F7) |
-| 🟡 | **Keyboard, sound, volume** | works in CI, new on phones |
-| 🟡 | **Camera** | the app opens; no picture yet |
-| 🟡 | **Internet** | iOS sees no connection yet |
-| ⬜ | Microphone, vibration, motion sensors, Bluetooth, telephony | planned |
+| ✅ | **Touch, keyboard, sound, volume, battery** | done (Poco F7) |
+| 🟡 | **Internet** over the phone's Wi-Fi or mobile data; iOS shows the phone's Wi-Fi | works in CI, new on phones |
+| 🟡 | **Camera** (both sides, photos), **flashlight**, **microphone** | works in CI, new on phones; no video recording yet |
+| 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
+| 🟡 | **Import IPA**: apps that are not encrypted, such as open source ones | works in CI, new on phones |
+| 🟡 | **Sileo**, the rootless bootstrap, tweaks with ElleKit | works in CI, new on phones |
+| ⬜ | Bluetooth, telephony, video recording | planned |
+| ❌ | Apps from the App Store: Apple encrypts them for a real device's chip | cannot run |
 | ⬜ | More firmware: other iOS versions, iPadOS | later |
 
 "CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Environment;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import java.io.File;
 import java.io.IOException;
@@ -21,7 +22,8 @@ import java.net.URL;
 
 /**
  * Downloads the firmware with HTTP ranges into a .part file, so Stop keeps what is downloaded and
- * Play goes on from the same byte. Runs as a foreground service so it keeps going with the app closed.
+ * Play goes on from the same byte. Runs as a foreground service so it keeps going with the app closed;
+ * the same notification keeps the app going while it prepares iOS.
  */
 public class DownloadService extends Service {
     static final int PENDING = 1, RUNNING = 2, PAUSED = 4, DONE = 8, FAILED = 16;
@@ -30,6 +32,8 @@ public class DownloadService extends Service {
     static volatile int status;
     static volatile long done, total;
     private static volatile Thread worker;
+    private static PowerManager.WakeLock awake;
+    private static DownloadService preparing;
 
     static File target(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw"); }
     static File part(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw.part"); }
@@ -48,6 +52,29 @@ public class DownloadService extends Service {
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
     }
 
+    /** Rust unpacks the firmware itself (ios.rs): on, or over. The processor stays awake with the screen off. */
+    static synchronized void preparing(Context c, boolean on) {
+        if (awake == null) awake = c.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "androi:prepare");
+        if (on) {
+            awake.acquire(3 * 3600_000L);
+            start(c, null, 0);
+        } else {
+            if (awake.isHeld()) awake.release();
+            if (preparing != null) preparing.prepared();
+        }
+    }
+
+    /** Ends the notification once the preparation is over: only after it was shown, or Android ends the app. */
+    private void prepared() {
+        synchronized (DownloadService.class) {
+            preparing = this;
+            if (awake != null && awake.isHeld()) return;
+            preparing = null;
+        }
+        stopForeground(true);
+        stopSelf();
+    }
+
     /** Stop: the thread ends at its next read and the .part file stays. */
     static void pause() { Thread w = worker; worker = null; if (w != null) w.interrupt(); status = PAUSED; }
 
@@ -57,7 +84,8 @@ public class DownloadService extends Service {
     public int onStartCommand(Intent intent, int flags, int id) {
         String url = intent == null ? null : intent.getStringExtra("url");
         long size = intent == null ? 0 : intent.getLongExtra("size", 0);
-        startAsForeground();
+        startAsForeground(url == null ? "Preparing iOS" : "Downloading iOS firmware");
+        if (url == null) prepared();
         if (url == null || worker != null) return START_NOT_STICKY;
         status = PENDING;
         total = size;
@@ -117,7 +145,7 @@ public class DownloadService extends Service {
         }
     }
 
-    private void startAsForeground() {
+    private void startAsForeground(String title) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         Notification.Builder b;
         if (Build.VERSION.SDK_INT >= 26) {
@@ -128,7 +156,7 @@ public class DownloadService extends Service {
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification n = b.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Downloading iOS firmware")
+                .setContentTitle(title)
                 .setContentText("Open Androi to see the progress")
                 .setContentIntent(open)
                 .setOngoing(true)

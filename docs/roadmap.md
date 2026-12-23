@@ -8,9 +8,10 @@
 | 4 | The daemons and SpringBoard | done: about 360 programs |
 | 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
 | 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
-| 7 | Touch, battery, keyboard, sound, volume | touch and battery done (Poco F7); keyboard, sound and volume in CI |
-| 8 | Internet (NECP paths), camera pictures, microphone, vibration, motion sensors, Bluetooth | next: the Camera app opens without a picture |
-| 9 | More firmware: other iOS versions, iPadOS | later |
+| 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
+| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | done in CI, new on phones; video recording and Bluetooth are missing |
+| 9 | Apps: Import IPA, Sileo with ElleKit | done in CI, new on phones |
+| 10 | More firmware: other iOS versions, iPadOS | later |
 
 ## Part 2, in detail
 
@@ -24,7 +25,7 @@
 - [x] androk: Mach-O and dyld loading, seccomp traps, commpage, first BSD calls and Mach traps
 - [x] androk tested on a phone (Poco F7)
 - [x] A ramdisk program runs to its end (`expr 6 '*' 7` prints 42)
-- [ ] Preparation as a background service
+- [x] Preparation as a background service, with the screen off too
 
 ## Part 3 needs
 
@@ -56,11 +57,15 @@
 
 ## After boot works
 
-- **Boot caches:** keep the Data volume after the first boot (app migration, LaunchServices
-  database), optionally ship that seed in the APK, and keep a Vulkan pipeline cache for GPU
-  shaders. Turn off debug traces in release builds.
-- **Smooth frames** (Settings, off by default): holds 1 to 3 finished frames in a buffer and
-  shows them at an even pace, so a late frame from iOS does not show as a stutter. Meant for
-  slow phones (4 GB RAM, older GPUs, CPU rendering). Cost: touch feels 8 to 25 ms late at
-  120 Hz. Options: Off (recommended), 1 frame, 2 frames, Auto (buffers only while frames come
-  late). Settings text says it is not recommended because of the delay.
+- [x] **Boot caches:** the Data volume and the GPU's pipeline cache stay after the first boot and
+  after an update of the app. Not done: the first boot's result shipped in the APK, which would
+  save about a minute once.
+- [x] **Smooth frames** (Settings, off by default): holds 1 or 2 finished frames and shows them at an
+  even pace, so a late frame from iOS does not show as a stutter. Meant for slow phones (4 GB RAM,
+  older GPUs, CPU rendering). Cost: touch feels 8 to 17 ms late at 120 Hz.
+- [ ] **Video recording:** an H.264 and HEVC encoder for iOS on Android's MediaCodec.
+- [ ] **Bluetooth:** iOS's `bluetoothd` talks to a chip over a transport of its own; Android gives an
+  app no access to the chip, only to its own Bluetooth API. Both ends must be translated.
+- [ ] **Photo flash:** the flashlight works, photos are taken without it.
+- [ ] Opening an `.ipa` from another app with Androi.
+- [ ] `kevent` for files and signals, Mach exception ports.

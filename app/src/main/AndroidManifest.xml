@@ -3,7 +3,7 @@
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
-    <!-- Firmware download from Apple's servers (a foreground service, so it goes on with the app closed). -->
+    <!-- Firmware download from Apple's servers and its preparation (a foreground service, so they go on with the app closed). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Which network the phone uses: iOS shows and follows it. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -16,6 +16,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- iOS's Camera shows the phone's lenses; asked for when iOS first starts one. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />

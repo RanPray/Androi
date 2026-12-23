@@ -41,8 +41,22 @@ The firmware is 8.68 GB. The prepared system is about 20 GB. Keep 50 GB free.
 
 ### Can I use the App Store and iCloud?
 
-Not planned for now. They need Apple's servers to trust the device, and Androi does not pretend to
-be a real, signed iPhone.
+The App Store opens, but its apps are encrypted for the chip of a real device. Androi does not break
+that, so they cannot run. Signing in to an Apple Account needs Apple's servers to trust the device,
+and Androi does not pretend to be a real, signed iPhone: expect a refusal.
+
+### Can I install other apps?
+
+Yes, IPA files that are not encrypted, with **Settings › Import IPA**: the ones open source projects
+publish themselves, such as PPSSPP, VLC, iSH, RetroArch, UTM SE, Feather and LiveContainer, which
+every build imports and opens in CI. No signing is needed.
+
+### Does it have Sileo and tweaks?
+
+**Settings › Sileo and bootstrap** installs Procursus's rootless tools, Sileo, and ElleKit, which
+loads tweaks. **Enable tweak injection** loads the tweaks into iOS at its next start. They must be
+rootless tweaks for iOS 18. A tweak that ends the Home Screen again and again puts ElleKit into its
+safe mode; switching the injection off starts iOS without any.
 
 ### Will it be fast?
 

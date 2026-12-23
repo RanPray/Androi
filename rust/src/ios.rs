@@ -50,6 +50,8 @@ pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>)
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
         prep_log("preparing iOS 18.7.2 (22H124)");
+        #[cfg(target_os = "android")]
+        if !crate::android::preparing(true) { prep_log("no notification: Android may stop this behind other apps"); }
         let mut last = (Step::Done, 0u32);
         let r = prep::prepare(&ipsw, &dir(), &fetch, &mut |step, frac| {
             let s = t.elapsed().as_secs_f32();
@@ -57,6 +59,8 @@ pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>)
             let pct = (frac * 100.0) as u32;
             if (step, pct / 5) != last { last = (step, pct / 5); prep_log(&format!("{step:?} {pct}% at {s:.0} s")); }
         });
+        #[cfg(target_os = "android")]
+        crate::android::preparing(false);
         match r {
             Ok(()) => { prep_log(&format!("done in {:.0} s", t.elapsed().as_secs_f32())); set(Phase::Idle); }
             Err(e) => { prep_log(&format!("failed: {e}")); set(Phase::Failed(e.to_string())); }
@@ -314,7 +318,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
 /// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    const PRUNED: &str = "4";
+    const PRUNED: &str = "5";
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
