@@ -4,7 +4,6 @@ OK
 Annuler
 Supprimer
 Retirer
-Remplacer
 Changer
 Installer
 Plus tard
@@ -128,7 +127,7 @@ Pilote importé
 Pilote GPU retiré
 Ce fichier est illisible
 IPSW importé
-Ce n’est pas l’IPSW d’iOS 18.7.2 pour iPhone XR
+Androi ne fait pas tourner l’iOS de cet IPSW
 GPU indisponible : iOS tourne sur le CPU, plus lentement
 Firmware retiré
 Téléchargement supprimé
@@ -145,13 +144,11 @@ Impossible d’ouvrir le fichier du firmware
 Android arrêterait iOS
 Ce téléphone permet 32 processus à une app, et iOS en lance plus de 100. Levez cette limite une fois, puis démarrez iOS.
 Retirer le firmware ?
-Le fichier de 8.7 Go sera supprimé. Il faudra le télécharger de nouveau.
+Le fichier de {} Go sera supprimé. Il faudra le télécharger de nouveau.
 Supprimer le téléchargement ?
 Ce qui est déjà téléchargé sera supprimé. Le prochain téléchargement repart de 0%. Utilisez Arrêter pour le mettre en pause.
 Nouveau numéro de série ?
 iOS verra un autre iPhone : il faudra peut-être l’activer et vous reconnecter.
-Remplacer le firmware ?
-Le firmware actuel est retiré dès que vous choisissez un autre IPSW.
 Installer Sileo ?
 Sileo, dpkg et apt viennent de Procursus, et ElleKit, qui charge les tweaks, de son propre site (24 Mo), sous leurs propres licences. Des paquets peuvent modifier ou casser iOS dans Androi : n’installez que ce qui vous inspire confiance.
 Retirer Sileo ?
@@ -228,7 +225,7 @@ Installation de {}…
 iOS n’a pas répondu : {} sera là à son prochain démarrage
 Ce n’est pas un fichier IPA
 Cet IPA ne contient aucune app
-{} demande iOS {}, ici c’est iOS 18.7.2
+{} demande iOS {}, ici c’est iOS {}
 Cet IPA est endommagé
 L’App Store l’a chiffré : seul un IPA déchiffré fonctionne
 Sileo est prêt : regardez l’écran d’accueil d’iOS
@@ -255,3 +252,8 @@ Android arrêterait iOS. Levez cela dans la configuration.
 Android laisse iOS tourner.
 La langue du téléphone
 iOS seulement
+Androi fait tourner le système iOS 27.3 de l’iPhone 18 Pro. Il pèse environ 14.1 Go : utilisez le Wi-Fi.
+Arrêtez d’abord iOS
+Chaque iOS garde ses propres apps et réglages.
+Quel iOS reçoit l’app ?
+Sileo ne fonctionne que sous iOS 18

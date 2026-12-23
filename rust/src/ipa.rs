@@ -2,6 +2,7 @@
 //! root; Androi's own job in iOS (guest/lsrebuild.c) moves the app into its container and tells
 //! LaunchServices, now or at the next start.
 
+use crate::firmware::Firmware;
 use crate::prep::{self, zip};
 use std::fs::File;
 use std::path::Path;
@@ -28,22 +29,23 @@ fn tell(s: String) { log::info!("IPA: {s}"); *NEWS.lock().unwrap() = Some(s); }
 static BUSY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn busy() -> bool { BUSY.load(std::sync::atomic::Ordering::Acquire) > 0 }
 
-/// Installs in the background: `file` as it was picked.
-pub fn import(file: File) {
+/// Installs into `fw`'s iOS in the background: `file` as it was picked.
+pub fn import(file: File, fw: &'static Firmware) {
     static ONE: Mutex<()> = Mutex::new(());
     BUSY.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     std::thread::spawn(move || {
         let one = ONE.lock();
-        let end = install(&file, &crate::ios::root());
+        let end = install(&file, fw);
         tell(end.unwrap_or_else(|e| e));
         drop(one);
         BUSY.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     });
 }
 
-fn install(file: &File, root: &Path) -> Result<String, String> {
-    let (id, name) = unpack(file, root, &mut |n| tell(format!("Unpacking the IPA: {n}%")))?;
-    if !crate::ios::running() { return Ok(format!("{name} will be there at the next start of iOS")); }
+fn install(file: &File, fw: &Firmware) -> Result<String, String> {
+    let root = &fw.dir().join("root");
+    let (id, name) = unpack(file, root, fw.version, &mut |n| tell(format!("Unpacking the IPA: {n}%")))?;
+    if !crate::ios::running() || fw.build != crate::firmware::current().build { return Ok(format!("{name} will be there at the next start of iOS")); }
     tell(format!("Installing {name}…"));
     let said = root.join(INBOX).join(format!("{id}.said"));
     for _ in 0..240 {
@@ -55,7 +57,7 @@ fn install(file: &File, root: &Path) -> Result<String, String> {
 }
 
 /// Checks the package and puts it into the inbox: the app's identifier and name. `said` hears the percent done.
-pub fn unpack(file: &File, root: &Path, said: &mut dyn FnMut(u64)) -> Result<(String, String), String> {
+pub fn unpack(file: &File, root: &Path, ios: &str, said: &mut dyn FnMut(u64)) -> Result<(String, String), String> {
     let all = zip::members(file).map_err(|_| "This is not an IPA file")?;
     let mut apps = all.iter().filter_map(|m| m.name.strip_prefix("Payload/")?.strip_suffix("/Info.plist")).filter(|a| a.ends_with(".app") && !a.contains('/'));
     let (Some(app), None) = (apps.next(), apps.next()) else { return Err("This IPA has no app in it".into()) };
@@ -64,7 +66,7 @@ pub fn unpack(file: &File, root: &Path, said: &mut dyn FnMut(u64)) -> Result<(St
     let (id, exe) = identity(&info).ok_or("Its Info.plist names no app")?;
     let text = |k| info.as_dictionary()?.get(k)?.as_string().filter(|s| !s.is_empty());
     let name = text("CFBundleDisplayName").or(text("CFBundleName")).unwrap_or(app.trim_end_matches(".app")).to_string();
-    if let Some(v) = text("MinimumOSVersion").filter(|v| version(v) > version("18.7.2")) { return Err(format!("{name} needs iOS {v}, this is iOS 18.7.2")); }
+    if let Some(v) = text("MinimumOSVersion").filter(|v| version(v) > version(ios)) { return Err(format!("{name} needs iOS {v}, this is iOS {ios}")); }
 
     let total = all.iter().map(|m| m.size).sum::<u64>().max(1);
     said(0);
@@ -284,7 +286,7 @@ mod tests {
         let plain = info("org.x", "<key>CFBundleName</key><string>Test</string>");
         let f = zipped(&[("Payload/", b""), ("Payload/X.app/Info.plist", &plain), ("Payload/X.app/X", &program(0)), ("Payload/X.app/PlugIns/W.appex/Info.plist", &info("org.x.w", "")),
             ("Payload/X.app/PlugIns/W.appex/X", &program(0)), ("iTunesMetadata.plist", b"")]);
-        assert_eq!(super::unpack(&f, &root, &mut |_| {}), Ok(("org.x".into(), "Test".into())));
+        assert_eq!(super::unpack(&f, &root, "18.7.2", &mut |_| {}), Ok(("org.x".into(), "Test".into())));
         let e = root.join(super::INBOX).join("org.x");
         let d = plist::Value::from_file(e.join("record.plist")).unwrap();
         let d = d.as_dictionary().unwrap();
@@ -294,7 +296,7 @@ mod tests {
         assert_eq!(std::fs::read(e.join("X.app").join(super::codesign::UNSIGNED)).unwrap(), b"org.x");
         assert!(root.join(super::INBOX).join(".new").exists());
 
-        let refused = |files: &[(&str, &[u8])]| super::unpack(&zipped(files), &root, &mut |_| {}).unwrap_err();
+        let refused = |files: &[(&str, &[u8])]| super::unpack(&zipped(files), &root, "18.7.2", &mut |_| {}).unwrap_err();
         assert!(refused(&[("Payload/X.app/Info.plist", &plain), ("Payload/X.app/X", &program(1))]).contains("encrypted"));
         assert!(refused(&[("Payload/X.app/Info.plist", &plain), ("Payload/X.app/../../../../evil", b"")]).contains("damaged"));
         assert!(refused(&[("Payload/X.app/Info.plist", &info("../x", "")), ("Payload/X.app/X", &program(0))]).contains("names no app"));

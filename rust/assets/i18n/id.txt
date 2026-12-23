@@ -4,7 +4,6 @@ Selesai
 Batal
 Hapus
 Hapus
-Ganti
 Ubah
 Pasang
 Nanti
@@ -128,7 +127,7 @@ Driver diimpor
 Driver GPU dihapus
 Berkas ini tidak bisa dibaca
 IPSW diimpor
-Ini bukan IPSW iOS 18.7.2 untuk iPhone XR
+Androi tidak menjalankan iOS dalam IPSW ini
 GPU tidak tersedia: iOS berjalan di CPU, lebih lambat
 Firmware dihapus
 Unduhan dihapus
@@ -145,13 +144,11 @@ Berkas firmware tidak bisa dibuka
 Android akan menghentikan iOS
 HP ini membatasi aplikasi pada 32 proses, sedangkan iOS menjalankan lebih dari 100. Cabut batas itu sekali, lalu nyalakan iOS.
 Hapus firmware?
-Berkas 8.7 GB akan dihapus. Kamu harus mengunduhnya lagi.
+Berkas {} GB akan dihapus. Kamu harus mengunduhnya lagi.
 Hapus unduhan?
 Yang sudah terunduh akan dihapus. Unduhan berikutnya mulai dari 0%. Pakai Berhenti kalau cuma mau menjeda.
 Nomor seri baru?
 iOS akan melihat iPhone yang berbeda, jadi mungkin perlu diaktifkan dan login lagi.
-Ganti firmware?
-Firmware yang sekarang dihapus setelah kamu memilih IPSW lain.
 Pasang Sileo?
 Sileo, dpkg, dan apt diunduh dari Procursus, dan ElleKit, yang memuat tweak, dari situsnya sendiri (24 MB), dengan lisensi masing-masing. Paket bisa mengubah atau merusak iOS di Androi, jadi pasang hanya yang kamu percaya.
 Hapus Sileo?
@@ -228,7 +225,7 @@ Memasang {}…
 iOS belum menjawab: {} akan muncul saat dinyalakan lagi
 Ini bukan berkas IPA
 Tidak ada aplikasi di IPA ini
-{} butuh iOS {}, sedangkan ini iOS 18.7.2
+{} butuh iOS {}, sedangkan ini iOS {}
 IPA ini rusak
 App Store mengenkripsinya: hanya IPA yang sudah didekripsi yang bisa jalan
 Sileo siap: lihat di Layar Utama iOS
@@ -255,3 +252,8 @@ Android akan menghentikan iOS. Cabut batas ini di penyiapan.
 Android mengizinkan iOS berjalan.
 Bahasa HP
 Hanya iOS
+Androi menjalankan sistem iOS 27.3 dari iPhone 18 Pro. Ukurannya sekitar 14.1 GB, jadi pakai Wi-Fi.
+Hentikan iOS dulu
+Setiap iOS punya aplikasi dan pengaturannya sendiri.
+Aplikasinya masuk ke iOS mana?
+Sileo hanya berfungsi di iOS 18

@@ -32,6 +32,7 @@ final class LogShare {
     private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "gpu-host.log"};
     private static final String[] CRASH_DIRS = {
         "ios/root/private/var/mobile/Library/Logs/CrashReporter", "ios/root/private/var/root/Library/Logs/CrashReporter",
+        "ios-24C69/root/private/var/mobile/Library/Logs/CrashReporter", "ios-24C69/root/private/var/root/Library/Logs/CrashReporter",
     };
 
     private LogShare() {}

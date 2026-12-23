@@ -2,6 +2,7 @@
 //! Starting iOS: androk's self-test, then launchd from the prepared root. The frames backboardd
 //! presents come over the panel socket (androk/src/panel.rs) and the boot screen shows them.
 
+use crate::firmware;
 use crate::prep::{self, Step};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -32,9 +33,10 @@ pub fn line(l: &str) {
     if n > 200 { s.lines.drain(..n - 200); }
 }
 
-pub fn dir() -> PathBuf { crate::data_dir().join("ios") }
+/// The current firmware's folder; it stays the same one while iOS runs or is prepared (ui.rs).
+pub fn dir() -> PathBuf { firmware::current().dir() }
 pub fn root() -> PathBuf { dir().join("root") }
-pub fn prepared() -> bool { dir().join("prepared").exists() }
+pub fn prepared() -> bool { firmware::current().prepared() }
 pub fn busy() -> bool { matches!(status().phase, Phase::Preparing { .. } | Phase::Booting) }
 
 fn prep_log(l: &str) {
@@ -48,13 +50,14 @@ fn prep_log(l: &str) {
 pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>) {
     if busy() { return; }
     set(Phase::Preparing { step: Step::Ramdisk, frac: 0.0, left: None });
+    let fw = firmware::current();
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
-        prep_log("preparing iOS 18.7.2 (22H124)");
+        prep_log(&format!("preparing {} ({}) for {}", fw.name(), fw.build, fw.device));
         #[cfg(target_os = "android")]
         if !crate::android::preparing(true) { prep_log("no notification: Android may stop this behind other apps"); }
         let mut last = (Step::Done, 0u32);
-        let r = prep::prepare(&ipsw, &dir(), &fetch, &mut |step, frac| {
+        let r = prep::prepare(fw, &ipsw, &fw.dir(), &fetch, &mut |step, frac| {
             let s = t.elapsed().as_secs_f32();
             set(Phase::Preparing { step, frac, left: remaining(s, frac) });
             let pct = (frac * 100.0) as u32;
@@ -492,8 +495,8 @@ pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smoot
 
 /// How sharp iOS draws (Settings, file data/quality): 0 two pixels a point and no blur, 1 two, 2 three.
 pub fn quality() -> usize { choice("quality", 1).min(2) }
-/// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always.
-pub fn island() -> usize { choice("island", 0).min(2) }
+/// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
+pub fn island() -> usize { if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
 pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];

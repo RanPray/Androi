@@ -4,7 +4,6 @@ Selesai
 Batal
 Padam
 Buang
-Ganti
 Tukar
 Pasang
 Kemudian
@@ -128,7 +127,7 @@ Pemacu diimport
 Pemacu GPU dibuang
 Fail ini tidak dapat dibaca
 IPSW diimport
-Ini bukan IPSW iOS 18.7.2 untuk iPhone XR
+Androi tidak menjalankan iOS dalam IPSW ini
 GPU tidak tersedia: iOS berjalan pada CPU, lebih perlahan
 Perisian tegar dibuang
 Muat turun dipadam
@@ -145,13 +144,11 @@ Fail perisian tegar tidak dapat dibuka
 Android akan menghentikan iOS
 Telefon ini membenarkan app menjalankan 32 proses, dan iOS menjalankan lebih 100. Buang had itu sekali, kemudian mulakan iOS.
 Buang perisian tegar?
-Fail 8.7 GB akan dipadam. Anda perlu memuat turunnya lagi.
+Fail {} GB akan dipadam. Anda perlu memuat turunnya lagi.
 Padam muat turun?
 Apa yang telah dimuat turun akan dipadam. Muat turun seterusnya bermula dari 0%. Gunakan Henti untuk menjeda.
 Nombor siri baharu?
 iOS akan melihat iPhone lain, jadi ia mungkin perlu diaktifkan dan dilog masuk semula.
-Ganti perisian tegar?
-Perisian tegar sekarang dibuang sebaik anda memilih IPSW lain.
 Pasang Sileo?
 Sileo, dpkg dan apt dimuat turun daripada Procursus, dan ElleKit, yang memuatkan tweak, daripada laman sendiri (24 MB), di bawah lesen masing-masing. Pakej boleh mengubah atau merosakkan iOS dalam Androi, jadi pasang hanya yang anda percayai.
 Buang Sileo?
@@ -228,7 +225,7 @@ Memasang {}…
 iOS belum menjawab: {} akan ada pada permulaan seterusnya
 Ini bukan fail IPA
 IPA ini tiada app
-{} memerlukan iOS {}, ini iOS 18.7.2
+{} memerlukan iOS {}, ini iOS {}
 IPA ini rosak
 App Store menyulitkannya: hanya IPA yang dinyahsulit boleh berjalan
 Sileo sedia: lihat di Skrin Utama iOS
@@ -255,3 +252,8 @@ Android akan menghentikan iOS. Buang had ini dalam persediaan.
 Android membenarkan iOS berjalan.
 Bahasa telefon
 iOS sahaja
+Androi menjalankan sistem iOS 27.3 iPhone 18 Pro. Saiznya kira-kira 14.1 GB, jadi gunakan Wi-Fi.
+Hentikan iOS dahulu
+Setiap iOS menyimpan apl dan tetapannya sendiri.
+Apl ini untuk iOS yang mana?
+Sileo hanya berfungsi dalam iOS 18

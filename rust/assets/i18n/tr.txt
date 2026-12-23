@@ -5,7 +5,6 @@ Vazgeç
 Sil
 Kaldır
 Değiştir
-Değiştir
 Yükle
 Sonra
 İndir
@@ -128,7 +127,7 @@ Sürücü içe aktarıldı
 GPU sürücüsü kaldırıldı
 Bu dosya okunamıyor
 IPSW içe aktarıldı
-Bu, iPhone XR için iOS 18.7.2 IPSW dosyası değil
+Androi bu IPSW’deki iOS’u çalıştırmaz
 GPU kullanılamıyor: iOS CPU’da çalışıyor, daha yavaş
 Ürün yazılımı kaldırıldı
 İndirme silindi
@@ -145,13 +144,11 @@ Android adı konum izniyle verir
 Android iOS’i durdururdu
 Bu telefon bir uygulamaya 32 işlem izni verir, iOS ise 100’den fazla çalıştırır. Bu sınırı bir kez kaldır, sonra iOS’i başlat.
 Ürün yazılımı kaldırılsın mı?
-8.7 GB’lık dosya silinir. Yeniden indirmen gerekir.
+{} GB’lık dosya silinir. Yeniden indirmen gerekir.
 İndirme silinsin mi?
 Şimdiye dek inen silinir. Sonraki indirme %0’dan başlar. Yalnızca ara vermek için Durdur’u kullan.
 Yeni seri numarası?
 iOS farklı bir iPhone görür; yeniden etkinleştirme ve giriş gerekebilir.
-Ürün yazılımı değiştirilsin mi?
-Başka bir IPSW seçtiğinde şimdiki ürün yazılımı kaldırılır.
 Sileo yüklensin mi?
 Sileo, dpkg ve apt Procursus’tan, tweak’leri yükleyen ElleKit ise kendi sitesinden (24 MB) kendi lisanslarıyla indirilir. Paketler Androi’deki iOS’i değiştirebilir veya bozabilir; yalnızca güvendiklerini yükle.
 Sileo kaldırılsın mı?
@@ -228,7 +225,7 @@ IPA açılıyor: %{}
 iOS yanıt vermedi: {} sonraki açılışta orada olacak
 Bu bir IPA dosyası değil
 Bu IPA’da uygulama yok
-{} için iOS {} gerekir, bu iOS 18.7.2
+{} için iOS {} gerekir, bu iOS {}
 Bu IPA bozuk
 App Store onu şifrelemiş: yalnızca şifresi çözülmüş IPA çalışır
 Sileo hazır: iOS’in Ana Ekran’ına bak
@@ -255,3 +252,8 @@ Android iOS’i durdururdu. Bunu kurulumda kaldır.
 Android iOS’in çalışmasına izin veriyor.
 Telefonun dili
 Yalnız iOS
+Androi, iPhone 18 Pro’ın iOS 27.3 sistemini çalıştırır. Yaklaşık 14.1 GB, bu yüzden Wi-Fi kullan.
+Önce iOS’u durdur
+Her iOS kendi uygulamalarını ve ayarlarını tutar.
+Uygulama hangi iOS’a gitsin?
+Sileo yalnızca iOS 18’de çalışır

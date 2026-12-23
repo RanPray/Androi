@@ -4,7 +4,6 @@
 取消
 刪除
 移除
-取代
 更改
 安裝
 稍後
@@ -128,7 +127,7 @@ iOS 為 {} Hz，適合較快的手機。
 已移除 GPU 驅動程式
 無法讀取此檔案
 已匯入 IPSW
-這不是 iPhone XR 的 iOS 18.7.2 IPSW
+Androi 無法執行此 IPSW 中的 iOS
 GPU 無法使用：iOS 在 CPU 上執行，較慢
 已移除韌體
 已刪除下載
@@ -145,13 +144,11 @@ iOS 顯示你的 Wi-Fi 真實名稱
 Android 會停止 iOS
 這支手機只允許一個 App 執行 32 個程序，而 iOS 執行 100 多個。請解除一次該限制，再啟動 iOS。
 要移除韌體嗎？
-將刪除 8.7 GB 的檔案。之後需要重新下載。
+將刪除 {} GB 的檔案。之後需要重新下載。
 要刪除下載嗎？
 已下載的內容會被刪除，下次從 0% 開始。如需暫停，請使用「停止」。
 要換新序號嗎？
 iOS 會看到另一支 iPhone，可能需要重新啟用和登入。
-要取代韌體嗎？
-選擇另一個 IPSW 後，現在的韌體會被移除。
 要安裝 Sileo 嗎？
 Sileo、dpkg 和 apt 從 Procursus 下載，載入插件的 ElleKit 從其官網下載（24 MB），各自遵循其授權。套件可能改變或損壞 Androi 中的 iOS，請只安裝你信任的內容。
 要移除 Sileo 嗎？
@@ -228,7 +225,7 @@ Androi 需要什麼，以及這支手機有什麼。
 iOS 沒有回應：{} 會在下次啟動時出現
 這不是 IPA 檔案
 此 IPA 中沒有 App
-{} 需要 iOS {}，這是 iOS 18.7.2
+{} 需要 iOS {}，這是 iOS {}
 此 IPA 已損壞
 App Store 已將其加密：只有解密的 IPA 才能執行
 Sileo 已就緒：請看 iOS 主畫面
@@ -255,3 +252,8 @@ Android 會停止 iOS。請在設定精靈中解除。
 Android 允許 iOS 執行。
 手機的語言
 僅 iOS
+Androi 執行 iPhone 18 Pro 的 iOS 27.3 系統。約 14.1 GB，請使用 Wi-Fi。
+請先停止 iOS
+每個 iOS 都有自己的 App 和設定。
+要將 App 安裝到哪個 iOS？
+Sileo 僅適用於 iOS 18

@@ -275,16 +275,18 @@ pub enum Action { Language, SetLanguage(Option<usize>), Next, Back, Recheck, Lif
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
 
-/// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island.
+/// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island. And with more than one
+/// firmware on the phone: the one to start, and the one an IPA goes into.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pick { Size, Quality, Island }
+pub enum Pick { Size, Quality, Island, Firmware, Ipa }
 impl Pick {
-    fn file(self) -> &'static str { ["size", "quality", "island"][self as usize] }
-    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island"][self as usize] }
-    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera."][self as usize] }
-    fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island() } }
+    fn file(self) -> &'static str { ["size", "quality", "island", "", ""][self as usize] }
+    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA"][self as usize] }
+    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?"][self as usize] }
+    fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island(),
+        Pick::Firmware => firmware::ALL.iter().position(|f| f.build == firmware::current().build).unwrap_or(0), Pick::Ipa => usize::MAX } }
     /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
     fn choices(self) -> Vec<(usize, String, String)> {
         let pixels = |q, p| { let (w, h, scale) = crate::ios::sizes(q, p); format!("{}×{}", w * scale, h * scale) };
@@ -293,6 +295,8 @@ impl Pick {
             Pick::Size => crate::ios::POINTS.iter().map(|&p| (p, if p == 0 { format!("{} · {} pt", tr("Auto"), crate::ios::sizes(q, 0).0) } else { format!("{p} pt wide") }, pixels(q, p))).collect(),
             Pick::Quality => ["2× · no blur", "2×", "3×"].iter().enumerate().map(|(i, l)| (i, l.to_string(), pixels(i, crate::ios::points()))).collect(),
             Pick::Island => ["Off", "With Live Activities", "Always"].iter().enumerate().map(|(i, l)| (i, l.to_string(), String::new())).collect(),
+            Pick::Firmware | Pick::Ipa => firmware::ALL.iter().enumerate().filter(|(_, f)| f.prepared() || self == Pick::Firmware && State::load(f) != State::None)
+                .map(|(i, f)| (i, f.name(), f.device.to_string())).collect(),
         }
     }
     fn value(self) -> String { let now = self.now(); self.choices().into_iter().find(|c| c.0 == now).map(|c| c.1).unwrap_or_default() }
@@ -355,6 +359,8 @@ pub struct Ui {
     pub device: device::Info,
     gpu: (String, bool),
     pub fw: State,
+    /// The iOS that the IPA being picked goes into.
+    ipa_to: Option<&'static firmware::Firmware>,
     toggles: [bool; TOGGLES.len()],
     /// The page that Root or Language was opened from.
     root_from: Screen,
@@ -415,7 +421,8 @@ impl Ui {
             touch: None,
             device: device::Info::default(),
             gpu: (String::new(), false),
-            fw: State::load(),
+            fw: State::load(firmware::current()),
+            ipa_to: None,
             toggles: [true, true, crate::camera::by_default(), false, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
@@ -498,7 +505,7 @@ impl Ui {
         }
         #[cfg(target_os = "android")]
         if let Some(uri) = crate::android::picked_ipa() {
-            match crate::android::open_uri(&uri) { Some(f) => crate::ipa::import(f), None => self.toast("This file cannot be read") }
+            match crate::android::open_uri(&uri) { Some(f) => crate::ipa::import(f, self.ipa_to.take().unwrap_or(firmware::current())), None => self.toast("This file cannot be read") }
         }
         // The launcher's "Settings" shortcut: open the Settings tab, iOS keeps running.
         #[cfg(target_os = "android")]
@@ -507,14 +514,24 @@ impl Ui {
         }
         #[cfg(target_os = "android")]
         if let Some((name, size, uri)) = crate::android::picked_ipsw() {
-            let ok = firmware::matches(&name, size);
-            // The confirmed replace: drop the downloaded copy only once a new file was picked.
-            if matches!(self.fw, State::Downloaded | State::Downloading { .. }) { crate::android::cancel_download(); }
-            log::info!("imported {name} ({size} bytes) from {uri}: {}", if ok { "matches" } else { "does not match" });
-            let _ = std::fs::write(crate::data_dir().join("firmware.uri"), &uri);
-            self.fw = State::Imported { name, size, ok };
-            self.fw.save();
-            self.toast(if ok { "IPSW imported" } else { "This is not the iOS 18.7.2 IPSW for iPhone XR" });
+            let found = firmware::matching(&name, size);
+            log::info!("imported {name} ({size} bytes) from {uri}: {}", found.map_or("unknown".into(), |f| f.name()));
+            match found {
+                Some(_) if crate::ios::running() || crate::ios::busy() => self.toast("Stop iOS first"),
+                Some(f) => {
+                    self.switch(f);
+                    // Its downloaded copy is of no use beside the picked file.
+                    if matches!(self.fw, State::Downloaded | State::Downloading { .. }) { crate::android::cancel_download(); }
+                    let _ = std::fs::write(f.uri(), &uri);
+                    self.fw = State::Imported { name, size, ok: true };
+                    self.fw.save(f);
+                    self.toast("IPSW imported");
+                }
+                None => {
+                    if self.fw == State::None { self.fw = State::Imported { name, size, ok: false }; }
+                    self.toast("Androi does not run the iOS in this IPSW");
+                }
+            }
         }
     }
 
@@ -553,7 +570,7 @@ impl Ui {
             moving |= self.knob_lift[i].step(dt) | (self.knob_hold[i] > 0.0);
         }
         for k in &mut self.knobs { moving |= k.step(dt); }
-        let want = match self.fw { State::Downloading { done, .. } => done as f32 / firmware::SIZE as f32, _ => 0.0 };
+        let want = match self.fw { State::Downloading { done, .. } => done as f32 / firmware::current().size as f32, _ => 0.0 };
         self.prog += (want - self.prog) * (1.0 - (-dt * 6.0).exp());
         for s in &mut self.scroll { moving |= s.step(dt); }
         if let Some((_, t)) = &mut self.toast {
@@ -582,13 +599,24 @@ impl Ui {
         self.screen == Screen::Boot && crate::ios::running() && (layer || !crate::ios::awake())
     }
 
+    /// Makes `f` the firmware that is shown, started and downloaded; not while iOS runs or is prepared.
+    fn switch(&mut self, f: &'static firmware::Firmware) {
+        if f.build != firmware::current().build {
+            #[cfg(target_os = "android")]
+            if matches!(self.fw, State::Downloading { .. }) { crate::android::pause_download(); }
+            firmware::choose(f);
+        }
+        self.fw = State::load(f);
+        self.prog = 0.0;
+    }
+
     fn poll_download(&mut self) {
         #[cfg(target_os = "android")]
         match crate::android::download_state() {
-            Some((8, _, _)) => { self.fw = State::Downloaded; self.fw.save(); log::info!("firmware download finished"); }
-            Some((16, _, _)) => { self.fw = State::Failed; self.fw.save(); log::warn!("firmware download failed"); }
+            Some((8, _, _)) => { self.fw = State::Downloaded; self.fw.save(firmware::current()); log::info!("firmware download finished"); }
+            Some((16, _, _)) => { self.fw = State::Failed; self.fw.save(firmware::current()); log::warn!("firmware download failed"); }
             Some((st, done, _)) => self.fw = State::Downloading { done, paused: st == 4, waiting: st == 1 },
-            None => { self.fw = State::None; self.fw.save(); }
+            None => { self.fw = State::None; self.fw.save(firmware::current()); }
         }
     }
 
@@ -694,7 +722,7 @@ impl Ui {
                 #[cfg(target_os = "android")]
                 crate::android::cancel_download();
                 self.fw = State::None;
-                self.fw.save();
+                self.fw.save(firmware::current());
                 self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
             Confirm::RemoveDriver => {
@@ -718,10 +746,6 @@ impl Ui {
                 self.serial = (0..12).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; abc[(x % abc.len() as u64) as usize] as char }).collect();
                 self.save_settings();
                 self.toast("New serial number. It applies at the next iOS start.");
-            }
-            Confirm::ReplaceFirmware => {
-                #[cfg(target_os = "android")]
-                crate::android::pick_ipsw();
             }
         }
     }
@@ -752,14 +776,14 @@ impl Ui {
             }
             Action::Download => {
                 #[cfg(target_os = "android")]
-                if crate::android::start_download(firmware::URL) {
+                if crate::android::start_download(&format!("{} {}", firmware::current().url, firmware::current().size)) {
                     let done = if let State::Downloading { done, .. } = self.fw { done } else { 0 };
                     self.fw = State::Downloading { done, paused: false, waiting: true };
-                    self.fw.save();
+                    self.fw.save(firmware::current());
                 }
                 #[cfg(not(target_os = "android"))]
-                { self.fw = State::Downloading { done: firmware::SIZE * 42 / 100, paused: false, waiting: false }; }
-                log::info!("firmware download from {}", firmware::URL);
+                { self.fw = State::Downloading { done: firmware::current().size * 42 / 100, paused: false, waiting: false }; }
+                log::info!("firmware download from {}", firmware::current().url);
             }
             // Stop needs no question: nothing is lost, Play goes on from the same byte.
             Action::PauseDownload => {
@@ -769,13 +793,10 @@ impl Ui {
                 log::info!("firmware download stopped");
             }
             Action::CancelDownload => self.ask(Confirm::CancelDownload),
-            Action::Import => match self.fw {
-                State::None | State::Failed => {
-                    #[cfg(target_os = "android")]
-                    crate::android::pick_ipsw();
-                }
-                _ => self.ask(Confirm::ReplaceFirmware),
-            },
+            Action::Import => {
+                #[cfg(target_os = "android")]
+                crate::android::pick_ipsw();
+            }
             Action::Finish => {
                 let _ = std::fs::write(crate::data_dir().join("setup_done"), "1");
                 self.lens = Spring { x: 0.0, target: 0.0, v: 0.0, ..self.lens };
@@ -827,12 +848,18 @@ impl Ui {
                 crate::android::open_url("https://github.com/RanPray/Androi");
             }
             Action::ImportIpa => {
-                if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                self.ipa_to = None;
+                match firmware::ALL.iter().filter(|f| f.prepared()).count() {
+                    0 if cfg!(target_os = "android") => { self.toast("Prepare iOS first, under Firmware"); return; }
+                    0 | 1 => self.ipa_to = firmware::ALL.iter().find(|f| f.prepared()),
+                    _ => return self.ask(Confirm::Pick(Pick::Ipa)),
+                }
                 #[cfg(target_os = "android")]
                 crate::android::pick_ipa();
             }
             Action::Sileo => {
                 if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                if firmware::current().build != "22H124" { self.toast("Sileo works in iOS 18 only"); return; }
                 if crate::sileo::step().is_none() { self.ask(if crate::sileo::on() { Confirm::RemoveSileo } else { Confirm::InstallSileo }); }
             }
             // Android tells the name only to apps that may know where the phone is.
@@ -856,6 +883,17 @@ impl Ui {
             Action::Choose(p, n) => {
                 self.act(Action::CloseDialog);
                 if n == p.now() { return; }
+                match p {
+                    Pick::Firmware if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
+                    Pick::Firmware => return self.switch(&firmware::ALL[n]),
+                    Pick::Ipa => {
+                        self.ipa_to = Some(&firmware::ALL[n]);
+                        #[cfg(target_os = "android")]
+                        crate::android::pick_ipa();
+                        return;
+                    }
+                    _ => {}
+                }
                 crate::ios::choose(p.file(), n);
                 self.toast(if crate::ios::running() { "Saved, for the next start of iOS" } else { "Saved" });
             }
@@ -918,7 +956,7 @@ impl Ui {
                 {
                     let f = match &self.fw {
                         State::Downloaded => crate::android::firmware_path().and_then(|p| std::fs::File::open(p).ok()),
-                        _ => std::fs::read_to_string(crate::data_dir().join("firmware.uri")).ok().and_then(|u| crate::android::open_uri(u.trim())),
+                        _ => std::fs::read_to_string(firmware::current().uri()).ok().and_then(|u| crate::android::open_uri(u.trim())),
                     };
                     match f {
                         Some(f) => crate::ios::prepare(f, crate::android::fetch),
@@ -1011,7 +1049,7 @@ impl Ui {
         d.rect(Layer::Over, x + 20.0, y + 27.0, 10.0, 10.0, 5.0, rgba(if run { GREEN } else { MUTED }, 1.0));
         d.text(Layer::Over, x + 40.0, y + 20.0, 19.0, FontW::Bold, rgba(INK, 1.0), if run { "iOS is running" } else { "iOS is off" });
         let gpu = if crate::ios::cpu_chosen() { "CPU".into() } else { crate::ios::driver().map_or_else(|| tr("phone driver").into_owned(), |d| d.0) };
-        d.text(Layer::Over, x + 20.0, y + 52.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), &format!("iPhone XR · iOS 18.7.2 · GPU: {gpu}"));
+        d.text(Layer::Over, x + 20.0, y + 52.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), &format!("{} · {} · GPU: {gpu}", firmware::current().device, firmware::current().name()));
         let by = y + 96.0;
         let buttons: Vec<(Action, &str, u32)> = if run { vec![(Action::Resume, "Return to iOS", INK), (Action::CloseBoot, "Stop iOS", RED)] } else { vec![(Action::Start, "Start iOS", INK)] };
         let bw = (w - 40.0 - 12.0 * (buttons.len() as f32 - 1.0)) / buttons.len() as f32;
@@ -1230,15 +1268,23 @@ impl Ui {
     /// Firmware card: what it is, its state and the download/import buttons. Returns the bottom.
     fn firmware_card(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
         let st = self.fw.clone();
-        let h = 238.0;
+        let fw = firmware::current();
+        let h = 250.0;
         self.card(d, x, y, w, h);
         d.logo(Layer::Over, x + 18.0, y + 18.0, 52.0);
-        d.text(Layer::Over, x + 84.0, y + 18.0, 22.0, FontW::Black, rgba(INK, 1.0), "iOS 18.7.2");
-        let bw = d.measure(12.0, FontW::Bold, firmware::BUILD) + 16.0;
+        d.text(Layer::Over, x + 84.0, y + 18.0, 22.0, FontW::Black, rgba(INK, 1.0), &fw.name());
+        if firmware::present().len() > 1 {
+            let a = Action::Pick(Pick::Firmware);
+            let bw = d.measure(14.0, FontW::Bold, &tr("Change")) + 28.0;
+            pill(d, x + w - 18.0 - bw, y + 18.0, bw, 34.0, 17.0, 0x2C2C2E, self.pressed(a));
+            d.text_center(Layer::Over, x + w - 18.0 - bw / 2.0, y + 26.0, 14.0, FontW::Bold, rgba(INK, 1.0), "Change");
+            self.hit(x + w - 24.0 - bw, y + 12.0, bw + 12.0, 46.0, a);
+        }
+        let bw = d.measure(12.0, FontW::Bold, fw.build) + 16.0;
         d.rect(Layer::Over, x + 84.0, y + 48.0, bw, 22.0, 11.0, rgba(GREEN, 0.18));
-        d.text(Layer::Over, x + 92.0, y + 52.0, 12.0, FontW::Bold, rgba(GREEN, 1.0), firmware::BUILD);
-        d.text(Layer::Over, x + 92.0 + bw, y + 52.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), "iPhone XR · iPhone11,8");
-        let info = [("Size", firmware::gb(firmware::SIZE)), ("Source", "updates.cdn-apple.com".to_string())];
+        d.text(Layer::Over, x + 92.0, y + 52.0, 12.0, FontW::Bold, rgba(GREEN, 1.0), fw.build);
+        d.text(Layer::Over, x + 92.0 + bw, y + 52.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), &format!("{} · {}", fw.device, fw.identifier));
+        let info = [("Size", firmware::gb(fw.size)), ("Source", "updates.cdn-apple.com".to_string())];
         for (i, (k, v)) in info.iter().enumerate() {
             let ry = y + 86.0 + i as f32 * 24.0;
             d.text(Layer::Over, x + 18.0, ry, 14.0, FontW::Medium, rgba(MUTED, 1.0), k);
@@ -1251,8 +1297,8 @@ impl Ui {
         match &st {
             State::Downloading { done, paused, waiting } => {
                 let k = self.prog.clamp(0.0, 1.0);
-                let shown = (k as f64 * firmware::SIZE as f64) as u64;
-                let of = format!("{} of {}", firmware::gb(shown.min(*done)), firmware::gb(firmware::SIZE));
+                let shown = (k as f64 * fw.size as f64) as u64;
+                let of = format!("{} of {}", firmware::gb(shown.min(*done)), firmware::gb(fw.size));
                 let label = if *paused { format!("Stopped · {of}") } else if *waiting { "Waiting for the network".to_string() } else { format!("Downloading · {of}") };
                 d.fit(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), &label, w - 86.0);
                 let pct = format!("{:.0}%", k * 100.0);
@@ -1280,7 +1326,8 @@ impl Ui {
                         d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
                         d.text(Layer::Over, x + 46.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), "iOS is prepared");
                         d.text(Layer::Over, x + 46.0, sy + 28.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), "Unpacked and ready for androk.");
-                        self.small_button(d, x + 18.0, sy + 50.0, w - 36.0, "Remove firmware", "trash-2", Action::DeleteFirmware);
+                        self.small_button(d, x + 18.0, sy + 50.0, half, "Import IPSW", "file-up", Action::Import);
+                        self.small_button(d, x + 30.0 + half, sy + 50.0, half, "Remove", "trash-2", Action::DeleteFirmware);
                     }
                     _ => {
                         let (icon, c, t) = match &phase {
@@ -1332,7 +1379,8 @@ impl Ui {
     }
 
     fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
-        let y = self.title(d, y, "iOS firmware", "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi.");
+        let y = self.title(d, y, "iOS firmware", if firmware::current().build == "22H124" { "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi." }
+            else { "Androi runs the iOS 27.3 system of the iPhone 18 Pro. It is about 14.1 GB, so use Wi-Fi." });
         let end = self.firmware_card(d, y, x, w);
         let nh = d.para(Layer::Scene, x + 8.0, end + 14.0, 12.5, FontW::Medium, rgba(MUTED, 0.9),
             "Leaving the app is fine: Android keeps downloading in the background and shows its progress in the notifications.", w - 16.0);
@@ -1437,8 +1485,8 @@ impl Ui {
             let (cx, cy) = ((i % 4) as f32, (i / 4) as f32);
             d.rect(Layer::Over, px + 9.0 + cx * 14.5, y + 44.0 + cy * 15.0, 10.0, 10.0, 3.0, rgba(INK, if i % 3 == 0 { 0.9 } else { 0.35 }));
         }
-        d.text(Layer::Over, px + 92.0, y + 24.0, 24.0, FontW::Black, rgba(INK, 1.0), "iOS 18.7.2");
-        d.text(Layer::Over, px + 92.0, y + 56.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), "iPhone XR · 22H124");
+        d.text(Layer::Over, px + 92.0, y + 24.0, 24.0, FontW::Black, rgba(INK, 1.0), &firmware::current().name());
+        d.text(Layer::Over, px + 92.0, y + 56.0, 14.0, FontW::Medium, rgba(MUTED, 1.0), &format!("{} · {}", firmware::current().device, firmware::current().build));
         let (fc, ft) = if self.fw.ready() { (GREEN, "Firmware ready") } else if matches!(self.fw, State::Downloading { .. }) { (AMBER, "Downloading firmware") } else { (AMBER, "No firmware yet") };
         d.rect(Layer::Over, px + 92.0, y + 86.0, 8.0, 8.0, 4.0, rgba(fc, 1.0));
         d.text(Layer::Over, px + 106.0, y + 81.0, 14.0, FontW::Bold, rgba(fc, 1.0), ft);
@@ -1497,8 +1545,8 @@ impl Ui {
         let w = self.w - 32.0;
         let serial = self.serial.clone();
         let mut ios = vec![
-            Row::Value("smartphone", "Device", "iPhone XR".into(), Action::None),
-            Row::Value("layers", "Version", "18.7.2 (22H124)".into(), Action::None),
+            Row::Value("smartphone", "Device", firmware::current().device.into(), Action::None),
+            Row::Value("layers", "Version", format!("{} ({})", firmware::current().version, firmware::current().build), Action::None),
             Row::Value("package", "Serial number", serial, Action::Serial),
             Row::Value("package-plus", "Import IPA", String::new(), Action::ImportIpa),
             Row::Value("wifi", "Wi-Fi name in iOS", if wifi_named() { "Real" } else { "Hidden" }.into(), Action::WifiName),
@@ -1532,6 +1580,7 @@ impl Ui {
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
         let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
         for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island)] {
+            if p == Pick::Island && firmware::current().island { continue; } // always on, as on that iPhone
             rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
         }
         // Only the GPU's frames are paced.
@@ -1716,6 +1765,7 @@ impl Ui {
         let k = self.dlg.value().clamp(0.0, 1.0);
         if let Confirm::Pick(p) = self.shown { return self.picker(d, p, k); }
         let newer = format!("Androi {} is out", self.newer);
+        let gone = format!("The {:.1} GB file is deleted. You need to download it again.", firmware::current().size as f64 / 1e9);
         let (no, no_act, main) = match self.shown {
             Confirm::Update => ("Later", Action::CloseDialog, GREEN),
             Confirm::Limit => ("Start anyway", Action::Start, GREEN),
@@ -1725,10 +1775,9 @@ impl Ui {
             Confirm::Pick(_) => unreachable!(),
             Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
             Confirm::Limit => ("Android would stop iOS", "This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.", "Show how"),
-            Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
+            Confirm::RemoveFirmware => ("Remove firmware?", gone.as_str(), "Remove"),
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
-            Confirm::ReplaceFirmware => ("Replace firmware?", "The firmware you have now is removed once you pick another IPSW.", "Replace"),
             Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),
             Confirm::RemoveSileo => ("Remove Sileo?", "The bootstrap goes with every package and tweak that was installed through it.", "Remove"),
             Confirm::RemovePasscode => ("Remove iOS passcode?", "For when you forgot it. iOS asks for none from its next start; your apps and settings stay.", "Remove"),

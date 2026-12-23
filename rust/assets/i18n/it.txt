@@ -4,7 +4,6 @@ Fine
 Annulla
 Elimina
 Rimuovi
-Sostituisci
 Cambia
 Installa
 Più tardi
@@ -128,7 +127,7 @@ Driver importato
 Driver GPU rimosso
 Questo file non è leggibile
 IPSW importato
-Questo non è l’IPSW di iOS 18.7.2 per iPhone XR
+Androi non esegue l’iOS di questo IPSW
 GPU non disponibile: iOS gira sulla CPU, più lento
 Firmware rimosso
 Download eliminato
@@ -145,13 +144,11 @@ Impossibile aprire il file del firmware
 Android fermerebbe iOS
 Questo telefono concede a un’app 32 processi, e iOS ne esegue più di 100. Togli quel limite una volta, poi avvia iOS.
 Rimuovere il firmware?
-Il file da 8.7 GB viene eliminato. Dovrai scaricarlo di nuovo.
+Il file da {} GB viene eliminato. Dovrai scaricarlo di nuovo.
 Eliminare il download?
 Ciò che è stato scaricato viene eliminato. Il prossimo download parte da 0%. Usa Ferma per metterlo in pausa.
 Nuovo numero di serie?
 iOS vedrà un altro iPhone, quindi potrebbe servire riattivarlo e accedere di nuovo.
-Sostituire il firmware?
-Il firmware attuale viene rimosso quando scegli un altro IPSW.
 Installare Sileo?
 Sileo, dpkg e apt si scaricano da Procursus, ed ElleKit, che carica i tweak, dal suo sito (24 MB), con le proprie licenze. I pacchetti possono cambiare o rompere iOS in Androi: installa solo ciò di cui ti fidi.
 Rimuovere Sileo?
@@ -228,7 +225,7 @@ Installazione di {}…
 iOS non ha risposto: {} ci sarà al prossimo avvio
 Questo non è un file IPA
 Questo IPA non contiene app
-{} richiede iOS {}, questo è iOS 18.7.2
+{} richiede iOS {}, questo è iOS {}
 Questo IPA è danneggiato
 L’App Store l’ha cifrato: funziona solo un IPA decifrato
 Sileo è pronto: guarda nella schermata Home di iOS
@@ -255,3 +252,8 @@ Android fermerebbe iOS. Togli questo limite nella configurazione.
 Android lascia girare iOS.
 La lingua del telefono
 Solo iOS
+Androi esegue il sistema iOS 27.3 dell’iPhone 18 Pro. È di circa 14.1 GB, quindi usa il Wi-Fi.
+Prima ferma iOS
+Ogni iOS mantiene le proprie app e impostazioni.
+Quale iOS riceve l’app?
+Sileo funziona solo in iOS 18

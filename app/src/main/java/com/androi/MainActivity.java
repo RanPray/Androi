@@ -26,7 +26,6 @@ import android.view.WindowManager;
  */
 public class MainActivity extends NativeActivity {
     private static final int PICK_IPSW = 7;
-    private static final long FIRMWARE_SIZE = 8683872901L;
     private volatile String picked;
     /** System bars while iOS starts or runs: "" shown, "all" hidden, "nav" all but the navigation bar. */
     private String bars = "";
@@ -116,19 +115,20 @@ public class MainActivity extends NativeActivity {
         try { return Updates.newer(this); } catch (Exception e) { return null; }
     }
 
-    /** Starts the firmware download, or goes on from where Stop left it. */
-    public void startDownload(String url) {
+    /** Starts the firmware download ("address size"), or goes on from where Stop left it. */
+    public void startDownload(String what) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 8);
         }
-        DownloadService.start(this, url, FIRMWARE_SIZE);
+        String[] w = what.split(" ");
+        DownloadService.start(this, w[0], Long.parseLong(w[1]));
     }
 
     /** Keeps the app going behind other apps while it unpacks iOS; an empty word ends that. */
     public void preparing(String on) { DownloadService.preparing(getApplicationContext(), !on.isEmpty()); }
 
     /** "status done total" of the firmware download (1 waiting, 2 running, 4 stopped, 8 done, 16 failed), or null. */
-    public String downloadState() { return DownloadService.state(this, FIRMWARE_SIZE); }
+    public String downloadState() { return DownloadService.state(this); }
 
     /** Stop: keeps what is downloaded, so the next start goes on from there. */
     public void pauseDownload(String unused) { DownloadService.pause(); }

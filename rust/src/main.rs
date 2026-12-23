@@ -20,7 +20,7 @@ fn main() {
         };
         let mut last = (androi::prep::Step::Done, 0u32);
         let f = std::fs::File::open(&ipsw).expect("IPSW");
-        let r = androi::prep::prepare(&f, dir.as_ref(), &fetch, &mut |s, k| {
+        let r = androi::prep::prepare(firmware::current(), &f, dir.as_ref(), &fetch, &mut |s, k| {
             let pct = (k * 100.0) as u32;
             if (s, pct) != last { last = (s, pct); eprintln!("{s:?} {pct}%"); }
         });
@@ -94,10 +94,10 @@ fn shot(args: &[String], out: &str) {
     u.set_tab(arg(args, "--tab").and_then(|s| s.parse().ok()).unwrap_or(0));
     u.screen = match arg(args, "--setup").and_then(|s| s.parse().ok()) { Some(n) => ui::Screen::Setup(n), None if args.iter().any(|a| a == "--panel") => ui::Screen::Panel, None if args.iter().any(|a| a == "--language") => ui::Screen::Language, None if args.iter().any(|a| a == "--root") => { androi::root::check_now(); ui::Screen::Root } None => ui::Screen::Main };
     u.fw = match arg(args, "--fw").as_deref() {
-        Some("dl") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: false, waiting: false },
-        Some("stopped") => firmware::State::Downloading { done: firmware::SIZE * 42 / 100, paused: true, waiting: false },
+        Some("dl") => firmware::State::Downloading { done: firmware::ALL[0].size * 42 / 100, paused: false, waiting: false },
+        Some("stopped") => firmware::State::Downloading { done: firmware::ALL[0].size * 42 / 100, paused: true, waiting: false },
         Some("done") => firmware::State::Downloaded,
-        Some("import") => firmware::State::Imported { name: firmware::FILE_NAME.into(), size: firmware::SIZE, ok: true },
+        Some("import") => firmware::State::Imported { name: "iPhone11,8_18.7.2_22H124_Restore.ipsw".into(), size: firmware::ALL[0].size, ok: true },
         Some("bad") => firmware::State::Imported { name: "iPhone11,8_18.7.8_22H352_Restore.ipsw".into(), size: 8_700_000_000, ok: false },
         _ => firmware::State::None,
     };

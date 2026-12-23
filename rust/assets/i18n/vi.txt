@@ -4,7 +4,6 @@ Xong
 Hủy
 Xóa
 Gỡ
-Thay thế
 Đổi
 Cài
 Để sau
@@ -128,7 +127,7 @@ Tệp này không có driver Vulkan
 Đã gỡ driver GPU
 Không đọc được tệp này
 Đã nhập IPSW
-Đây không phải IPSW iOS 18.7.2 cho iPhone XR
+Androi không chạy iOS trong IPSW này
 Không có GPU: iOS chạy bằng CPU, chậm hơn
 Đã gỡ firmware
 Đã xóa bản tải
@@ -145,13 +144,11 @@ Không mở được tệp firmware
 Android sẽ dừng iOS
 Máy này cho một ứng dụng chạy 32 tiến trình, còn iOS chạy hơn 100. Gỡ giới hạn đó một lần rồi khởi động iOS.
 Gỡ firmware?
-Tệp 8.7 GB sẽ bị xóa. Bạn sẽ phải tải lại.
+Tệp {} GB sẽ bị xóa. Bạn sẽ phải tải lại.
 Xóa bản tải?
 Phần đã tải sẽ bị xóa. Lần tải sau bắt đầu từ 0%. Dùng Dừng nếu chỉ muốn tạm ngưng.
 Số sê-ri mới?
 iOS sẽ thấy một iPhone khác, nên có thể cần kích hoạt và đăng nhập lại.
-Thay firmware?
-Firmware hiện tại bị gỡ khi bạn chọn IPSW khác.
 Cài Sileo?
 Sileo, dpkg và apt được tải từ Procursus, còn ElleKit, thứ nạp tweak, từ trang riêng (24 MB), theo giấy phép của chúng. Gói có thể thay đổi hoặc làm hỏng iOS trong Androi, nên chỉ cài thứ bạn tin.
 Gỡ Sileo?
@@ -228,7 +225,7 @@ Còn khoảng {} phút.
 iOS chưa trả lời: {} sẽ có ở lần khởi động sau
 Đây không phải tệp IPA
 IPA này không có ứng dụng
-{} cần iOS {}, đây là iOS 18.7.2
+{} cần iOS {}, đây là iOS {}
 IPA này bị hỏng
 App Store đã mã hóa nó: chỉ IPA đã giải mã mới chạy được
 Sileo đã sẵn sàng: xem Màn hình chính của iOS
@@ -255,3 +252,8 @@ Android sẽ dừng iOS. Hãy gỡ giới hạn này khi thiết lập.
 Android cho iOS chạy.
 Ngôn ngữ của máy
 Chỉ iOS
+Androi chạy hệ thống iOS 27.3 của iPhone 18 Pro. Nó khoảng 14.1 GB, nên hãy dùng Wi-Fi.
+Hãy dừng iOS trước
+Mỗi iOS giữ ứng dụng và cài đặt riêng.
+Cài ứng dụng vào iOS nào?
+Sileo chỉ chạy trên iOS 18

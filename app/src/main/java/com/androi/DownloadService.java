@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.file.Files;
 
 /**
  * Downloads the firmware with HTTP ranges into a .part file, so Stop keeps what is downloaded and
@@ -35,16 +36,22 @@ public class DownloadService extends Service {
     private static PowerManager.WakeLock awake;
     private static DownloadService preparing;
 
-    static File target(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw"); }
-    static File part(Context c) { return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "firmware.ipsw.part"); }
+    /** The current firmware's file: Rust writes its build number (firmware.rs); the first one's file has no number. */
+    static File target(Context c) {
+        String build = "";
+        try { build = new String(Files.readAllBytes(new File(c.getFilesDir(), "firmware-current").toPath())).trim(); } catch (IOException e) { /* none chosen yet */ }
+        String name = build.isEmpty() || build.equals("22H124") ? "firmware.ipsw" : "firmware-" + build + ".ipsw";
+        return new File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), name);
+    }
+    static File part(Context c) { return new File(target(c) + ".part"); }
 
     /** "status done total", also when the service is not running (from the files on disk), or null. */
-    static String state(Context c, long size) {
+    static String state(Context c) {
         if (worker != null) return status + " " + done + " " + total;
-        if (status == FAILED) return FAILED + " " + done + " " + size;
-        if (target(c).isFile()) return DONE + " " + size + " " + size;
+        if (status == FAILED) return FAILED + " " + done + " " + total;
+        if (target(c).isFile()) return DONE + " " + target(c).length() + " " + target(c).length();
         File p = part(c);
-        return p.isFile() ? PAUSED + " " + p.length() + " " + size : null;
+        return p.isFile() ? PAUSED + " " + p.length() + " " + total : null;
     }
 
     static void start(Context c, String url, long size) {
@@ -97,13 +104,13 @@ public class DownloadService extends Service {
     }
 
     private void run(String url, long size) {
-        File part = part(this);
+        File part = part(this), target = target(this);
         int tries = 0;
         while (worker == Thread.currentThread()) {
             try {
                 fetch(url, part, size);
                 if (worker != Thread.currentThread()) break;
-                if (part.length() != size || !part.renameTo(target(this))) throw new IOException("size " + part.length());
+                if (part.length() != size || !part.renameTo(target)) throw new IOException("size " + part.length());
                 status = DONE;
                 break;
             } catch (IOException e) {

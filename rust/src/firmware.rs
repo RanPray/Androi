@@ -1,14 +1,73 @@
-//! The first iOS firmware Androi runs: iOS 18.7.2 (22H124) for the iPhone XR (iPhone11,8), straight from
-//! Apple's servers. The user downloads it in the app, or imports an .ipsw already on the phone.
+//! The iOS firmwares Androi runs, straight from Apple's servers. The user downloads one in the app, or imports an
+//! .ipsw already on the phone. Each has its own folder; one of them is the current one (its card, "Start iOS").
 
-pub const DEVICE: &str = "iPhone XR";
-pub const IDENTIFIER: &str = "iPhone11,8";
-pub const VERSION: &str = "18.7.2";
-pub const BUILD: &str = "22H124";
-pub const URL: &str = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw";
-pub const SIZE: u64 = 8_683_872_901;
-pub const SHA256: &str = "5c0d2aed5451fa1871a1b2822eeedcbc323a082d616b8453dfebb99edf5caecb";
-pub const FILE_NAME: &str = "iPhone11,8_18.7.2_22H124_Restore.ipsw";
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+pub struct Firmware {
+    pub device: &'static str,
+    pub identifier: &'static str,
+    pub version: &'static str,
+    pub build: &'static str,
+    pub url: &'static str,
+    pub size: u64,
+    /// Members of the IPSW, from its BuildManifest (Erase identity); the restore ramdisk only where androk's self-test uses it.
+    pub ramdisk: Option<&'static str>,
+    pub os: &'static str,
+    pub system_os: &'static str,
+    pub app_os: &'static str,
+    pub device_tree: &'static str,
+    /// The iPhone has a Dynamic Island.
+    pub island: bool,
+    /// Its folder in the app's data; the first one's is from when there was one iOS only.
+    folder: &'static str,
+    /// Of its state and its file's address there.
+    suffix: &'static str,
+}
+
+pub static ALL: [Firmware; 2] = [
+    Firmware {
+        device: "iPhone XR", identifier: "iPhone11,8", version: "18.7.2", build: "22H124", size: 8_683_872_901,
+        url: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw",
+        ramdisk: Some("043-81325-026.dmg"), os: "043-81469-025.dmg.aea", system_os: "043-82189-026.dmg.aea", app_os: "043-81658-026.dmg",
+        device_tree: "Firmware/all_flash/DeviceTree.n841ap.im4p", island: false, folder: "ios", suffix: "",
+    },
+    Firmware {
+        device: "iPhone 18 Pro", identifier: "iPhone19,2", version: "27.3", build: "24C69", size: 14_086_689_919,
+        url: "https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw",
+        ramdisk: None, os: "141-81742-101.dmg.aea", system_os: "141-80755-108.dmg.aea", app_os: "141-82350-110.dmg",
+        device_tree: "Firmware/all_flash/DeviceTree.v63ap.im4p", island: true, folder: "ios-24C69", suffix: "-24C69",
+    },
+];
+
+impl Firmware {
+    pub fn dir(&self) -> PathBuf { crate::data_dir().join(self.folder) }
+    pub fn prepared(&self) -> bool { self.dir().join("prepared").exists() }
+    /// Where its .ipsw is, as Android's file picker gave it.
+    pub fn uri(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}.uri", self.suffix)) }
+    fn state(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}", self.suffix)) }
+    pub fn name(&self) -> String { format!("iOS {}", self.version) }
+}
+
+/// The firmware chosen last, as its place in ALL; usize::MAX: not read yet.
+static CURRENT: AtomicUsize = AtomicUsize::new(usize::MAX);
+fn choice() -> PathBuf { crate::data_dir().join("firmware-current") }
+
+pub fn current() -> &'static Firmware {
+    if CURRENT.load(Relaxed) == usize::MAX {
+        let build = std::fs::read_to_string(choice()).unwrap_or_default();
+        CURRENT.store(ALL.iter().position(|f| f.build == build.trim()).unwrap_or(0), Relaxed);
+    }
+    &ALL[CURRENT.load(Relaxed)]
+}
+
+pub fn choose(f: &'static Firmware) {
+    CURRENT.store(ALL.iter().position(|x| x.build == f.build).unwrap_or(0), Relaxed);
+    let _ = std::fs::write(choice(), f.build);
+}
+
+/// The firmwares there is something of on this phone: a file, or a prepared iOS.
+pub fn present() -> Vec<&'static Firmware> { ALL.iter().filter(|f| f.prepared() || State::load(f) != State::None).collect() }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -17,15 +76,15 @@ pub enum State {
     Downloading { done: u64, paused: bool, waiting: bool },
     Failed,
     Downloaded,
-    /// An .ipsw picked from the phone's storage; `ok` when its name and size match this build.
+    /// An .ipsw picked from the phone's storage; `ok` when it is one of ALL.
     Imported { name: String, size: u64, ok: bool },
 }
 
 impl State {
     pub fn ready(&self) -> bool { matches!(self, State::Downloaded | State::Imported { ok: true, .. }) }
 
-    pub fn load() -> State {
-        let s = std::fs::read_to_string(crate::data_dir().join("firmware")).unwrap_or_default();
+    pub fn load(f: &Firmware) -> State {
+        let s = std::fs::read_to_string(f.state()).unwrap_or_default();
         let mut it = s.trim().splitn(3, '\t');
         match it.next() {
             Some("downloading") => State::Downloading { done: 0, paused: false, waiting: true },
@@ -33,26 +92,28 @@ impl State {
             Some("imported") => {
                 let size: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let name = it.next().unwrap_or("").to_string();
-                State::Imported { ok: matches(&name, size), name, size }
+                State::Imported { ok: matching(&name, size).is_some_and(|m| m.build == f.build), name, size }
             }
             _ => State::None,
         }
     }
 
-    pub fn save(&self) {
+    pub fn save(&self, f: &Firmware) {
         let s = match self {
             State::Downloading { .. } => "downloading".to_string(),
             State::Downloaded => "downloaded".to_string(),
             State::Imported { name, size, .. } => format!("imported\t{size}\t{name}"),
             State::None | State::Failed => String::new(),
         };
-        let _ = std::fs::write(crate::data_dir().join("firmware"), s);
+        let _ = std::fs::write(f.state(), s);
     }
 }
 
-/// An imported file is taken as this firmware when its name and exact size match.
-/// shortcut: name + size only; the SHA-256 check over the whole file comes with unpacking (stage 2).
-pub fn matches(name: &str, size: u64) -> bool { name.contains("iPhone11,8_18.7.2_22H124") && size == SIZE }
+/// The firmware an imported file is, when its name and exact size match.
+/// shortcut: name + size only; unpacking checks each member's own sums.
+pub fn matching(name: &str, size: u64) -> Option<&'static Firmware> {
+    ALL.iter().find(|f| size == f.size && name.contains(f.identifier) && name.contains(&format!("_{}_{}", f.version, f.build)))
+}
 
 pub fn gb(bytes: u64) -> String { format!("{:.2} GB", bytes as f64 / 1e9) }
 
@@ -62,9 +123,12 @@ mod tests {
 
     #[test]
     fn import_match() {
-        assert!(matches(FILE_NAME, SIZE));
-        assert!(!matches(FILE_NAME, SIZE - 1));
-        assert!(!matches("iPhone11,8_18.7.8_22H352_Restore.ipsw", SIZE));
-        assert_eq!(gb(SIZE), "8.68 GB");
+        for f in &ALL {
+            let name = f.url.rsplit('/').next().unwrap();
+            assert_eq!(matching(name, f.size).map(|m| m.build), Some(f.build));
+            assert!(matching(name, f.size - 1).is_none());
+        }
+        assert!(matching("iPhone11,8_18.7.8_22H352_Restore.ipsw", ALL[0].size).is_none());
+        assert_eq!(gb(ALL[0].size), "8.68 GB");
     }
 }

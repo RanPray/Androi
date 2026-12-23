@@ -7,18 +7,13 @@ pub mod apfs;
 mod lzbitmap;
 pub mod zip;
 
+use crate::firmware::Firmware;
 use std::fs::{self, File};
 use std::io::{BufWriter, Error, ErrorKind, Read, Result, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 fn bad(m: impl std::fmt::Display) -> Error { Error::new(ErrorKind::InvalidData, m.to_string()) }
-
-/// Members of iOS 18.7.2 (22H124) for iPhone11,8, from its BuildManifest (Erase identity).
-pub const RAMDISK: &str = "043-81325-026.dmg";
-pub const OS: &str = "043-81469-025.dmg.aea";
-pub const SYSTEM_OS: &str = "043-82189-026.dmg.aea";
-pub const APP_OS: &str = "043-81658-026.dmg";
 
 /// What the preparation is doing, for the progress screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,30 +146,32 @@ pub fn decrypt(f: &File, m: &zip::Member, keys: &Path, fetch: &dyn Fn(&str) -> R
 /// Runs the whole preparation into `dir`. Work files go to `dir/tmp` and are removed after use,
 /// also when a step fails (they take gigabytes).
 /// `progress(step, fraction of the whole preparation)`.
-pub fn prepare(ipsw: &File, dir: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, f32)) -> Result<()> {
+pub fn prepare(fw: &Firmware, ipsw: &File, dir: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, progress: &mut dyn FnMut(Step, f32)) -> Result<()> {
     let tmp = dir.join("tmp");
-    let r = steps(ipsw, dir, &tmp, fetch, &mut Bar { f: &mut *progress });
+    let r = steps(fw, ipsw, dir, &tmp, fetch, &mut Bar { f: &mut *progress });
     let _ = fs::remove_dir_all(&tmp);
     r?;
-    fs::write(dir.join("prepared"), "22H124\n")?;
+    fs::write(dir.join("prepared"), format!("{}\n", fw.build))?;
     progress(Step::Done, 1.0);
     Ok(())
 }
 
-fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, bar: &mut Bar) -> Result<()> {
+fn steps(fw: &Firmware, f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8>>, bar: &mut Bar) -> Result<()> {
     let m = zip::members(f)?;
     fs::create_dir_all(tmp)?;
     let keys = dir.join("keys");
     let skip = |_: &str| false;
 
-    let rd = tmp.join("ramdisk.im4p");
-    unpack(f, zip::find(&m, RAMDISK)?, &rd, &mut |a, b| bar.set(Step::Ramdisk, a, b))?;
-    replace(&dir.join("ramdisk"), |d| { open_image(&rd)?.extract(d, &skip, &mut |_, _| {})?; boot_dirs(d) })?;
-    fs::remove_file(&rd)?;
+    if let Some(ramdisk) = fw.ramdisk {
+        let rd = tmp.join("ramdisk.im4p");
+        unpack(f, zip::find(&m, ramdisk)?, &rd, &mut |a, b| bar.set(Step::Ramdisk, a, b))?;
+        replace(&dir.join("ramdisk"), |d| { open_image(&rd)?.extract(d, &skip, &mut |_, _| {})?; boot_dirs(d) })?;
+        fs::remove_file(&rd)?;
+    }
 
     let root = dir.join("root");
     let img = tmp.join("os.dmg");
-    decrypt(f, zip::find(&m, OS)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Decrypt, a, b))?;
+    decrypt(f, zip::find(&m, fw.os)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Decrypt, a, b))?;
     replace(&root, |d| {
         let mut r = open_image(&img)?;
         let total = r.files;
@@ -183,7 +180,7 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     })?;
     fs::remove_file(&img)?;
     let dt = tmp.join("devicetree.im4p");
-    unpack(f, zip::find(&m, "Firmware/all_flash/DeviceTree.n841ap.im4p")?, &dt, &mut |_, _| {})?;
+    unpack(f, zip::find(&m, fw.device_tree)?, &dt, &mut |_, _| {})?;
     fs::create_dir_all(root.join(DEVICETREE).parent().unwrap())?;
     fs::write(root.join(DEVICETREE), im4p_decode(&fs::read(&dt)?)?)?;
 
@@ -191,13 +188,13 @@ fn steps(f: &File, dir: &Path, tmp: &Path, fetch: &dyn Fn(&str) -> Result<Vec<u8
     let cryptexes = root.join("private/preboot/Cryptexes");
     fs::create_dir_all(&cryptexes)?;
     let img = tmp.join("systemos.dmg");
-    decrypt(f, zip::find(&m, SYSTEM_OS)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Cryptex, a, b))?;
+    decrypt(f, zip::find(&m, fw.system_os)?, &keys, fetch, &img, &mut |a, b| bar.set(Step::Cryptex, a, b))?;
     bar.set(Step::Apps, 0, 1);
     replace(&cryptexes.join("OS"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
     bar.set(Step::Apps, 2, 3);
     fs::remove_file(&img)?;
     let img = tmp.join("appos.dmg");
-    unpack(f, zip::find(&m, APP_OS)?, &img, &mut |_, _| {})?;
+    unpack(f, zip::find(&m, fw.app_os)?, &img, &mut |_, _| {})?;
     replace(&cryptexes.join("App"), |d| open_image(&img)?.extract(d, &skip, &mut |_, _| {}))?;
     fs::remove_file(&img)
 }

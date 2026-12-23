@@ -4,7 +4,6 @@ Done
 Cancel
 Delete
 Remove
-Replace
 Change
 Install
 Later
@@ -128,7 +127,7 @@ Driver imported
 GPU driver removed
 This file cannot be read
 IPSW imported
-This is not the iOS 18.7.2 IPSW for iPhone XR
+Androi does not run the iOS in this IPSW
 GPU not available: iOS runs on the CPU, slower
 Firmware removed
 Download deleted
@@ -145,13 +144,11 @@ Cannot open the firmware file
 Android would stop iOS
 This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.
 Remove firmware?
-The 8.7 GB file is deleted. You need to download it again.
+The {} GB file is deleted. You need to download it again.
 Delete the download?
 What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.
 New serial number?
 iOS will see a different iPhone, so it may need to be activated and signed in again.
-Replace firmware?
-The firmware you have now is removed once you pick another IPSW.
 Install Sileo?
 Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.
 Remove Sileo?
@@ -228,7 +225,7 @@ Installing {}…
 iOS has not answered: {} will be there at its next start
 This is not an IPA file
 This IPA has no app in it
-{} needs iOS {}, this is iOS 18.7.2
+{} needs iOS {}, this is iOS {}
 This IPA is damaged
 The App Store encrypted it: only a decrypted IPA runs
 Sileo is ready: look on iOS's Home Screen
@@ -255,3 +252,8 @@ Android would stop iOS. Lift this in the setup.
 Android lets iOS run.
 The phone's language
 iOS only
+Androi runs the iOS 27.3 system of the iPhone 18 Pro. It is about 14.1 GB, so use Wi-Fi.
+Stop iOS first
+Each iOS keeps its own apps and settings.
+Which iOS gets the app?
+Sileo works in iOS 18 only
