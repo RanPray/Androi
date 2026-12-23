@@ -1,0 +1,84 @@
+# iOS 27 on Androi: what the firmware needs
+
+Notes for 0.3, read out of Apple's file. Nothing here is built yet. Compared with iOS 18.7.2 (22H124) for the
+iPhone XR, which Androi runs now.
+
+| | |
+| --- | --- |
+| Device | iPhone 18 Pro (`iPhone19,2`, `V63AP`, chip `t8160`) |
+| iOS | 27.3, build `24C69`, Darwin 27.3.0 (xnu-13432.62.1) |
+| File | `iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw` |
+| Size | 14,086,689,919 bytes |
+| URL | `https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw` |
+
+Single files can be read from Apple's server without the whole IPSW: `ipsw extract --remote --files --ranged
+[--ranged-dmg sys|app|exc] --pattern <regex> <url>`.
+
+## The CPU: arm64e_x1
+
+The programs looked at (`launchd`, `dyld`, `backboardd`, `SpringBoard`) are for a new kind of CPU, `arm64e_x1`: subtype 12
+instead of 2, and no other slice in the file. The shared cache is `dyld_shared_cache_arm64e_x1`, magic `dyld_v1arm64ex1`.
+
+What the code uses that the one of 18.7.2 does not. Counted over three of the cache's parts (01, 03, 05: 98 million words;
+the same masks over 79 million words of 18.7.2 show what is only data that looks like an instruction):
+
+| Instructions | 27.3 | 18.7.2 | In their place |
+| --- | --- | --- | --- |
+| `pacibsppc` | 907,306 | 0 | `nop` |
+| `retaasppc`, `retabsppc` | 598,603 | 358 | `ret` |
+| `autiasppc`, `autibsppc` | 354,252 | 119 | `nop` |
+| `addpt`, `subpt` | 294,140 | 118 | `add`, `sub` |
+| `maddpt`, `msubpt` | 1,405 | 513 | `madd`, `msub` |
+| `umin`, `umax`, `smin`, `smax` of general registers | 42,598 | 1,356 | more than one instruction |
+| `ctz` | 14,690 | 0 | `rbit` and `clz` |
+| `abs`, `cnt` of general registers | 1,068 | 0 | more than one instruction |
+| `irg`, `stg`, `ldg` (memory tags) | 1,624 | 1,536 | hardly used; `dyld` has 23 |
+
+- The first five rows are one word for one word, as `androk/src/rewrite.rs` does for pointer authentication now. `addpt` can
+  shift by up to 7 and may use `sp`; `add` with `sp` shifts by up to 4 only. None of `dyld`, `launchd` and `backboardd` uses `sp`.
+- The next two rows do not fit in one word. A branch to a few instructions elsewhere and back keeps everything in its place.
+  It must not change the flags unless they are dead there. A branch reaches 128 MB, and a part's code is up to 131 MB.
+- Without pointer authentication everywhere (`pac = false`, as on phones that lack it) nothing has to match the new signatures,
+  which also hold the address of the code.
+- Six samples (3.1 million words), disassembled whole, show no other new kind. SVE, SME, `bc.cond` and the memory copy
+  instructions are data there, not code.
+- Open: whether a phone's own CPU has some of these. The app's log does not tell the CPU's features yet.
+
+## Memory
+
+The cache takes 0x190e04000 bytes of addresses (6.3 GB; 4.1 GB in 18.7.2) from 0x180000000, in 81 parts (66), with 4,827
+libraries (3,861). Its end, 0x310e04000, must stay free of everything else. Much of that is never read; what it costs in RAM is open.
+
+## The kernel's side
+
+- System calls: the same numbers up to 557. New: `pipe2` 148, `dup3` 149, `funmount` 164, `fchflagsat` 214, `getumask` 215,
+  `aio_readv` 246, `aio_writev` 247, `fsctlat` 249, `guarded_ftruncate_np` 352. Names as the `ipsw` tool gives them.
+- Mach traps: the same table; 63 has three arguments now.
+- Mach messages: a new subsystem 866900 to 866902; one more in 235, 2891, 3632, 3633, 3833, 4828, 4829, 4903, 4904. Other
+  sizes: `io_service_open` 2815, the region calls 3821, 3822 and 4815, the deferred reclamation calls 4822 to 4827.
+- `dyld` reads a byte at 0xFFFFFC10C for write protection of its own data: 0 is none (kinds 2 and 3 use `S3_6_C15_C1_5`, 4 uses
+  two instructions that no disassembler here knows, `d5900040` and `d5940000`). Androi must leave it 0.
+- The device tree says `has-exclaves` and `exclaves-enabled`. Open: which services insist on them (camera, microphone, the
+  Secure Indicator). iDroid's iPhone 14 has none, so its source does not answer that.
+
+## Services
+
+672 launchd jobs instead of 572: 106 new, 6 gone. `applecamerad` is `appleh16camerad` now. Each new one has to be
+looked at for the lists in `rust/src/disabled-daemons.txt` and `kept-daemons.txt`.
+
+## Graphics
+
+- The system's own shaders are there as AIR (`air64_v29`, 27.3), which metal2vulkan translates; iDroid runs iOS 27.2.1 with it.
+  18.7.2 has `air64`, 18.7. Compiled code for Apple's GPU only comes beside it.
+- The device tree names the feature set `APPLE11`, down to `APPLE3`.
+
+## Screen
+
+`artwork-device-subtype` 0xa3e (2622 pixels high), scale 3, P3. The Dynamic Island is described there too (`island-notch-location` 144).
+
+## In which order
+
+1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it.
+2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up.
+3. New calls and messages as the log asks for them; the lists of services.
+4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)).

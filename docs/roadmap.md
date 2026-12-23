@@ -21,9 +21,10 @@ iOS 27 comes next to iOS 18.7.2, it does not replace it: the older system may su
   `iPhone19,7`). Its Dynamic Island is part of the phone's own screen, so Androi needs no switch for it.
   - By name, 99 % of the system volume's files are also in the iPhone 14's 27.3, which iDroid's 27.2.1 is close to; the App
     cryptex is the same file. The rest is mostly carrier, sound, camera and radio files. Names only: contents were not compared.
-  - Apple's GPU driver differs (`AGXMetalG19P` instead of `AGXMetalG14`), but Androi puts its own in that place. Open: whether
-    the system's ready-made shaders for that GPU are also there in a form that metal2vulkan reads.
-  - Open: which CPU instructions its programs use that Snapdragon chips lack.
+  - Apple's GPU driver differs (`AGXMetalG19P` instead of `AGXMetalG14`), but Androi puts its own in that place. The system's
+    shaders are there as AIR, which metal2vulkan reads.
+  - Its programs are built for a newer kind of CPU, `arm64e_x1`. The new instructions can be replaced as Androi loads them.
+    What was found is in [ios27.md](ios27.md).
 - [ ] **What is tied to 18.7.2 (22H124)** in androk and the app, such as addresses in the shared cache, moves to a table for each firmware.
 - [ ] **Import IPSW** knows each supported firmware by its name and size. With one installed, only that one shows, as now.
   With more, the start page has **Change** to pick the one that starts. Each keeps its own apps, data and settings.
