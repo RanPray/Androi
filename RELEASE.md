@@ -4,7 +4,7 @@
 
 This is the first release. iOS 18.7.2 starts on an Android phone, unlocks and runs its own apps, drawn by the
 phone's GPU at up to 120 Hz, with touch, the keyboard, sound, the battery, the volume keys, the internet, photos
-from the camera and your own wallpaper. It imports IPA files and runs Sileo.
+from the camera and your own wallpaper. It imports IPA files, and runs Sileo and tweaks.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/RanPray/Androi/main/docs/images/ios-screens.webp" alt="iOS 18.7.2 on a Poco F7: the Lock Screen and the Home Screen with a photo as wallpaper" width="640">
@@ -74,7 +74,7 @@ either place.
 | The volume keys belong to iOS while it is in front; its volume and the phone's media volume stay the same | Phone |
 | The power button is iOS's side button: iOS goes dark and locks together with the phone | New |
 | Vibration and iOS's haptics | Test |
-| The microphone | Test |
+| The microphone | Test, not yet on the phone |
 | Turning the phone turns iOS; accelerometer and gyroscope | Test |
 
 ### The phone's hardware
@@ -86,7 +86,7 @@ either place.
 | Internet over the phone's connection. iOS always sees a Wi-Fi network, also on mobile data | Phone |
 | The Wi-Fi's real name, once you allow it. Android asks for the location permission for that | Test |
 | Camera: photos | Phone |
-| Flashlight, from the Lock Screen and Control Center | Test |
+| Flashlight | Phone |
 
 ### Apps
 
@@ -95,7 +95,7 @@ either place.
 | **Import IPA**: apps that are not encrypted. Quick, no signing, no computer | Phone |
 | Opened in each build: PPSSPP, VLC, iSH, RetroArch, UTM SE, Feather, LiveContainer | Test |
 | **Sileo** with the rootless Procursus bootstrap, dpkg and apt | Phone |
-| **Tweaks** through ElleKit, switched on and off in Settings. Rootless tweaks for iOS 18 | Test |
+| **Tweaks** through ElleKit, switched on and off in Settings. Rootless tweaks for iOS 18 | Phone |
 | Files opens and shows "On My iPhone" | Test |
 
 ### The Androi app

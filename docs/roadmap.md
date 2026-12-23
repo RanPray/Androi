@@ -9,8 +9,8 @@
 | 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
 | 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
-| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet and photos done (Poco F7), the rest done in CI and new on phones; video recording and Bluetooth are missing |
-| 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7); tweaks done in CI, new on phones |
+| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos and flashlight done (Poco F7), the rest done in CI and new on phones; the microphone does not work on the phone yet; video recording and Bluetooth are missing |
+| 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
 | 10 | More firmware: other iOS versions, iPadOS | later |
 
 ## Part 2, in detail
@@ -63,6 +63,7 @@
 - [x] **Smooth frames** (Settings, off by default): holds 1 or 2 finished frames and shows them at an
   even pace, so a late frame from iOS does not show as a stutter. Meant for slow phones (4 GB RAM,
   older GPUs, CPU rendering). Cost: touch feels 8 to 17 ms late at 120 Hz.
+- [ ] **Microphone** on the phone: iOS hears it in CI, not yet on the Poco F7.
 - [ ] **Video recording:** an H.264 and HEVC encoder for iOS on Android's MediaCodec.
 - [ ] **Bluetooth:** iOS's `bluetoothd` talks to a chip over a transport of its own; Android gives an
   app no access to the chip, only to its own Bluetooth API. Both ends must be translated.
