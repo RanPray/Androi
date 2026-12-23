@@ -57,6 +57,9 @@ what time.
   draws fewer pixels too. Both apply the next time iOS starts.
 - Free some RAM: with less than 2 GB available, Android moves iOS's memory to swap and everything waits for it. Close other
   apps before **Start iOS**.
+- With root (Magisk, KernelSU, APatch): **Settings › Root › Fix lag and fps drops**. Some phones cut the CPU's clock to half while
+  iOS runs, even when they are cool. **CPU may run at** on that page shows the limit now; if it stays low after switching on, the
+  phone holds the clock somewhere Androi does not reach. Send the logs then.
 - **Settings › Renderer** must be **GPU**. The CPU renderer is only for phones without Vulkan.
 - On Adreno phones try the other **Driver**: the phone's own, or Turnip.
 

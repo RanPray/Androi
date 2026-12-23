@@ -15,6 +15,7 @@ pub mod ipa;
 pub mod logs;
 pub mod motion;
 pub mod prep;
+pub mod root;
 pub mod sileo;
 pub mod sound;
 pub mod ui;

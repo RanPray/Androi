@@ -125,6 +125,12 @@ software: one frame of a big blur takes 1 to 2 s there, so gaps of about a secon
 **Refresh rate**: Settings, Display (file `data/refresh`, 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
 iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for twice that rate, at most 120.
 
+**Root** (Settings, Performance; `root.rs`; files `data/root_cpu`, `data/root_gpu`, switch `fast_cores`): one `su` shell with
+functions for the clocks, told once a second by `root::keep` while iOS runs. It notes each file's value before the first write
+and puts it back on `undo`, on `cool` (45 °C, or Android's heat 3; `cool` also writes Android's last cap again) and when its
+input closes, so also when the app is killed. The tests run it on a folder with copies of the files. Not yet seen on a rooted
+phone: the form that Xiaomi's `cpu_limits` takes is not checked on HyperOS. The log's "root:" lines tell the limit before and after.
+
 **Interface size, rendering quality, Dynamic Island** (Settings, Display; files `data/size`, `data/quality`, `data/island`):
 `ios.rs::sizes` makes one string of them, `ANDROI_SCREEN` ("1080x2400@3 island"), for androk (`display.rs::screen`: the
 framebuffer and the device tree's `/product`) and the GPU host. MobileGestalt keeps its answers, so a change drops its cache

@@ -119,7 +119,7 @@ pub fn boot(androk: PathBuf) {
         let camera = if setting("cameras", crate::camera::by_default()) { crate::data_dir().join("camera.sock") } else { PathBuf::new() };
         if !camera.as_os_str().is_empty() { crate::camera::serve(&camera); }
         #[cfg(target_os = "android")]
-        { std::thread::spawn(phone_link); std::thread::spawn(meter); std::thread::spawn(crate::motion::run); }
+        { std::thread::spawn(phone_link); std::thread::spawn(meter); std::thread::spawn(crate::motion::run); std::thread::spawn(crate::root::keep); }
         #[cfg(target_os = "android")]
         let (battery, network) = (crate::android::battery().unwrap_or_default(), crate::android::network().unwrap_or_default());
         #[cfg(not(target_os = "android"))]
@@ -483,7 +483,7 @@ pub fn island() -> usize { choice("island", 0).min(2) }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
 pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
-fn choice(file: &str, unset: usize) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(unset) }
+pub(crate) fn choice(file: &str, unset: usize) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(unset) }
 pub fn choose(file: &str, n: usize) { let _ = std::fs::write(crate::data_dir().join(file), n.to_string()); }
 
 /// The app's window in pixels: iOS's screen takes its shape.
@@ -657,7 +657,7 @@ fn end_all(names: &[&str]) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
-fn processes(names: &[&str]) -> Vec<i32> {
+pub(crate) fn processes(names: &[&str]) -> Vec<i32> {
     let me = unsafe { libc::getuid() };
     std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| {
         let pid: i32 = e.file_name().to_str()?.parse().ok()?;

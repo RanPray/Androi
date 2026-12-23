@@ -69,7 +69,7 @@ pub fn process_limit() -> bool {
     limited(crate::android::sdk(), set.or_else(|| prop("persist.sys.fflag.override.settings_enable_monitor_phantom_procs")))
 }
 #[cfg(not(target_os = "android"))]
-fn process_limit() -> bool { false }
+pub fn process_limit() -> bool { false }
 
 fn fake(kind: &str) -> Info {
     match kind {

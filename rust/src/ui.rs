@@ -228,7 +228,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
+pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -264,21 +264,23 @@ struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
 #[derive(Clone, Copy, PartialEq, Debug)]
 /// Boot: the black screen of a start, with the logo animation, until iOS is there.
 /// Panel: the launcher shortcut's own Settings page, over a running iOS.
-pub enum Screen { Setup(u8), Main, Boot, Panel }
+pub enum Screen { Setup(u8), Main, Boot, Panel, Root }
 
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 5] = [
+pub const TOGGLES: [(&str, &str, &str); 6] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera": older versions saved that as off while the switch did nothing.
     ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
+    ("fast_cores", "All CPU cores for iOS", "Also when Android wants iOS on the slow ones"),
 ];
-/// The last switch: with Sileo, not with the display.
-const TWEAKS: usize = TOGGLES.len() - 1;
+/// The last two switches are not with the display: Sileo's, and the root page's.
+const TWEAKS: usize = TOGGLES.len() - 2;
+const CORES: usize = TWEAKS + 1;
 
 pub struct Ui {
     pub w: f32,
@@ -304,13 +306,15 @@ pub struct Ui {
     knob_lift: [Spring; TOGGLES.len()],
     knob_hold: [f32; TOGGLES.len()],
     prog: f32,
-    pub scroll: [Scroll; 5],
+    pub scroll: [Scroll; 6],
     hits: Vec<Hit>,
     touch: Option<Touch>,
     pub device: device::Info,
     gpu: (String, bool),
     pub fw: State,
     toggles: [bool; TOGGLES.len()],
+    /// The page that Root was opened from.
+    root_from: Screen,
     serial: String,
     toast: Option<(String, f32)>,
     /// Open confirmation, its fade and scale (iOS alert: 1.2 -> 1, fade only on dismiss).
@@ -331,6 +335,7 @@ pub struct Ui {
 
 const PAGE_SETUP: usize = 3;
 const PAGE_PANEL: usize = 4;
+const PAGE_ROOT: usize = 5;
 
 impl Ui {
     pub fn new() -> Self {
@@ -359,13 +364,14 @@ impl Ui {
             dlg_scale: Fade::new(1.2),
             compact: Spring::ios(0.0, 0.8, 0.3),
             compact_drag: 0.0,
-            scroll: [Scroll::default(); 5],
+            scroll: [Scroll::default(); 6],
+            root_from: Screen::Main,
             hits: Vec::new(),
             touch: None,
             device: device::Info::default(),
             gpu: (String::new(), false),
             fw: State::load(),
-            toggles: [true, true, crate::camera::by_default(), false, false],
+            toggles: [true, true, crate::camera::by_default(), false, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -426,6 +432,7 @@ impl Ui {
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
             Screen::Boot => { self.act(if crate::ios::running() { Action::Hide } else { Action::CloseBoot }); true }
             Screen::Panel => { self.act(Action::ClosePanel); true }
+            Screen::Root => { self.nav(self.root_from, self.tab, Nav::Pop); true }
             _ => false,
         }
     }
@@ -466,13 +473,17 @@ impl Ui {
         let importing = crate::ipa::busy();
         if let Some(n) = crate::ipa::take_news() { self.toast = Some((n, if importing { 60.0 } else { 5.0 })); }
         if let Some(n) = crate::sileo::take_news() { self.toast = Some((n, 5.0)); }
+        if let Some(n) = crate::root::take_news() {
+            self.toast = Some((n, 5.0));
+            self.device.limit = device::process_limit();
+        }
         if let Some(n) = crate::update::take_news() { self.toast = Some((n, 5.0)); }
         // Not over iOS, the setup or another question.
         if self.confirm.is_none() && matches!(self.screen, Screen::Main | Screen::Panel) {
             if let Some(v) = crate::update::take_found() { self.newer = v; self.toast = None; self.ask(Confirm::Update); }
         }
         self.time += dt;
-        let mut moving = importing | crate::update::busy() | crate::sileo::step().is_some() | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
+        let mut moving = importing | (self.screen == Screen::Root) | crate::update::busy() | crate::sileo::step().is_some() | self.lens.step(dt) | self.trans.step(dt) | self.press.step(dt) | self.compact.step(dt);
         moving |= self.dlg.step(dt) | self.dlg_scale.step(dt);
         if self.trans.x >= 0.999 { self.prev = None; }
         // Lens lift: held at least 0.22 s, and dropped only once the lens is near its slot.
@@ -533,7 +544,7 @@ impl Ui {
 
     // ---------- Input ----------
 
-    fn page(&self) -> usize { match self.screen { Screen::Setup(_) => PAGE_SETUP, Screen::Panel => PAGE_PANEL, _ => self.tab } }
+    fn page(&self) -> usize { match self.screen { Screen::Setup(_) => PAGE_SETUP, Screen::Panel => PAGE_PANEL, Screen::Root => PAGE_ROOT, _ => self.tab } }
 
     /// phase 0 down, 1 move, 2 up.
     pub fn touch(&mut self, id: u64, phase: u8, x: f32, y: f32) {
@@ -733,6 +744,25 @@ impl Ui {
             }
             Action::RedoSetup => { self.scroll[PAGE_SETUP].y = 0.0; self.nav(Screen::Setup(0), self.tab, Nav::Fade); }
             Action::CheckUpdate => { self.toast("Asking GitHub…"); crate::update::check(true); }
+            // Asks each time: the answer may be another one by now.
+            Action::Root => {
+                self.root_from = self.screen;
+                self.scroll[PAGE_ROOT].y = 0.0;
+                self.nav(Screen::Root, self.tab, Nav::Push);
+                crate::root::check();
+            }
+            Action::RootCheck => crate::root::check(),
+            Action::RootBest => {
+                let (cpu, gpu, cores) = if crate::root::wanted() == crate::root::BEST { (0, 0, false) } else { crate::root::BEST };
+                crate::ios::choose("root_cpu", cpu);
+                crate::ios::choose("root_gpu", gpu);
+                if self.toggles[CORES] != cores { self.act(Action::Toggle(CORES)); }
+                self.toast(if cpu == 0 { "Off: Android sets the clocks again" } else if crate::ios::running() { "On: iOS gets the full clocks" } else { "On from the next start of iOS" });
+            }
+            Action::RootCpu(n) => crate::ios::choose("root_cpu", n),
+            Action::RootGpu(n) => crate::ios::choose("root_gpu", n),
+            Action::RootLimit => crate::root::lift_limit(),
+            Action::RootApps => crate::root::close_apps(),
             Action::Source => {
                 #[cfg(target_os = "android")]
                 crate::android::open_url("https://github.com/RanPray/Androi");
@@ -891,6 +921,7 @@ impl Ui {
             Screen::Main => match self.tab { 0 => self.home(d), 1 => self.device_tab(d), _ => self.settings(d) },
             Screen::Boot => self.boot(d),
             Screen::Panel => self.panel(d),
+            Screen::Root => self.root(d),
         }
     }
 
@@ -940,6 +971,8 @@ impl Ui {
         y = self.group(d, x, y, w, "GPU", &gpu);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        let root = self.root_row();
+        y = self.group(d, x, y, w, "PERFORMANCE", &root);
         let sileo = self.sileo_rows();
         y = self.group(d, x, y, w, "SILEO", &sileo);
         y = self.group(d, x, y, w, "HELP", &[
@@ -1428,6 +1461,8 @@ impl Ui {
         y = self.group(d, x, y, w, "iOS", &ios);
         let toggles = self.display_rows();
         y = self.group(d, x, y, w, "DISPLAY", &toggles);
+        let root = self.root_row();
+        y = self.group(d, x, y, w, "PERFORMANCE", &root);
         let gpu = self.gpu_rows();
         y = self.group(d, x, y, w, "GPU", &gpu);
         let sileo = self.sileo_rows();
@@ -1459,6 +1494,54 @@ impl Ui {
         }
         rows.extend(TOGGLES[..TWEAKS].iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
         rows
+    }
+
+    /// Opened from Settings; asks for root first. Without it there is nothing to choose.
+    fn root(&mut self, d: &mut Draw) {
+        use crate::root::{access, Access};
+        let sy = self.scroll[PAGE_ROOT].y;
+        let (x, w) = (16.0, self.w - 32.0);
+        let mut y = self.top + 14.0 - sy;
+        let back = self.pressed(Action::Back).clamp(0.0, 1.0);
+        d.icon(Layer::Scene, "chevron-left", 14.0, y, 24.0, rgba(GREEN, 1.0 - 0.5 * back));
+        d.text(Layer::Scene, 38.0, y + 1.0, 17.0, FontW::Medium, rgba(GREEN, 1.0 - 0.5 * back), "Settings");
+        self.hit(8.0, y - 10.0, 120.0, 44.0, Action::Back);
+        y = self.title(d, y + 34.0, "Root", "Speed that Android withholds from iOS.");
+        let access = access();
+        let (icon, state) = match &access {
+            Access::Yes(name) => ("shield-check", name.clone()),
+            Access::No => ("circle-x", "Not given".into()),
+            _ => ("shield-check", "Asking…".into()),
+        };
+        y = self.group(d, x, y, w, "ACCESS", &[Row::Value(icon, "Root access", state, Action::None), Row::Value("refresh-cw", "Check again", String::new(), Action::RootCheck)]);
+        if !matches!(access, Access::Yes(_)) {
+            let why = if access == Access::No { "This phone has no root, or Androi may not use it. Allow Androi in Magisk, KernelSU or APatch, then check again. Without root iOS runs as before." } else { "Answer the question of your root manager." };
+            y += d.para(Layer::Scene, x + 8.0, y, 13.5, FontW::Medium, rgba(MUTED, 1.0), why, w - 16.0);
+            return self.end_page(PAGE_ROOT, y + 30.0 + sy);
+        }
+        let want = crate::root::wanted();
+        let clock = |now: usize, a: fn(usize) -> Action| ["Auto", "Full", "Max"].iter().enumerate().map(|(i, l)| (l.to_string(), i == now, a(i))).collect();
+        let t = TOGGLES[CORES];
+        y = self.group(d, x, y, w, "SPEED", &[
+            Row::Value("gauge", "Fix lag and fps drops", if want == crate::root::BEST { "On" } else { "Off" }.into(), Action::RootBest),
+            Row::Choice("cpu", "CPU clock", clock(want.0, Action::RootCpu)),
+            Row::Choice("monitor-smartphone", "GPU clock", clock(want.1, Action::RootGpu)),
+            Row::Toggle(t.1, t.2, self.toggles[CORES], Action::Toggle(CORES)),
+        ]);
+        let limit = self.device.limit;
+        y = self.group(d, x, y, w, "MEMORY AND PROGRAMS", &[
+            Row::Value("layers", "Limit on processes", if limit { "Lift it" } else { "Lifted" }.into(), if limit { Action::RootLimit } else { Action::None }),
+            Row::Value("memory-stick", "Close background apps", String::new(), Action::RootApps),
+        ]);
+        let (cpu, battery) = crate::root::readings();
+        y = self.group(d, x, y, w, "NOW", &[Row::Value("cpu", "CPU may run at", cpu, Action::None), Row::Value("info", "Battery", battery, Action::None)]);
+        y += d.para(Layer::Scene, x + 8.0, y - 6.0, 12.5, FontW::Medium, rgba(MUTED, 0.9),
+            "Full takes away the cap that Android puts on the clock. Max also holds the clock at the top: it drains the battery and heats the phone. Both work only while iOS runs, and pause while the battery is at 45 °C or more.", w - 16.0);
+        self.end_page(PAGE_ROOT, y + 30.0 + sy);
+    }
+
+    fn root_row(&self) -> [Row; 1] {
+        [Row::Value("shield-check", "Root", if crate::root::wanted() != (0, 0, false) { "On" } else { "" }.into(), Action::Root)]
     }
 
     fn sileo_rows(&self) -> [Row; 2] {
