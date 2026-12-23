@@ -12,6 +12,7 @@ os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
+os.environ["ANDROK_SELINUX"] = "1"  # what Android refuses an app is refused here too
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
