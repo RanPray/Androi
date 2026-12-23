@@ -2544,15 +2544,35 @@ fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0,
 
 /// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
 /// PROT_NONE is a reservation, not a mapping.
+/// Who goes from region to region over all of memory (TikTok's watchdog, thousands of them) is answered from one
+/// reading for 50 ms: each reading takes over a millisecond in a big app.
 fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
-    maps.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
-        let (lo, hi) = (u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?);
-        let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
-        (hi > addr && prot != 0).then_some((lo, hi, prot))
-    })
+    struct Walk { next: u64, steps: u32, at: Option<std::time::Instant>, maps: Vec<(u64, u64, i32)> }
+    static WALK: std::sync::Mutex<Walk> = std::sync::Mutex::new(Walk { next: 0, steps: 0, at: None, maps: Vec::new() });
+    let read = || -> Vec<(u64, u64, i32)> {
+        std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
+            let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
+            (prot != 0).then_some((u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?, prot))
+        }).collect()
+    };
+    let find = |maps: &[(u64, u64, i32)]| maps.get(maps.partition_point(|r| r.1 <= addr)).copied();
+    // Mapped since the reading: the reading has a hole here, and memory can be read.
+    // Linux reads the 8 bytes (EFAULT) before it refuses the unknown request (EINVAL).
+    let new = |r: Option<(u64, u64, i32)>| r.is_none_or(|r| r.0 > addr)
+        && unsafe { libc::syscall(libc::SYS_rt_sigprocmask, -1, addr & !7, 0, 8) } != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EFAULT);
+    let mut w = WALK.lock().unwrap();
+    w.steps = if addr != 0 && addr == w.next { w.steps + 1 } else { 0 };
+    let kept = if w.steps > 4 && w.at.is_some_and(|t| t.elapsed().as_millis() < 50) { Some(find(&w.maps)).filter(|r| !new(*r)) } else { None };
+    let found = kept.unwrap_or_else(|| {
+        let maps = read();
+        let r = find(&maps);
+        if w.steps >= 4 { (w.at, w.maps) = (Some(std::time::Instant::now()), maps); } else { (w.at, w.maps) = (None, Vec::new()); }
+        r
+    });
+    w.next = found.map_or(0, |r| r.1);
+    found
 }
 
 const GUEST_END: u64 = 0x10_0000_0000; // vm::HI: above it is androk's own memory
@@ -3277,6 +3297,26 @@ pub(crate) mod tests {
         // TASK_BASIC_INFO with its size in bytes (40) for the count: 10 words, not 40.
         let basic = call(&[19 | 21 << 8, 40, TASK, reply, 0, 3405, 0, 1, 18, 40]);
         assert_eq!((basic[1], basic[8], basic[9], basic[19]), (80, 0, 10, 1));
+    }
+
+    #[test]
+    fn a_walk_over_memory_sees_what_is_mapped_meanwhile() {
+        const P: usize = 0x4000;
+        let map = |at: usize, n: usize, prot: i32, fixed: i32| unsafe { libc::mmap(at as _, n * P, prot, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | fixed, -1, 0) } as usize;
+        let base = map(0, 41, 0, 0) + P; // a page nobody uses before it: nothing joins on
+        for i in (0..40).step_by(2) { map(base + i * P, 1, 3, libc::MAP_FIXED); }
+        let mut at = base as u64;
+        for i in (0..40).step_by(2) {
+            let r = region_at(at).unwrap();
+            if i == 30 { // its hole was filled since
+                assert_eq!((r.0, r.2), ((base + 29 * P) as u64, 1));
+                break;
+            }
+            assert_eq!(r, ((base + i * P) as u64, (base + (i + 1) * P) as u64, 3));
+            at = r.1;
+            if i == 28 { map(base + 29 * P, 1, 1, libc::MAP_FIXED); }
+        }
+        unsafe { libc::munmap((base - P) as _, 41 * P) };
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! For phones with root (Magisk, KernelSU, APatch): takes back the speed Android withholds from iOS.
 //! One `su` shell does the writing. It keeps what it found, and puts it back when iOS stops, when the
 //! phone gets hot, and when this app ends (its input closes then). Android's own heat services and the
-//! kernel's and the chip's own limits stay as they are.
+//! kernel's and the chip's own limits stay as they are. From 41 °C on the clock steps down by itself: held at
+//! the full 3.2 GHz a Poco F7 came to 45 °C, where Android leaves 1.1 GHz and iOS crawls.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -15,12 +16,16 @@ const TOOLS: &str = r#"
 C=$R/sys/devices/system/cpu/cpufreq; K=$R/sys/class/kgsl/kgsl-3d0; saved=
 put() { [ -w "$1" ] && read -r o < "$1" && [ "$o" != "$2" ] || return 0
  case "$saved " in *" $1="*) ;; *) saved="$saved $1=$o";; esac; echo "$2" > "$1"; }
-undo() { for s in $saved; do echo "${s#*=}" > "${s%%=*}"; done; saved=; }
+undo() { for s in $saved; do echo "${s#*=}" > "${s%%=*}"; done; saved=
+ for p in "$C"/policy*; do n=${p##*policy}; eval "s=\$set_$n; set_$n="; [ -n "$s" ] && read -r top < "$p/cpuinfo_max_freq" && [ "$s" != "$top" ] && limit "$p" "$top"; done; }
 limit() { n=${1##*policy}; echo "$2" > "$1/scaling_max_freq"; echo "cpu$n $2" > "$R/sys/class/thermal/thermal_message/cpu_limits"
  for m in kernel module; do echo "$n:$2" > "$R/sys/$m/msm_performance/parameters/cpu_max_freq"; done; }
 cpu() { for p in "$C"/policy*; do read -r top < "$p/cpuinfo_max_freq" && read -r now < "$p/scaling_max_freq" || continue
- [ "$now" = "$top" ] || { eval "cap_${p##*policy}=$now"; limit "$p" "$top"; }
- [ "$1" = 2 ] && put "$p/scaling_min_freq" "$top"; done; }
+ n=${p##*policy}; eval "s=\$set_$n; a=\$ask_$n"; want=$((top * $2 / 100))
+ [ "$now" = "${s:-$top}" ] || eval "cap_$n=$now"
+ [ "$now" = "${s:-$top}" ] && [ "$want" = "${a:-$top}" ] || { limit "$p" "$want"; read -r now < "$p/scaling_max_freq"
+  [ "$now" -ge $((want * 85 / 100)) ] && eval "set_$n=$now; ask_$n=$want"; }
+ [ "$1" = 2 ] && [ "$2" = 100 ] && put "$p/scaling_min_freq" "$top"; [ "$1" = 2 ] && [ "$2" != 100 ] && put "$p/scaling_min_freq" "$now"; done; }
 gpu() { if [ -d "$K" ]; then put "$K/max_pwrlevel" 0; [ "$1" = 2 ] && put "$K/min_pwrlevel" 0; return; fi
  for d in "$R"/sys/class/devfreq/*mali*; do top=0; read -r l < "$d/available_frequencies" || continue
  for f in $l; do [ "$f" -gt "$top" ] && top=$f; done
@@ -161,6 +166,9 @@ pub fn wanted() -> Want { (crate::ios::choice("root_cpu", 0).min(2), crate::ios:
 /// Hot from 45 °C, or once Android calls it severe, until it is clearly cooler.
 fn too_hot(was: bool, tenths: i32, heat: i32) -> bool { if was { tenths >= 420 || heat >= 2 } else { tenths >= 450 || heat >= 3 } }
 
+/// How much of the full clock iOS gets, in percent: 100 to 41 °C, 60 just below 45.
+fn share(tenths: i32) -> i32 { 100 - (tenths - 410).clamp(0, 40) }
+
 /// Android put this process in a group with fewer cores than the app in front has.
 fn held_back(cgroup: &str) -> bool { cgroup.lines().any(|l| l.contains(":cpuset:") && !l.ends_with(":/top-app")) }
 
@@ -181,9 +189,10 @@ pub fn keep() {
         }
         if hot != was_hot && wanted() != OFF { tell(if hot { "The phone is hot: Android's own clocks are back" } else { "Cooler again: full clocks" }.into()); }
         if on != OFF {
-            if on.0 != 0 && n % 60 != 0 && limit_now(&base()).is_some_and(|(now, top)| now < top) { cuts += 1; }
+            let share = share(tenths);
+            if on.0 != 0 && n % 60 != 0 && limit_now(&base()).is_some_and(|(now, top)| (now as i64) < top as i64 * share as i64 * 85 / 10_000) { cuts += 1; }
             let mut line = String::new();
-            if on.0 != 0 { line += &format!("cpu {}\n", on.0); }
+            if on.0 != 0 { line += &format!("cpu {} {share}\n", on.0); }
             if on.1 != 0 { line += &format!("gpu {}\n", on.1); }
             if on.2 && n % 10 == 0 && crate::ios::IN_FRONT.load(std::sync::atomic::Ordering::Relaxed) {
                 let pids: Vec<String> = crate::ios::processes(&["androk", "libandrok.so", "libgpuhost.so"]).into_iter()
@@ -191,7 +200,7 @@ pub fn keep() {
                 if !pids.is_empty() { log::info!("root: {} programs of iOS were kept off some cores", pids.len()); line += &format!("front {}\n", pids.join(" ")); }
             }
             if ask(&line).is_none() { tell("Root was taken away".into()); on = OFF; }
-            if n % 60 == 59 { log::info!("root: Android cut the clock {} times in a minute; the limit is {:?}", std::mem::take(&mut cuts), limit_now(&base())); }
+            if n % 60 == 59 { log::info!("root: battery {:.1} °C, {share} % of the clock; Android cut it {} times in a minute; the limit is {:?}", tenths as f32 / 10.0, std::mem::take(&mut cuts), limit_now(&base())); }
         }
         n += 1;
         std::thread::sleep(Duration::from_secs(1));
@@ -222,16 +231,27 @@ mod tests {
         fresh();
         let mut s = Shell::open("sh", &base).unwrap();
         assert_eq!(limit_now(&base), Some((1401600, 3187200)));
-        s.ask("cpu 1\ngpu 1").unwrap();
+        s.ask("cpu 1 100\ngpu 1").unwrap();
         assert_eq!((limit_now(&base), read(XIAOMI)), (Some((3187200, 3187200)), "cpu7 3187200".into()));
         assert_eq!((read(&format!("{P7}scaling_min_freq")), read(&format!("{GPU}max_pwrlevel")), read(&format!("{GPU}min_pwrlevel"))), ("595200".into(), "0".into(), "9".into()));
         // Held at the top, then hot: the least clocks come back, and with them Android's own cap.
-        s.ask("cpu 2\ngpu 2\ncpu 2").unwrap();
+        s.ask("cpu 2 100\ngpu 2\ncpu 2 100").unwrap();
         assert_eq!((read(&format!("{P0}scaling_min_freq")), read(&format!("{GPU}min_pwrlevel"))), ("2016000".into(), "0".into()));
         s.ask("cool").unwrap();
         assert_eq!((limit_now(&base), read(&format!("{P0}scaling_min_freq")), read(&format!("{GPU}max_pwrlevel"))), (Some((1401600, 3187200)), "307200".into(), "3".into()));
+        // Warm: a lower clock of ours, which is not taken for Android's cap; then full again, and back.
+        s.ask("cpu 1 100").unwrap();
+        s.ask("cpu 1 75\ncpu 1 75").unwrap();
+        assert_eq!((limit_now(&base), read(XIAOMI)), (Some((2390400, 3187200)), "cpu7 2390400".into()));
+        s.ask("cpu 1 100").unwrap();
+        assert_eq!(limit_now(&base), Some((3187200, 3187200)));
+        s.ask("cpu 1 75").unwrap();
+        s.ask("undo").unwrap();
+        assert_eq!((limit_now(&base), read(&format!("{P0}scaling_max_freq"))), (Some((3187200, 3187200)), "2016000".into()));
+        s.ask("cpu 1 75\ncool").unwrap();
+        assert_eq!(limit_now(&base), Some((1401600, 3187200)));
         // The app ends without a word: the shell sees its input close and still puts everything back.
-        s.ask("cpu 2\ngpu 2").unwrap();
+        s.ask("cpu 2 100\ngpu 2").unwrap();
         s.end();
         assert_eq!((read(&format!("{P7}scaling_min_freq")), read(&format!("{GPU}min_pwrlevel")), read(&format!("{GPU}max_pwrlevel"))), ("595200".into(), "9".into(), "3".into()));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -241,6 +261,11 @@ mod tests {
     fn no_root_is_no_shell() {
         assert!(Shell::open("/no/such/su", "").is_none());
         assert!(Shell::open("false", "").is_none(), "refused: su ends at once");
+    }
+
+    #[test]
+    fn the_clock_steps_down_as_the_phone_warms() {
+        assert_eq!([380, 410, 420, 433, 449, 460].map(share), [100, 100, 90, 77, 61, 60]);
     }
 
     #[test]

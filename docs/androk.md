@@ -110,7 +110,7 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
 - **Hardware:** camera, flashlight, microphone, vibration motor and motion sensors come from the app over sockets (`camera.rs`, `audio.rs`, `hid.rs`).
 - **File events:** androk writes changes in the folders the Files app shows to fseventsd (`fsevents.rs`). The
   Files app does not show a new folder yet all the same.
-- **Not yet:** video recording, Bluetooth, telephony, `kevent` for signals, Mach exception ports.
+- **Not yet:** Bluetooth, telephony, `kevent` for signals, Mach exception ports.
   Every missing call is written to the log with its name.
 
 ## Running androk
@@ -127,5 +127,4 @@ androk runs only on arm64 Linux (an Android phone, or an arm64 computer). In the
 ## Next
 
 - `kevent` for signals, Mach exception ports.
-- Video recording, through Android's encoder.
 - More is in the [Roadmap](roadmap.md).

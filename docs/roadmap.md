@@ -9,7 +9,7 @@
 | 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
 | 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
-| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos and flashlight done (Poco F7), the rest done in CI and new on phones; the microphone does not work on the phone yet; video recording and Bluetooth are missing |
+| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7), the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
 | 10 | More firmware: other iOS versions, iPadOS | later |
 
@@ -66,9 +66,8 @@
 - [x] **Say why iOS stopped:** Android's limit of 32 processes (exit code 137) shows in the device check, as an alert
   before a start and on the stop screen (a Poco F5 stopped this way 88 s after the start).
 - [x] **Microphone:** Voice Memos records and plays on the Poco F7.
-- [ ] **Video recording** with the phone's H.264 encoder: saves on the Poco F7, but played back it was black and had no
-  sound. Both are fixed in the code, not yet tried on a phone. HEVC is not there.
-- [ ] **Video decoding** by the phone's H.264 and HEVC decoders (`rust/src/decoder.rs`): not yet tried on a phone.
+- [x] **Video recording** with the phone's H.264 encoder: records and plays back with sound on the Poco F7. HEVC is not there.
+- [x] **Video decoding** by the phone's H.264 and HEVC decoders (`rust/src/decoder.rs`): videos play on the Poco F7.
 - [ ] **Bluetooth:** iOS's `bluetoothd` talks to a chip over a transport of its own; Android gives an
   app no access to the chip, only to its own Bluetooth API. Both ends must be translated.
 - [ ] **Photo flash:** the flashlight works, photos are taken without it.

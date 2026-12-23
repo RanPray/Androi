@@ -68,7 +68,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **Your photo as wallpaper**, on the Lock Screen and the Home Screen | done (Poco F7) |
 | ✅ | **Internet** over the phone's connection | done (Poco F7) |
 | ✅ | **Camera**: photos; the **flashlight** | done (Poco F7) |
-| 🟡 | **Video recording** | saves on the Poco F7; with picture and sound in CI, not yet on a phone |
+| ✅ | **Video recording** | done, with sound (Poco F7) |
 | ✅ | **Import IPA**: apps that are not encrypted, such as open source ones | done (Poco F7) |
 | ✅ | **Sileo**, the rootless bootstrap, tweaks with ElleKit | done (Poco F7) |
 | ✅ | **Microphone** | done (Poco F7) |

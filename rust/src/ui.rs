@@ -1536,7 +1536,7 @@ impl Ui {
         let (cpu, battery) = crate::root::readings();
         y = self.group(d, x, y, w, "NOW", &[Row::Value("cpu", "CPU may run at", cpu, Action::None), Row::Value("info", "Battery", battery, Action::None)]);
         y += d.para(Layer::Scene, x + 8.0, y - 6.0, 12.5, FontW::Medium, rgba(MUTED, 0.9),
-            "Full takes away the cap that Android puts on the clock. Max also holds the clock at the top: it drains the battery and heats the phone. Both work only while iOS runs, and pause while the battery is at 45 °C or more.", w - 16.0);
+            "Full takes away the cap that Android puts on the clock. Max also holds the clock at the top: it drains the battery and heats the phone. Both work only while iOS runs. From 41 °C the clock steps down a little at a time, and at 45 °C Android decides alone.", w - 16.0);
         self.end_page(PAGE_ROOT, y + 30.0 + sy);
     }
 

@@ -95,6 +95,24 @@ pub fn tick() {
     unsafe { &*((page + 0x180) as *const AtomicU64) }.fetch_add(1, SeqCst);
 }
 
+/// Tells the time of day to the page: for the next second iOS's gettimeofday reads it there, without a system call
+/// (libsystem_kernel's __commpage_gettimeofday; XNU's commpage_set_timestamp). TikTok asks 14 000 times a second.
+pub fn set_time_of_day(ticks: u64, now: &libc::timespec) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let page = WRITABLE.load(Relaxed);
+    if page == 0 || BUSY.swap(true, SeqCst) { return; }
+    let word = |i: u64| unsafe { &*((page + 0x120 + 8 * i) as *const AtomicU64) };
+    word(0).store(0, SeqCst); // who reads meanwhile asks androk
+    for (i, v) in time_words(now).into_iter().enumerate() { word(i as u64 + 1).store(v, SeqCst); }
+    word(0).store(ticks, SeqCst);
+    BUSY.store(false, SeqCst);
+}
+/// Seconds, the rest in 2^-64ths, those a tick, and the ticks this holds for.
+fn time_words(now: &libc::timespec) -> [u64; 4] {
+    let part = |ns: u128| ((ns << 64) / 1_000_000_000) as u64;
+    [now.tv_sec as u64, part(now.tv_nsec as u128), ((1u128 << 64) / FREQ as u128) as u64, FREQ]
+}
+
 pub fn install(lse: bool) -> Result<(), String> {
     let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) }.max(1) as u64;
     let mem = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as u64 * libc::sysconf(libc::_SC_PAGESIZE) as u64 };
@@ -141,6 +159,17 @@ pub fn install(lse: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_time_of_day_goes_on_by_itself() {
+        // As ___commpage_gettimeofday_internal reckons.
+        let [sec, frac, scale, limit] = time_words(&libc::timespec { tv_sec: 1_798_034_800, tv_nsec: 999_999_000 });
+        let at = |ticks: u64| { let t = ((sec as u128) << 64 | frac as u128) + scale as u128 * ticks as u128; ((t >> 64) as u64, ((t as u64 >> 32) * 1_000_000) >> 32) };
+        assert_eq!(at(0), (1_798_034_800, 999_998)); // cut, not rounded
+        assert_eq!(at(48), (1_798_034_801, 0));
+        assert_eq!(at(FREQ / 2), (1_798_034_801, 499_998));
+        assert_eq!(limit, FREQ);
+    }
+
     #[test]
     fn a_counter_second_is_a_second_of_ticks() {
         for hz in [19_200_000, 24_000_000, 26_000_000, 13_000_000, 62_500_000, 1_000_000_000] {

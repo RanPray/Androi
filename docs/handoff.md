@@ -44,7 +44,7 @@ iOS 18.7.2 boots to its Home Screen on the owner's Poco F7 in well under a minut
 
 | Works on the phone | Works in CI, new on the phone | Missing |
 |---|---|---|
-| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, internet, photos from the camera, IPA import, Sileo with ElleKit, flashlight, microphone | Video recording (on the phone it saved, but black and without sound; fixed since), video decoding by the phone, new folders in Files, vibration, motion, the power button, the look for updates | Bluetooth, telephony, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
+| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, internet, photos from the camera, IPA import, Sileo with ElleKit, flashlight, microphone, video recording with sound, video decoding by the phone | New folders in Files, vibration, motion, the power button, the look for updates | Bluetooth, telephony, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
 
 What is open: `docs/roadmap.md`. The owner decides versions, Releases and pushes to `main`.
 
@@ -127,7 +127,7 @@ iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for 
 
 **Root** (Settings, Performance; `root.rs`; files `data/root_cpu`, `data/root_gpu`, switch `fast_cores`): one `su` shell with
 functions for the clocks, told once a second by `root::keep` while iOS runs. It notes each file's value before the first write
-and puts it back on `undo`, on `cool` (45 °C, or Android's heat 3; `cool` also writes Android's last cap again) and when its
+and puts it back on `undo`, on `cool` (45 °C, or Android's heat 3; from 41 °C `share` lowers the clock 1 % for each 0.1 °C, to 60 %; `cool` also writes Android's last cap again) and when its
 input closes, so also when the app is killed. The tests run it on a folder with copies of the files. Not yet seen on a rooted
 phone: the form that Xiaomi's `cpu_limits` takes is not checked on HyperOS. The log's "root:" lines tell the limit before and after.
 
