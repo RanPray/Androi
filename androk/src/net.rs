@@ -257,6 +257,10 @@ fn resolver() -> u16 {
             let _ = small().spawn(move || {
                 // No answer: "server failure", which the asker may ask again after, instead of waiting for nothing.
                 let a = ask(&q).unwrap_or_else(|| { let mut a = q.clone(); if a.len() >= 12 { a[2] |= 0x80; a[3] = 0x82; } a });
+                // The only name that is told, without its first part: did YouTube come as far as to ask for a video?
+                if asks_for_video(&q) && a.len() >= 12 {
+                    crate::ipc::log(&format!("androk: a server of googlevideo.com was looked up: code {}, {} answers", a[3] & 15, u16::from_be_bytes([a[6], a[7]])));
+                }
                 let _ = s.send_to(&a, from);
             });
         }
@@ -264,6 +268,8 @@ fn resolver() -> u16 {
     RESOLVER.store(port, Relaxed);
     port
 }
+
+fn asks_for_video(q: &[u8]) -> bool { q.windows(17).any(|w| w == b"\x0bgooglevideo\x03com\0") }
 
 /// The same file under a number the guest does not come across.
 fn out_of_the_way<T: From<std::os::fd::OwnedFd> + Into<std::os::fd::OwnedFd>>(f: T) -> T {
@@ -1086,6 +1092,13 @@ pub fn control_to_guest(fd: i32, h: &libc::msghdr, room: usize) -> (Vec<u8>, boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_question_for_a_video_is_known() {
+        let q = |n: &[u8]| [&[0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], n, &[0, 1, 0, 1]].concat();
+        assert!(super::asks_for_video(&q(b"\x02r3\x0bgooglevideo\x03com\0")));
+        assert!(!super::asks_for_video(&q(b"\x03www\x06google\x03com\0")));
+    }
+
     #[test]
     fn connections_to_this_host_are_not_told() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

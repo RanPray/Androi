@@ -18,6 +18,7 @@ import glob
 import gzip
 import math
 import os
+import plistlib
 import re
 import select
 import shutil
@@ -198,7 +199,16 @@ def gpu_host(n):
     return None, ""
 
 
+def run_at_load(label):
+    """Has launchd start a daemon that waits for an app to ask for it: does it live?"""
+    p = f"{ROOT}/System/Library/xpc/launchd.plist"
+    with open(p, "rb") as f: jobs = plistlib.load(f)
+    for j in jobs["LaunchDaemons"].values():
+        if j.get("Label") == label: j["RunAtLoad"] = True
+    with open(p, "wb") as f: plistlib.dump(jobs, f, fmt=plistlib.FMT_BINARY)
+
 def boot(n, gpu):
+    run_at_load("com.apple.devicecheckd")
     # What the app tells iOS's daemons with a GPU (rust/src/ios.rs).
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)

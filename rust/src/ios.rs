@@ -353,7 +353,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// firmware's file, which stays as launchd.plist.orig; bump `pruned` when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let ios18 = build(root) == "22H124";
-    let pruned = if ios18 { "5" } else { "27-4" };
+    let pruned = if ios18 { "6" } else { "27-5" };
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
