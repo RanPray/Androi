@@ -44,7 +44,7 @@ iOS 18.7.2 boots to its Home Screen on the owner's Poco F7 in well under a minut
 
 | Works on the phone | Works in CI, new on the phone | Missing |
 |---|---|---|
-| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, the Wi-Fi sign | Internet, camera, flashlight, microphone, vibration, motion, IPA import, Sileo with ElleKit, new folders in Files, the power button, the look for updates | Bluetooth, telephony, video recording, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
+| Touch, typing, sound, volume keys, battery, 30/60/120 Hz, the system apps, a photo as wallpaper, the Wi-Fi sign | Internet, camera, flashlight, microphone, vibration, motion, IPA import, Sileo with ElleKit, the power button, the look for updates | New folders in Files (the app gives up on them after 1.5 s), Bluetooth, telephony, video recording, photo flash; App Store programs (FairPlay) and the Apple Account sign-in (FairPlay's kernel driver) stay out |
 
 What is open: `docs/roadmap.md`. The owner decides versions, Releases and pushes to `main`.
 

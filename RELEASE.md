@@ -96,7 +96,7 @@ either place.
 | Opened in each build: PPSSPP, VLC, iSH, RetroArch, UTM SE, Feather, LiveContainer | Test |
 | **Sileo** with the rootless Procursus bootstrap, dpkg and apt | Test |
 | **Tweaks** through ElleKit, switched on and off in Settings. Rootless tweaks for iOS 18 | Test |
-| Files: "On My iPhone" and new folders | Test |
+| Files opens and shows "On My iPhone" | Test |
 
 ### The Androi app
 
@@ -118,6 +118,7 @@ either place.
 | Data in the Weather and News widgets | None so far on the phone |
 | Phone calls, SMS, mobile network inside iOS | There is no modem for iOS. Mobile data still reaches it as Wi-Fi |
 | Bluetooth inside iOS | Android gives an app no access to the chip. Connect headphones to Android instead: iOS's sound comes from the app like any other |
+| New folders in the Files app | A new folder does not show up yet. Planned for 0.2 |
 | Video recording | iOS has no video encoder here yet. Photos work, without the flash |
 | Passcode, Face ID | "Turn Passcode On" does nothing. Your phone's own lock protects Androi |
 | Software Update in iOS | Switched off: the firmware belongs to this version of Androi |

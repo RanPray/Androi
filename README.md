@@ -70,7 +70,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Internet** over the phone's Wi-Fi or mobile data | works in CI; the Poco F7's iOS shows the Wi-Fi |
 | 🟡 | **Camera** (both sides, photos), **flashlight**, **microphone** | works in CI, new on phones; no video recording yet |
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
-| 🟡 | **Files**: "On My iPhone" and new folders | works in CI, new on phones |
+| 🟡 | **Files** opens | works in CI, new on phones; a new folder does not show up yet |
 | 🟡 | **The power button** as iOS's side button | new |
 | 🟡 | **Import IPA**: apps that are not encrypted, such as open source ones | works in CI, new on phones |
 | 🟡 | **Sileo**, the rootless bootstrap, tweaks with ElleKit | works in CI, new on phones |

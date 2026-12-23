@@ -108,7 +108,8 @@ is resolved inside that folder, symbolic links included. `/dev` goes to the real
   battery come from it (`panel.rs`, `gpu.rs`), sound and volume pass both ways (`audio.rs`).
 - **Network:** iOS sees the phone's Wi-Fi or mobile data as `en0` (`net.rs`, `config.rs`, `wifi.rs`); its sockets are the phone's.
 - **Hardware:** camera, flashlight, microphone, vibration motor and motion sensors come from the app over sockets (`camera.rs`, `audio.rs`, `hid.rs`).
-- **File events:** fseventsd hears of changes in the folders the Files app shows (`fsevents.rs`).
+- **File events:** androk writes changes in the folders the Files app shows to fseventsd (`fsevents.rs`). The
+  Files app does not show a new folder yet all the same.
 - **Not yet:** video recording, Bluetooth, telephony, `kevent` for signals, Mach exception ports.
   Every missing call is written to the log with its name.
 
