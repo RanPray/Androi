@@ -101,6 +101,7 @@ com.apple.cmfsyncagent
 com.apple.backupd
 com.apple.ind
 com.apple.ndoagent
+com.apple.devicecheckd
 com.apple.amsengagementd
 com.apple.watchlistd
 com.apple.videosubscriptionsd

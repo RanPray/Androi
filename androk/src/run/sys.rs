@@ -1478,7 +1478,18 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
         154 | 415 => host(unsafe { libc::pwrite(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
         169 | 170 => csops(a),
-        194 => { put(a[1], [u64::MAX >> 1; 2])?; ok(0) } // getrlimit: unlimited
+        194 => { // getrlimit: unlimited, but for open files and the stack, where a program counts with a number (after iDroid)
+            const NONE: u64 = u64::MAX >> 1;
+            let mut l = libc::rlimit { rlim_cur: NONE, rlim_max: NONE };
+            match a[0] & !0x1000 { // _RLIMIT_POSIX_FLAG
+                3 => { unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut l) }; }
+                8 => { unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) }; }
+                0..=7 => {}
+                _ => return Err(EINVAL),
+            }
+            put(a[1], [l.rlim_cur.min(NONE), l.rlim_max.min(NONE)])?;
+            ok(0)
+        }
         195 => ok(0),
         197 => mmap(a),
         199 => host(unsafe { libc::lseek(fd, a[1] as i64, a[2] as i32) }),
@@ -2128,6 +2139,15 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
 
 #[cfg(test)]
 mod xattr_tests {
+    #[test]
+    fn limits_a_program_counts_with_are_numbers() {
+        let get = |r: u64| { let mut l = [0u64; 2]; super::bsd(194, [r, l.as_mut_ptr() as u64, 0, 0, 0, 0, 0, 0]).map(|_| l) };
+        assert!(get(0).is_ok_and(|l| l == [u64::MAX >> 1; 2]));
+        let files = get(8).ok().unwrap();
+        assert!(files[0] < 1 << 32 && get(0x1008).is_ok_and(|l| l == files));
+        assert!(get(9).is_err());
+    }
+
     #[test]
     fn a_data_vault_stays_one() {
         let d = std::env::temp_dir().join(format!("androk-vault-{}", std::process::id()));
