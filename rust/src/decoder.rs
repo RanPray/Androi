@@ -318,6 +318,7 @@ mod phone {
             Phone::open(st, true).or_else(|e| { log::warn!("decoder: {e}; again without its quick way"); Phone::open(st, false) })
         });
         let (hevc, w, h) = what.get();
+        if w == 0 { return; } // an app only asked whether there is a decoder
         let name = if hevc { "HEVC" } else { "H.264" };
         match r { Ok(n) => log::info!("decoder: {n} pictures of {name} {w}x{h}"), Err(e) => log::warn!("decoder: {name} {w}x{h}: {e}") }
         let _ = s.shutdown(std::net::Shutdown::Both);
