@@ -18,6 +18,7 @@ mod codesign;
 mod identity;
 mod iokit;
 mod iosurface;
+mod scaler;
 mod jetsam;
 mod usage;
 mod panel;

@@ -246,6 +246,14 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     b.service("AppleMobileFileIntegrity", "AppleMobileFileIntegrity", &[], pf);
     b.service("IOPMrootDomain", "IOPMrootDomain", &[("SleepSupported", V::Bool(false)), ("System Capabilities", num(0x1f))], pf);
     b.service("IOCoreSurfaceRoot", "IOSurfaceRoot", &[], pf);
+    // What it can do, as iDroid's registry.go tells it: scaler.rs.
+    let can = [("FilterHorizontalTapsCount", 2), ("FilterVerticalTapsCount", 2), ("FilterHorizontalPhasesCount", 256), ("FilterVerticalPhasesCount", 256),
+        ("FilterCoefficientsPrePointBits", 2), ("FilterCoefficientsPostPointBits", 8), ("CapabilitiesMaxHUpscale", 4), ("CapabilitiesMaxVUpscale", 4),
+        ("CapabilitiesMaxHDownscale", 4), ("CapabilitiesMaxVDownscale", 4), ("CapabilitiesMinSourceWidth", 2), ("CapabilitiesMinSourceHeight", 2),
+        ("CapabilitiesMinDestWidth", 2), ("CapabilitiesMinDestHeight", 2)].map(|(k, v)| (format!("IOSurfaceAccelerator{k}"), num(v)));
+    let mut can: Vec<(&str, V)> = can.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    can.push(("IOSurfaceAcceleratorCapabilitiesSymmetricScaling", V::Bool(false)));
+    b.service("AppleM2ScalerCSCDriver", "AppleM2ScalerCSCDriver", &[("IOSurfaceAcceleratorCapabilitiesDict", dict(&can))], pf);
     b.service("AppleSEPManager", "AppleSEPManager", &[], pf);
     b.service("AppleKeyStore", "AppleKeyStore", &[], pf);
     b.service("IOKitDiagnostics", "IOKitDiagnostics", &[], pf);
@@ -665,6 +673,10 @@ pub fn event_call(name: u64, d: &[u8]) -> Out {
     out.into_iter().fold(Out::ok().inband(&[]).u32(n), Out::u64).u64(0)
 }
 
+fn render_server() -> bool {
+    static IS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS.get_or_init(|| crate::ipc::exe_of(std::process::id() as i32).is_some_and(|e| e.ends_with("/backboardd")))
+}
 /// io_connect_method(selector, scalars, inband, ool in, out counts, ool out) of a user client.
 fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dyn Fn(&str)) -> Out {
     let mut rd = Rd { d, p: 0 };
@@ -719,6 +731,18 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         return o.u64(ool_written);
     }
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
+    if cls == "AppleM2ScalerCSCDriver" {
+        // The render server has the GPU. A request with a shared event (a port among its words from 0x70 on) waits for one or
+        // is waited for, which a copy here does neither of: refused, the caller takes the GPU's way too (iDroid's finding).
+        let events = || (0x70..inband.len().saturating_sub(3)).step_by(4).any(|o| crate::ipc::event_of_port(u32::from_le_bytes(inband[o..o + 4].try_into().unwrap())).is_some());
+        if async_call || render_server() && crate::gpu::present() || sel == 1 && (inband.len() != crate::scaler::REQUEST || events()) { return Out::err(UNSUPPORTED); }
+        // The rest (settings, filters, histograms) changes nothing a copy here does.
+        if sel == 1 { if let Err(e) = crate::ipc::unlocked(|| crate::scaler::transfer(&inband, log)) { return Out::err(e); } }
+        obytes.resize(inband_out as usize, 0);
+        let mut o = Out::ok().inband(&obytes).u32(scalar_out);
+        for s in oscal { o = o.u64(s); }
+        return o.u64(0);
+    }
     match (cls, sel) {
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
         // An error without one, as XNU: backboardd takes an empty answer for the last one it got.

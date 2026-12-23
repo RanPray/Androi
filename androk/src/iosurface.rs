@@ -351,6 +351,15 @@ pub fn pixels(id: u32) -> Option<(Props, u64)> {
     Some((p, at))
 }
 
+/// As `pixels`, to write to them: `written` once that is done.
+pub fn pixels_mut(id: u32) -> Option<(Props, u64)> {
+    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, s.on_gpu) };
+    if on_gpu { crate::gpu::surface_lock(id, false); }
+    Some((p, at))
+}
+/// Whoever keeps a copy by the seed takes a new one.
+pub fn written(id: u32) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { word(s, ST_SEED).fetch_add(1, AcqRel); } }
+
 /// The surface's values: a dictionary in one arena block (u32 length, then OSSerializeBinary).
 fn values(s: &Surf) -> Vec<(String, V)> {
     if s.kv == 0 { return vec![]; }

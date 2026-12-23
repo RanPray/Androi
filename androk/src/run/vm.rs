@@ -170,6 +170,16 @@ pub fn allowed_now(pc: u64, addr: u64, need: i32) -> bool {
     }))
 }
 
+/// The line of /proc/self/maps an address lies in, for the log: how open the page is, and which file it comes from.
+pub fn whereabouts(addr: u64) -> String {
+    std::fs::read_to_string("/proc/self/maps").ok().and_then(|m| m.lines().find(|l| {
+        l.split_once(' ').and_then(|(r, _)| r.split_once('-')).is_some_and(|(lo, hi)| {
+            let at = |s| u64::from_str_radix(s, 16).unwrap_or(0);
+            at(lo) <= addr && addr < at(hi)
+        })
+    }).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))).unwrap_or("nothing there".into())
+}
+
 /// mach_vm_remap without copy: the pages of [src, src + len) at dst too, so a write at either
 /// address is read at the other. AttributeGraph grows its table so and goes on using pointers into
 /// the old one: with a copy every SwiftUI program stopped at "attribute failed to set an initial
@@ -353,6 +363,7 @@ mod tests {
             assert!(!super::allowed_now(2, p + super::PAGE, libc::PROT_WRITE) && !super::allowed_now(2, p, libc::PROT_EXEC));
             // One refused for ever is a fault, though the page seems open.
             assert_eq!((0..100).filter(|_| super::allowed_now(3, p, libc::PROT_WRITE)).count(), 64);
+            assert!(super::whereabouts(p + 8).contains("rw-p") && super::whereabouts(8) == "nothing there");
             libc::munmap(p as _, 2 * n);
         }
     }
