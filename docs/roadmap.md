@@ -11,11 +11,11 @@
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
 | 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7), the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
-| 10 | More firmware: iOS 27 (planned for 0.3), then other iOS versions and iPadOS | planned, see [below](#more-firmware-planned-for-03) |
+| 10 | More firmware: iOS 27 (in 0.2), then other iOS versions and iPadOS | iOS 27.3 opens its apps in CI, new on phones, see [below](#more-firmware-in-02) |
 
-## More firmware (planned for 0.3)
+## More firmware (in 0.2)
 
-iOS 27 comes next to iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
+iOS 27 comes beside iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
 
 - [ ] **iOS 27.3 (24C69) for the iPhone 18 Pro** (`iPhone19,2`; the same IPSW holds the Pro Max, `iPhone19,3` and
   `iPhone19,7`). Its Dynamic Island is part of the phone's own screen, so Androi needs no switch for it.
@@ -25,10 +25,10 @@ iOS 27 comes next to iOS 18.7.2, it does not replace it: the older system may su
     shaders are there as AIR, which metal2vulkan reads.
   - Its programs are built for a newer kind of CPU, `arm64e_x1`. The new instructions can be replaced as Androi loads them.
     What was found is in [ios27.md](ios27.md).
-- [ ] **What is tied to 18.7.2 (22H124)** in androk and the app, such as addresses in the shared cache, moves to a table for each firmware.
-- [ ] **Import IPSW** knows each supported firmware by its name and size. With one installed, only that one shows, as now.
+- [x] **What is tied to 18.7.2 (22H124)** in androk and the app, such as addresses in the shared cache, is in a table for each firmware.
+- [x] **Import IPSW** (new on phones) knows each supported firmware by its name and size. With one installed, only that one shows, as now.
   With more, the start page has **Change** to pick the one that starts. Each keeps its own apps, data and settings.
-- [ ] **Import IPA** with one firmware installed goes straight into it, without a question. With more, it asks which one.
+- [x] **Import IPA** (new on phones) with one firmware installed goes straight into it, without a question. With more, it asks which one.
 
 ## Part 2, in detail
 

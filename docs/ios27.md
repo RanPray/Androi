@@ -1,6 +1,6 @@
 # iOS 27 on Androi: what the firmware needs
 
-Notes for 0.3, read out of Apple's file and seen in CI. Not in a release yet. Compared with iOS 18.7.2 (22H124) for the
+Notes for 0.2, read out of Apple's file and seen in CI. Not in a release yet. Compared with iOS 18.7.2 (22H124) for the
 iPhone XR, which Androi runs now.
 
 | | |
@@ -129,6 +129,6 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 1. The rewriter for `arm64e_x1`, with tests, then the cache's import with it: done.
 2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up: done.
 3. New calls and messages as the log asks for them; the lists of services.
-4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)): the app's part is
+4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-in-02)): the app's part is
    written, the Home Screen, Settings, Safari, Photos, Camera, Notes, Mail, Messages, Music, Calendar, Health and the App Store
    open in the CI. Not yet tried on a phone.

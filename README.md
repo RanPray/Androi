@@ -79,7 +79,8 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
-| ⬜ | More firmware: iOS 27, then other iOS versions and iPadOS | planned for 0.3 ([roadmap](docs/roadmap.md#more-firmware-planned-for-03)) |
+| 🟡 | **iOS 27.3** of the iPhone 18 Pro, next to iOS 18.7.2 | for 0.2: its apps open in CI, not yet tried on a phone ([roadmap](docs/roadmap.md#more-firmware-in-02)) |
+| ⬜ | Other iOS versions and iPadOS | planned |
 
 "CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
 The full list is in the [Roadmap](docs/roadmap.md).
