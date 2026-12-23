@@ -26,4 +26,6 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 - User docs: `README.md` + `docs/*.md` (install, phones, firmware, androk, faq, troubleshooting, building, roadmap). Keep them honest about what works.
 - UI test: CI boots iOS to the Home Screen on lavapipe, touches it and keeps pictures and delays (`tools/ui_test.py`, jobs `ui` and `ui-120`; read `steps.txt`). What it found and how to read it: `docs/handoff.md`, "Dec 22".
 - Release notes: `RELEASE.md` (the text of the GitHub release; the owner publishes it, tag `v0.1`).
+  Short, as iDroid's: New, Fixed, Known issues, Install. What Androi is belongs in the README. One line per bullet:
+  GitHub breaks wrapped lines in a release.
 - Not yet: Bluetooth, telephony, video recording, photo flash. Out of reach: the App Store and Apple Account (FairPlay).

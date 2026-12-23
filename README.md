@@ -42,7 +42,7 @@ from Apple's servers, or you import your own copy. Androi contains no Apple soft
 > Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
 > touch, the keyboard, sound, the battery, the volume keys, the internet, photos from the camera and your
 > own wallpaper. It imports IPA files, and runs Sileo and tweaks. What works and what does not is under
-> [Progress](#progress), and everything in one page in the [release notes](RELEASE.md).
+> [Progress](#progress); fixes and known issues are in the [release notes](RELEASE.md).
 
 ## Quick start
 
@@ -126,7 +126,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
-| [Release notes](RELEASE.md) | Version 0.1 from beginning to end |
+| [Release notes](RELEASE.md) | Version 0.1: new, fixed, known issues |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW: download, check, decryption, unpacking |
