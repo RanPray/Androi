@@ -140,6 +140,8 @@ pub fn mic_allowed(ask: bool) -> bool {
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 /// "heat saving": how hot the phone is (0 to 6), and 1 while it saves power.
 pub fn heat() -> Option<String> { get_s(jni_str!("heat")) }
+/// The country the phone is in, as two letters.
+pub fn country() -> Option<String> { get_s(jni_str!("country")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".
 pub fn network() -> Option<String> { get_s(jni_str!("network")) }
 /// The phone's motor: "tap <strength> <Hz>", "hold <strength>" or "rest".

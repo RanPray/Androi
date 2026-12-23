@@ -29,6 +29,16 @@ pub static mut TRACE: bool = false;
 /// os_log lines (stderr) of this process go to the log, without the syscall trace.
 pub static mut OSLOG: bool = false;
 static mut OSLOG_DEBUG: bool = false;
+/// Of the debug lines only those that tell why nothing is loaded or played.
+static mut OSLOG_TOLD: bool = false;
+/// Whether a line of os_log goes into the log.
+pub fn told(line: &str) -> bool {
+    static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
+    const WORDS: [&str; 16] = ["rror", "ailed", "Task <", "status", "timed out", "denied", "refused", "unsatisfied", "No route", "offline", "AVAudioSession",
+        "AudioQueue", "AVPlayer", "FigPlayer", "VTDecompression", "trust"];
+    if !unsafe { OSLOG_TOLD } { return true; }
+    WORDS.iter().any(|w| line.contains(w)) && LEFT.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
+}
 /// Libraries are inserted into this process (tweaks): its system functions may be hooked.
 pub static mut HOOKS: bool = false;
 
@@ -268,12 +278,32 @@ fn aborted(mut fp: u64) -> String {
     String::new()
 }
 
+/// What a faulting instruction needed: Linux's esr_context, behind the registers, tells a write.
+fn need(m: &libc::mcontext_t, addr: u64) -> i32 {
+    if addr == m.pc { return libc::PROT_EXEC; }
+    // The records start at the first multiple of 16 behind pstate: magic, size, data. The kernel ends them with a 0.
+    let mut at = (std::ptr::addr_of!(m.pstate) as u64 + 8 + 15) & !15;
+    let end = at + 4096;
+    while at + 16 <= end {
+        let (magic, size) = unsafe { (*(at as *const u32), *((at + 4) as *const u32)) };
+        if magic == 0x4553_5201 { return if unsafe { *((at + 8) as *const u64) } & 1 << 6 != 0 { libc::PROT_WRITE } else { libc::PROT_READ }; }
+        if magic == 0 || size < 16 { break; }
+        at += size as u64;
+    }
+    libc::PROT_READ | libc::PROT_WRITE
+}
+
 /// A crash of the guest: where, and the frame-pointer chain, then the same signal for the parent.
 extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
     let m = &uc.uc_mcontext;
     let addr = unsafe { (*info).si_addr() } as u64;
     if sig == libc::SIGSEGV && vm::write_held(addr) { return; }
+    if sig == libc::SIGSEGV && vm::inside(m.pc, 4) && vm::allowed_now(m.pc, addr, need(m, addr)) {
+        static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 { log(&format!("androk: {addr:#x} was closed for a moment, pc {:#x} goes on", m.pc)); }
+        return;
+    }
     if sig == libc::SIGTRAP && crate::rewrite::BRK.load(std::sync::atomic::Ordering::Relaxed) && unsafe { *(m.pc as *const u32) } == crate::rewrite::BRK_WORD {
         unsafe { (*(ctx as *mut libc::ucontext_t)).uc_mcontext.pc += 4 };
         return on_sigsys(sig, info, ctx);
@@ -433,11 +463,12 @@ pub fn run(o: Options) -> Result<(), String> {
                 dump_threads(libc::getpid());
             });
         }
-        // ANDROK_OSLOG_FOR=a,+b: only the os_log lines of those processes, of b the debug ones too.
+        // ANDROK_OSLOG_FOR=a,+b,~c: only the os_log lines of those processes, of b the debug ones too, of c what `told` picks from them.
         let logged = std::env::var("ANDROK_OSLOG_FOR").unwrap_or_default();
         let named = |x: &str| !x.is_empty() && o.argv.first().is_some_and(|p| p.contains(x));
-        OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches('+')));
-        OSLOG_DEBUG = logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
+        OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches(['+', '~'])));
+        OSLOG_TOLD = !t && logged.split(',').filter_map(|x| x.strip_prefix('~')).any(named);
+        OSLOG_DEBUG = OSLOG_TOLD || logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
         // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on:
         // it compiles some 470 video pipelines as it starts, holding the GPU host for minutes
         // while SpringBoard and backboardd wait.

@@ -152,6 +152,24 @@ pub fn write_held(addr: u64) -> bool {
     now_ns() < HELD[2].load(Ordering::Acquire)
 }
 
+/// Whether what faulted at `addr` is allowed by now: another thread had the page closed for a moment (`share`, or its own
+/// mprotect), and XNU makes the one who comes then wait. `need` is libc's PROT_*. The same access refused again and again
+/// is a real fault, whatever the list says.
+pub fn allowed_now(pc: u64, addr: u64, need: i32) -> bool {
+    thread_local! { static LAST: std::cell::Cell<(u64, u64, u32, u64)> = const { std::cell::Cell::new((0, 0, 0, 0)) }; }
+    let ((p, a, n, t), now) = (LAST.get(), now_ns());
+    let n = if (p, a) == (pc, addr) && now - t < 100_000_000 { n + 1 } else { 0 };
+    LAST.set((pc, addr, n, now));
+    n < 64 && std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().any(|l| {
+        let mut f = l.split_whitespace();
+        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return false };
+        let at = |s| u64::from_str_radix(s, 16).unwrap_or(0);
+        let p = p.as_bytes();
+        let has = if p[0] == b'r' { libc::PROT_READ } else { 0 } | if p[1] == b'w' { libc::PROT_WRITE } else { 0 } | if p[2] == b'x' { libc::PROT_EXEC } else { 0 };
+        at(lo) <= addr && addr < at(hi) && has & need == need
+    }))
+}
+
 /// mach_vm_remap without copy: the pages of [src, src + len) at dst too, so a write at either
 /// address is read at the other. AttributeGraph grows its table so and goes on using pointers into
 /// the old one: with a copy every SwiftUI program stopped at "attribute failed to set an initial
@@ -322,6 +340,39 @@ mod tests {
             assert_eq!(super::mprotect(p as u64, n as u64, libc::PROT_READ | libc::PROT_EXEC), 0);
             assert_eq!(std::mem::transmute::<*mut libc::c_void, extern "C" fn() -> i32>(p)(), 42);
             assert_eq!(*(p as *const u8).add(16), std::fs::read("/proc/self/exe").unwrap()[16]); // the rest is as it was
+        }
+    }
+
+    #[test]
+    fn a_page_closed_for_a_moment_is_no_fault() {
+        extern "C" fn handler(_: i32, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+            if !super::allowed_now(1, unsafe { (*info).si_addr() } as u64, libc::PROT_WRITE) { unsafe { libc::usleep(20) }; }
+        }
+        let n = super::PAGE as usize;
+        unsafe {
+            let p = libc::mmap(std::ptr::null_mut(), 2 * n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as u64;
+            libc::mprotect((p + super::PAGE) as _, n, libc::PROT_READ);
+            assert!(super::allowed_now(2, p, libc::PROT_WRITE) && super::allowed_now(2, p + super::PAGE, libc::PROT_READ));
+            assert!(!super::allowed_now(2, p + super::PAGE, libc::PROT_WRITE) && !super::allowed_now(2, p, libc::PROT_EXEC));
+            // One refused for ever is a fault, though the page seems open.
+            assert_eq!((0..100).filter(|_| super::allowed_now(3, p, libc::PROT_WRITE)).count(), 64);
+            // A thread closes and opens the page while this one writes to it.
+            let mut old: libc::sigaction = std::mem::zeroed();
+            let mut new: libc::sigaction = std::mem::zeroed();
+            new.sa_sigaction = handler as *const () as usize;
+            new.sa_flags = libc::SA_SIGINFO;
+            libc::sigaction(libc::SIGSEGV, &new, &mut old);
+            let t = std::thread::spawn(move || for _ in 0..200 {
+                libc::mprotect(p as _, 0x4000, libc::PROT_READ);
+                libc::mprotect(p as _, 0x4000, libc::PROT_READ | libc::PROT_WRITE);
+                libc::usleep(50);
+            });
+            let mut i = 0u64;
+            while !t.is_finished() { i += 1; (p as *mut u64).write_volatile(i); }
+            t.join().unwrap();
+            assert_eq!((p as *const u64).read_volatile(), i);
+            libc::sigaction(libc::SIGSEGV, &old, std::ptr::null_mut());
+            libc::munmap(p as _, 2 * n);
         }
     }
 

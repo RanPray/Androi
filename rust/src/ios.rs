@@ -77,6 +77,8 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     disable_daemons(root);
     if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
     first_boot_done(root);
+    #[cfg(target_os = "android")]
+    if let Err(e) = set_region(root, &crate::android::country().unwrap_or_default()) { line(&format!("the region was not set: {e}")); }
     network_service(root);
     if screen_changed(root, &screen(), quality() == 0).is_err() { prep_log("screen: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
@@ -148,7 +150,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/mediaplaybackd,libexec/videocodecd,VoiceMemos.app/VoiceMemos,YouTube.app/YouTube,Files.app/Files,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/mediaplaybackd,libexec/videocodecd,VoiceMemos.app/VoiceMemos,~YouTube.app/YouTube,~TikTok.app/TikTok,Files.app/Files,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -535,6 +537,26 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
     }
     std::fs::create_dir_all(mark.parent().unwrap())?;
     std::fs::write(mark, now)
+}
+
+/// iOS's region: the country the phone is in. en_US stayed for everyone, and TikTok went to its servers for the USA,
+/// which give other countries nothing. Written only when the country is another one than at the last start, so that a
+/// region chosen in iOS's Settings stays; the language is iOS's own (after iDroid's locale step, GPL-3.0).
+fn set_region(root: &std::path::Path, country: &str) -> std::io::Result<()> {
+    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) { return Ok(()); }
+    let mark = root.join("private/var/androi/region");
+    if std::fs::read_to_string(&mark).is_ok_and(|c| c == country) { return Ok(()); }
+    let p = root.join("private/var/mobile/Library/Preferences/.GlobalPreferences.plist");
+    let mut d = plist::Value::from_file(&p).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+    let was = d.get("AppleLocale").and_then(plist::Value::as_string).unwrap_or("en_US");
+    // "en_US", "zh-Hans_CN", "en_US@calendar=buddhist"
+    let language = was.split(['_', '@']).next().unwrap_or("en").to_owned();
+    let rest = was.find('@').map_or("", |i| &was[i..]).to_owned();
+    d.insert("AppleLocale".into(), format!("{language}_{country}{rest}").into());
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    plist::Value::Dictionary(d).to_file_binary(&p).map_err(|e| std::io::Error::other(e.to_string()))?;
+    std::fs::create_dir_all(mark.parent().unwrap())?;
+    std::fs::write(mark, country)
 }
 
 /// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
@@ -983,6 +1005,28 @@ mod tests {
         std::fs::write(&kept, "").unwrap();
         super::screen_changed(&root, "786x1704@2 island", false).unwrap();
         assert!(kept.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_region_is_the_phones_until_ios_has_another() {
+        let root = std::env::temp_dir().join(format!("androi-region-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = root.join("private/var/mobile/Library/Preferences/.GlobalPreferences.plist");
+        let read = || plist::Value::from_file(&p).unwrap().into_dictionary().unwrap();
+        for none in ["", "id", "../"] { super::set_region(&root, none).unwrap(); }
+        assert!(!p.exists());
+        super::set_region(&root, "ID").unwrap();
+        assert_eq!(read()["AppleLocale"].as_string(), Some("en_ID"));
+        // Chosen in iOS: it stays, with the rest of the file, until the phone is in another country.
+        let mut d = read();
+        d.insert("AppleLocale".into(), "zh-Hans_SG@calendar=gregorian".into());
+        d.insert("Other".into(), 1.into());
+        plist::Value::Dictionary(d.clone()).to_file_binary(&p).unwrap();
+        super::set_region(&root, "ID").unwrap();
+        assert_eq!(read(), d);
+        super::set_region(&root, "MY").unwrap();
+        assert_eq!((read()["AppleLocale"].as_string(), read().len()), (Some("zh-Hans_MY@calendar=gregorian"), 2));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

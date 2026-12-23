@@ -309,6 +309,15 @@ public class MainActivity extends NativeActivity {
                 + " " + (Build.VERSION.SDK_INT >= 34 ? i.getIntExtra("android.os.extra.CYCLE_COUNT", -1) : -1);
     }
 
+    /** The country the phone is in, as two letters: its SIM's, the mobile network's, or the one of Android's language. */
+    public String country() {
+        android.telephony.TelephonyManager t = getSystemService(android.telephony.TelephonyManager.class);
+        for (String c : new String[] {t == null ? null : t.getSimCountryIso(), t == null ? null : t.getNetworkCountryIso(), java.util.Locale.getDefault().getCountry()}) {
+            if (c != null && c.length() == 2) return c.toUpperCase(java.util.Locale.ROOT);
+        }
+        return "";
+    }
+
     /**
      * The network the phone uses now, as "kind metered address/prefix router dBm MHz Mbit/s name" (androk/src/net.rs, Link):
      * kind 3 Wi-Fi, 5 mobile data, 2 a cable, 0 none. After iDroid's WifiLink.

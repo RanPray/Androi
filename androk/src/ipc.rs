@@ -2195,11 +2195,11 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         (Kobj::Task, 3207) => Reply::simple(0, &u32s(&[1])), // mach_port_get_refs: one
         (Kobj::Task, 3228) => { let id = id_of(kdata, arg(msg, 0)); Reply::simple(0, &k().ports[id as usize].ctx.to_le_bytes()) } // mach_port_get_context
         #[cfg(target_arch = "aarch64")]
-        // thread_get_state: ARM_THREAD_STATE64, alone (6) or behind its flavor and size (1); ARM_EXCEPTION_STATE64 (7): none
-        (Kobj::Thread, 3603) if kdata == me() && matches!(arg(msg, 0), 1 | 6 | 7) => {
+        // thread_get_state: ARM_THREAD_STATE64, alone (6) or behind its flavor and size (1); ARM_EXCEPTION_STATE64 (7) and ARM_DEBUG_STATE64 (15, no breakpoints): none
+        (Kobj::Thread, 3603) if kdata == me() && matches!(arg(msg, 0), 1 | 6 | 7 | 15) => {
             let name = u32_at(msg, 8);
             match unlocked(|| crate::run::thread::state(name)) {
-                Ok(v) => Reply::simple(0, &counted(match arg(msg, 0) { 1 => [&[6, 68], &v[..]].concat(), 7 => vec![0; 4], _ => v.to_vec() }, arg(msg, 1))),
+                Ok(v) => Reply::simple(0, &counted(match arg(msg, 0) { 1 => [&[6, 68], &v[..]].concat(), 7 => vec![0; 4], 15 => vec![0; 130], _ => v.to_vec() }, arg(msg, 1))),
                 Err(e) => Reply::simple(e as i32, &[]),
             }
         }

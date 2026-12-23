@@ -381,6 +381,7 @@ fn msg(fd: i32, m: u64, flags: u64, send: bool) -> R {
     h.msg_iovlen = iovlen.max(0) as _;
     let r = unsafe { if send { libc::sendmsg(fd, &h, msg_flags(flags)) } else { libc::recvmsg(fd, &mut h, msg_flags(flags)) } };
     if r < 0 { return Err(host_err()); }
+    crate::net::datagram(fd, r as u64, send);
     if !send {
         if name != 0 && h.msg_namelen >= 2 { sockaddr_out(&sa[..h.msg_namelen as usize], name, m + 8)?; } else { put(m + 8, 0u32)?; }
         let (got, cut) = crate::net::control_to_guest(fd, &h, room);
@@ -555,13 +556,19 @@ fn dispatch(m: &mut super::fast::Regs) {
     }
 }
 
+/// Whether this program is one of an imported app.
+#[allow(static_mut_refs)]
+pub fn is_app() -> bool {
+    static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *APP.get_or_init(|| unsafe { EXE.contains("/Containers/Bundle/Application/") || EXE.contains("/containers/Bundle/Application/") })
+}
+
 /// What fails in an app, told every 30 s: one that only shows its loading circle says nothing itself (YouTube).
 #[allow(static_mut_refs)]
 pub fn failed(n: u64, e: i32) {
     type Failures = std::collections::BTreeMap<(u64, i32), u32>;
     static SEEN: std::sync::Mutex<(Option<std::time::Instant>, Failures)> = std::sync::Mutex::new((None, Failures::new()));
-    static APP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if matches!(e, 4 | 60) || !*APP.get_or_init(|| unsafe { EXE.contains("/Containers/Bundle/Application/") || EXE.contains("/containers/Bundle/Application/") }) { return; }
+    if matches!(e, 4 | 60) || !is_app() { return; }
     let Ok(mut g) = SEEN.try_lock() else { return };
     *g.1.entry((n, e)).or_default() += 1;
     if g.0.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() < 30 { return; }
@@ -1248,6 +1255,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             if unsafe { TRACE } && dgram { log(&format!("  datagram: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); }
             let r = if a[4] != 0 { let sa = destination(fd, a[4], a[5])?; unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, sa.as_ptr() as _, sa.len() as u32) } }
                     else { unsafe { libc::sendto(fd, a[1] as _, a[2] as usize, fl, std::ptr::null(), 0) } };
+            if dgram && r > 0 { crate::net::datagram(fd, r as u64, true); }
             if r < 0 && dgram && std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN) && a[3] & 0x80 == 0 { return ok(a[2]); }
             host(r as i64)
         }
@@ -1256,6 +1264,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             let mut sl = sa.len() as u32;
             let r = unsafe { libc::recvfrom(fd, a[1] as _, a[2] as usize, msg_flags(a[3]), sa.as_mut_ptr() as _, &mut sl) };
             if r < 0 { return Err(host_err()); }
+            crate::net::datagram(fd, r as u64, false);
             if sl > 0 { sockaddr_out(&sa[..sl as usize], a[4], a[5])?; } else if a[5] != 0 { put(a[5], 0u32)?; }
             ok(r as u64)
         }
@@ -1336,7 +1345,11 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         4 | 397 if crate::net::is_route(fd) => ok(crate::net::route_write(fd, bytes(a[1], a[2]))?),
         4 | 397 => {
             // Logged, and not also written: a chatty daemon would fill the app's pipe and wait on it.
-            if unsafe { super::OSLOG } && fd == 2 { log(&format!("  stderr: {}", String::from_utf8_lossy(bytes(a[1], a[2].min(600))).replace('\n', " "))); return ok(a[2]); }
+            if unsafe { super::OSLOG } && fd == 2 {
+                let text = String::from_utf8_lossy(bytes(a[1], a[2].min(600)));
+                if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
+                return ok(a[2]);
+            }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
@@ -1686,7 +1699,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             if unsafe { super::OSLOG } && fd == 2 {
                 let iov = unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) };
                 let text: String = iov.iter().map(|v| String::from_utf8_lossy(bytes(v.iov_base as u64, (v.iov_len as u64).min(600))).into_owned()).collect();
-                log(&format!("  stderr: {}", text.replace('\n', " ")));
+                if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(iov.iter().map(|v| v.iov_len as u64).sum());
             }
             host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)

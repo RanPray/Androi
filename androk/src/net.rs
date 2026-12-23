@@ -914,7 +914,15 @@ fn peer(fd: i32, opt: i32) -> Result<Vec<u8>, i32> {
     })
 }
 
-/// TCP_CONNECTION_INFO (`public`, 112 bytes) or TCP_INFO (424).
+/// Bytes in and out of an app's descriptors by recvmsg, recvfrom and their like: Linux counts them only for TCP.
+/// shortcut: a descriptor used again goes on counting; note the socket's inode if that misleads.
+static DATAGRAMS: Mutex<BTreeMap<i32, [u64; 2]>> = Mutex::new(BTreeMap::new());
+#[cfg(target_arch = "aarch64")]
+pub fn datagram(fd: i32, n: u64, out: bool) {
+    if !crate::run::sys::is_app() { return; }
+    if let Ok(mut all) = DATAGRAMS.try_lock() { all.entry(fd).or_default()[out as usize] += n; }
+}
+
 /// The program's connections to the Internet, for the log: where to, bytes in and out, and Linux's state if it is not open (1).
 pub fn connections() -> String {
     let mut all: Vec<(u64, String)> = Vec::new();
@@ -929,17 +937,23 @@ pub fn connections() -> String {
             _ => continue,
         };
         if ip.is_loopback() { continue; }
-        if !is_stream(fd) { datagrams += 1; continue; }
+        if !is_stream(fd) {
+            datagrams += 1;
+            let [i, o] = DATAGRAMS.lock().unwrap_or_else(|e| e.into_inner()).get(&fd).copied().unwrap_or_default();
+            all.push((i, format!("{ip}:{port} UDP in {i} out {o}")));
+            continue;
+        }
         let (mut t, mut l) = ([0u8; 256], 256u32);
         if unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, t.as_mut_ptr() as _, &mut l) } != 0 { continue; }
         let q = |at: usize| u64::from_le_bytes(t[at..at + 8].try_into().unwrap());
         all.push((q(128), format!("{ip}:{port} in {} out {}{}", q(128), q(200), if t[0] == 1 { String::new() } else { format!(" state {}", t[0]) })));
     }
     all.sort_by_key(|c| std::cmp::Reverse(c.0));
-    let rest = all.len().saturating_sub(12);
-    format!("{} TCP, {datagrams} UDP: {}{}", all.len(), all.iter().take(12).map(|c| &c.1[..]).collect::<Vec<_>>().join(", "), if rest > 0 { format!(" and {rest} more") } else { String::new() })
+    let rest = all.len().saturating_sub(16);
+    format!("{} TCP, {datagrams} UDP: {}{}", all.len() - datagrams, all.iter().take(16).map(|c| &c.1[..]).collect::<Vec<_>>().join(", "), if rest > 0 { format!(" and {rest} more") } else { String::new() })
 }
 
+/// TCP_CONNECTION_INFO (`public`, 112 bytes) or TCP_INFO (424).
 fn tcp_info(fd: i32, public: bool) -> Result<Vec<u8>, i32> {
     let mut t = [0u8; 256];
     let mut n = t.len() as u32;
