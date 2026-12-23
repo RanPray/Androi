@@ -70,6 +70,32 @@ fn container<'a>(d: &'a Desc, env: &'a [CString], path: &[u8]) -> Option<&'a [u8
     home(b"CFFIXED_USER_HOME=").or_else(|| home(b"HOME=")).or_else(|| path.windows(7).any(|w| w == b".appex/").then_some(&b"/private/var/mobile"[..]))
 }
 
+/// What this process has used so far: when, CPU time in its own code and in the host's kernel (us), pages mapped, pages
+/// read from storage, waits, and the time it was ready but had no CPU (us).
+struct Used { at: std::time::Instant, n: [i64; 6] }
+static MARKS: std::sync::Mutex<Vec<Used>> = std::sync::Mutex::new(Vec::new());
+fn used() -> Used {
+    let mut r: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut r) };
+    let us = |t: libc::timeval| t.tv_sec as i64 * 1_000_000 + t.tv_usec as i64;
+    let queued = std::fs::read_to_string("/proc/self/schedstat").ok().and_then(|s| s.split(' ').nth(1)?.parse::<i64>().ok()).unwrap_or(0) / 1000;
+    Used { at: std::time::Instant::now(), n: [us(r.ru_utime), us(r.ru_stime), r.ru_minflt as i64, r.ru_majflt as i64, r.ru_nvcsw as i64, queued] }
+}
+/// Called as androk starts and just before the program's first instruction.
+pub fn mark() { MARKS.lock().unwrap().push(used()); }
+/// What the start of this program cost. xpcproxy tells it as it becomes a daemon: every daemon pays it, and on a
+/// phone it was 0.17 to 0.25 s at the least where a test machine takes 0.02.
+fn cost() -> String {
+    let m = MARKS.lock().unwrap();
+    let [a, b] = &m[..] else { return String::new() };
+    let c = used();
+    let part = |x: &Used, y: &Used| {
+        let d: Vec<i64> = (0..6).map(|i| y.n[i] - x.n[i]).collect();
+        format!("{} ms (CPU {}+{}, {} pages, {} read, {} waits, {} ms without a CPU)", (y.at - x.at).as_millis(), d[0] / 1000, d[1] / 1000, d[2], d[3], d[4], d[5] / 1000)
+    };
+    format!("; cost: before androk CPU {}+{} and {} pages, androk {}, program {}", a.n[0] / 1000, a.n[1] / 1000, a.n[2], part(a, b), part(b, &c))
+}
+
 /// execve has no spawn descriptor: syscall 59 only carries path, argv and envp, and always turns
 /// the calling process into the new program (SETEXEC, 0x40). The old code handed posix_spawn a
 /// descriptor on androk's own stack; after desc_of started checking that every word lies in guest
@@ -233,7 +259,7 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     ptrs.push(std::ptr::null());
     let exe = c"/proc/self/exe";
     let dir = CString::new(host(b".")?.as_os_str().as_encoded_bytes()).map_err(|_| 22)?; // where Fs::new starts
-    log(&format!("androk: posix_spawn {} as task {task}, type {kind:#x}", String::from_utf8_lossy(&path)));
+    log(&format!("androk: posix_spawn {} as task {task}, type {kind:#x}{}", String::from_utf8_lossy(&path), if setexec { cost() } else { String::new() }));
     let child = if setexec { 0 } else { unsafe { libc::fork() } };
     if child < 0 { return Err(35); }
     if child > 0 {

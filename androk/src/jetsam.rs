@@ -128,7 +128,7 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
     *used = now;
     memory.sort_by_key(|p| std::cmp::Reverse(p.0 + p.1));
     cpu.sort_by_key(|p| std::cmp::Reverse(p.0));
-    let top = |v: Vec<String>| v.into_iter().take(8).collect::<Vec<_>>().join(", ");
+    let top = |v: Vec<String>| v.into_iter().take(12).collect::<Vec<_>>().join(", ");
     let percent = |t: u64| t / secs.max(1);
     let clocks: Vec<String> = clocks().iter().map(|(c, most)| format!("{:.1} of {:.1}", *c as f32 / 1e6, *most as f32 / 1e6)).collect();
     ipc::say(&format!("androk: health: {} of {} MB free, {} MB swapped; {} programs, {} idle, {left} left over; {} MB, {} more in swap: {}; CPU {}: {}; GHz {}",
@@ -136,6 +136,12 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 3]>) {
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
         if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back)", percent(all[0]), percent(all[1]), percent(all[2])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
+    // Android's group for this process and all it starts, and the CPUs that gives them. Told when it changes.
+    static GROUP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default();
+    let group = format!("{}, CPUs {}", read("/proc/self/cpuset").trim(), read("/proc/self/status").lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap_or("?").trim());
+    let mut was = GROUP.lock().unwrap();
+    if *was != group { ipc::say(&format!("androk: Android's CPU group for iOS: {group}")); *was = group; }
 }
 
 /// What each cluster of CPUs may run at now (heat and power saving lower it), and at most: kHz.

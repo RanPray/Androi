@@ -358,6 +358,7 @@ unsafe fn enter(pc: u64, sp: u64) -> ! {
 }
 
 pub fn run(o: Options) -> Result<(), String> {
+    proc::mark();
     thread::nice_reset(o.argv.first().map_or("", |p| p), o.kind);
     // Yama lets only a parent take a child's descriptors (pidfd_getfd); launchd gives its children sockets. No effect on Android.
     unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
@@ -469,5 +470,6 @@ pub fn run(o: Options) -> Result<(), String> {
     seccomp()?;
     let _ = std::io::stdout().flush();
     thread::main_thread();
+    proc::mark();
     unsafe { enter(entry, sp) }
 }
