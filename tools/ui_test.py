@@ -134,16 +134,13 @@ class Screen:
 
 
 def kept(n):
-    """What iOS keeps for its next start: the app database and the icons, with their sizes and times."""
-    lines = []
-    for d in glob.glob(f"{ROOT}/private/var/containers/Shared/SystemGroup/*lsd*") + [os.path.dirname(f) for data in ("mobile/Containers/Data/InternalDaemon", "containers/Data/System")
-            for f in glob.glob(f"{ROOT}/private/var/{data}/*/Library/Caches/com.apple.LaunchServices*")][:1]:
-        for at, _, files in os.walk(d):
-            sizes = [(f, os.lstat(os.path.join(at, f))) for f in sorted(files)]
-            lines.append(f"{os.path.relpath(at, ROOT)}: {len(files)} files, {sum(s.st_size for _, s in sizes)} bytes")
-            lines += [f"    {time.strftime('%H:%M:%S', time.gmtime(s.st_mtime))} {s.st_size:>10} {f}" for f, s in sizes if not f.endswith(".isdata")]
-    with open(os.path.join(OUT, f"boot{n}-kept.txt"), "w") as f:
-        f.write("\n".join(lines) + "\n")
+    """Every file of the Data volume but the apps, with its number, size and time: what a next start makes again has another number."""
+    with open(os.path.join(OUT, f"boot{n}-files.txt"), "w") as f:
+        for at, dirs, files in os.walk(f"{ROOT}/private/var"):
+            dirs[:] = [d for d in dirs if d not in ("Bundle", "staged_system_apps")]
+            for name in files:
+                s = os.lstat(os.path.join(at, name))
+                f.write(f"{s.st_ino} {s.st_size} {time.strftime('%H:%M:%S', time.gmtime(s.st_mtime))} {os.path.relpath(os.path.join(at, name), ROOT)}\n")
 
 
 def png(name, rows):

@@ -842,6 +842,11 @@ fn mmap(a: [u64; 8]) -> R {
     ok(at)
 }
 
+/// iconservicesagent throws its kept icons away at each start unless their folder is its own: _iconservices, 276.
+fn icon_store(p: &CStr, st: &mut libc::stat) {
+    if p.to_bytes().windows(22).any(|w| w == b"/com.apple.IconsCache/") { (st.st_uid, st.st_gid) = (276, 276) }
+}
+
 fn stat_out(r: i32, st: &libc::stat, out: u64) -> R {
     if r != 0 { return Err(host_err()); }
     bytes(out, 144).copy_from_slice(&darwin::stat64(st));
@@ -1149,6 +1154,12 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         463 | 464 if matches!(cstr(a[1])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[1])? == crate::audio::VOLUME)? as i64),
         // openat_dprotected_np(fd, path, flags, class, dpflags, mode): openat, no protection classes (usermanagerd's keybags)
         522 => Err(ENOTSUP), // necp_session_open: no network policy sessions, as without the entitlement
+        479 => { // openbyid_np(fsid, objid, flags): a file by its number (the Files app's folders). It exists: nothing is created.
+            if a[1] == 0 { return Err(EFAULT); }
+            let p = fs().host(&crate::attrlist::find(fs(), unsafe { (a[1] as *const u64).read_unaligned() }).ok_or(2)?, a[2] & 0x100 == 0)?;
+            let p = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+            as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]) & !libc::O_CREAT) } as i64)
+        }
         218 => { let p = at(a[0], a[1], a[2] & 0x100 == 0)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[5] as u32) } as i64) }
         463 | 464 => { // openat: from the guest cwd (AT_FDCWD is -2 on XNU) or from a directory
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
@@ -1283,7 +1294,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             ok(0)
         }
         327 => ok(0), // issetugid
-        338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; stat_out(r, &st, a[1]) }
+        338 | 340 => { let p = path(a[0], n == 338)?; let r = unsafe { if n == 338 { libc::stat(p.as_ptr(), &mut st) } else { libc::lstat(p.as_ptr(), &mut st) } }; icon_store(&p, &mut st); stat_out(r, &st, a[1]) }
         339 => { let r = unsafe { libc::fstat(fd, &mut st) }; stat_out(r, &st, a[1]) }
         // stat64/lstat64/fstat64_extended(.., ub, xsecurity, xsecurity_size): no ACLs, so no extended security (size 0)
         341 | 342 | 343 => {
@@ -1382,8 +1393,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             unsafe { libc::_exit(134) }
         }
         427 => {
-            // fsgetpath(buf, size, fsid, objid): inode looked up in paths getattrlist saw; root is 2.
-            let mut p = if a[3] == 2 { b"/".to_vec() } else { crate::attrlist::path_of(a[3]).ok_or(2)? };
+            // fsgetpath(buf, size, fsid, objid)
+            let mut p = crate::attrlist::find(fs(), a[3]).ok_or(2)?;
             p.push(0);
             if p.len() as u64 > a[1] { return Err(63); } // ENAMETOOLONG
             unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[0] as *mut u8, p.len()) };

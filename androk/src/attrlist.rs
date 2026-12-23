@@ -41,8 +41,7 @@ fn vtype(mode: u32) -> u32 {
     match mode & libc::S_IFMT { libc::S_IFREG => 1, libc::S_IFDIR => 2, libc::S_IFBLK => 3, libc::S_IFCHR => 4, libc::S_IFLNK => 5, libc::S_IFSOCK => 6, libc::S_IFIFO => 7, _ => 0 }
 }
 
-/// Inode to guest path, for fsgetpath (LaunchServices names files by fsid + inode).
-/// shortcut: only paths seen by getattrlist, cleared at 100k; upgrade to a host inode walk if lookups miss.
+/// Inode to guest path, for fsgetpath (LaunchServices names files by fsid + inode): what getattrlist saw, cleared at 100k.
 static PATHS: std::sync::Mutex<Option<std::collections::HashMap<u64, Vec<u8>>>> = std::sync::Mutex::new(None);
 
 pub fn remember(ino: u64, guest: &[u8]) {
@@ -54,7 +53,24 @@ pub fn remember(ino: u64, guest: &[u8]) {
     m.insert(ino, p.to_vec());
 }
 
-pub fn path_of(ino: u64) -> Option<Vec<u8>> { PATHS.lock().unwrap().as_ref()?.get(&ino).cloned() }
+fn path_of(ino: u64) -> Option<Vec<u8>> { PATHS.lock().unwrap().as_ref()?.get(&ino).cloned() }
+
+/// The guest path of a file number: where this process saw it, if the file is still there, else the
+/// first one found below the user's folder and the shared containers. Seldom needed: a few times a boot.
+pub fn find(fs: &crate::path::Fs, ino: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::DirEntryExt;
+    if ino == 2 { return Some(b"/".to_vec()); }
+    let there = |g: &[u8]| fs.host(g, false).and_then(|h| h.symlink_metadata().map_err(|_| 2)).is_ok_and(|m| m.ino() == ino);
+    if let Some(p) = path_of(ino).filter(|p| there(p)) { return Some(p); }
+    let mut todo: Vec<_> = ["private/var/mobile", "private/var/containers/Shared"].iter().map(|d| fs.root.join(d)).collect();
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.ino() == ino { let g = fs.guest(&e.path()); remember(ino, &g); return Some(g); }
+            if e.file_type().is_ok_and(|t| t.is_dir()) { todo.push(e.path()); }
+        }
+    }
+    None
+}
 
 /// `host` is the file on the host, `guest` its path as the guest names it. Err is an errno.
 pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, size: u64, opts: u64, follow: bool) -> Result<u64, i32> {
@@ -239,6 +255,22 @@ mod tests {
         super::setattrlist(&f, al.as_ptr() as u64, buf.as_ptr() as u64, buf.len() as u64, true).unwrap();
         let md = std::fs::metadata(&f).unwrap();
         assert_eq!((md.mtime(), md.mtime_nsec(), md.permissions().mode() & 0o7777), (1_000_000, 5, 0o640));
+    }
+
+    #[test]
+    fn a_file_is_found_by_its_number() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("androk-find-test-{}", std::process::id()));
+        let docs = root.join("private/var/mobile/Containers/Docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("a"), b"x").unwrap();
+        let fs = crate::path::Fs::new(root.clone());
+        let ino = std::fs::metadata(docs.join("a")).unwrap().ino();
+        assert_eq!(super::find(&fs, ino).unwrap(), b"/private/var/mobile/Containers/Docs/a");
+        std::fs::rename(docs.join("a"), docs.join("b")).unwrap(); // the path it was seen at is old now
+        assert_eq!(super::find(&fs, ino).unwrap(), b"/private/var/mobile/Containers/Docs/b");
+        assert_eq!(super::find(&fs, u64::MAX), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
