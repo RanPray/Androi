@@ -350,12 +350,13 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// Rewrites launchd's job cache so that a boot starts the core daemons only: the disabled jobs go,
 /// and the rest lose what starts them early (about 300 of 628 jobs), keeping their Mach services,
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
-/// firmware's file, which stays as launchd.plist.orig; bump PRUNED when the rules or lists change.
+/// firmware's file, which stays as launchd.plist.orig; bump `pruned` when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    const PRUNED: &str = "5";
+    let ios18 = build(root) == "22H124";
+    let pruned = if ios18 { "5" } else { "27-1" };
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
-    if std::fs::read_to_string(&stamp).is_ok_and(|s| s == PRUNED) { return Ok(()); }
+    if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
     let e = |e: std::io::Error| e.to_string();
     if !orig.exists() {
         let tmp = dir.join("launchd.plist.tmp");
@@ -365,19 +366,28 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let mut doc = plist::Value::from_file(&orig).map_err(|e| e.to_string())?;
     let jobs = doc.as_dictionary_mut().and_then(|d| d.get_mut("LaunchDaemons")?.as_dictionary_mut()).ok_or("no LaunchDaemons")?;
     let all = jobs.len();
-    let on_demand = prune_jobs(jobs);
+    let on_demand = prune_jobs(jobs, ios18);
     let left = jobs.len();
     let tmp = dir.join("launchd.plist.tmp");
     doc.to_file_binary(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &cache).map_err(e)?;
-    std::fs::write(&stamp, PRUNED).map_err(e)?;
+    std::fs::write(&stamp, pruned).map_err(e)?;
     prep_log(&format!("launchd jobs: {left} of {all} kept, {on_demand} now start on demand"));
     Ok(())
 }
 
+/// Off in iOS 27 as well (iDroid's list, GPL-3.0): cloudd ends without a volume that has data protection, fileindexerd without
+/// APFS's own calls, each again and again; the others serve Apple Intelligence, the watch and the cellular network.
+const OFF_27: [&str; 25] = ["cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
+    "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
+    "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
+    "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
+
 /// How many jobs start on demand now and did not before.
-fn prune_jobs(jobs: &mut plist::Dictionary) -> usize {
-    let (off, kept) = (labels(include_str!("disabled-daemons.txt")), labels(include_str!("kept-daemons.txt")));
+fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
+    let (mut off, kept) = (labels(include_str!("disabled-daemons.txt")), labels(include_str!("kept-daemons.txt")));
+    let more = OFF_27.map(|l| format!("com.apple.{l}"));
+    if !ios18 { off.extend(more.iter().map(|l| l.as_str())); }
     let label = |j: &plist::Value| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()).unwrap_or("").to_owned();
     jobs.retain(|_, j| { let l = label(j); kept.contains(&*l) || !off.contains(&*l) });
     let mut n = 0;

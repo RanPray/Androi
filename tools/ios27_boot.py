@@ -8,7 +8,8 @@ import sys
 import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
-os.environ.setdefault("ANDROK_TRACE_FOR", "Support/cloudd,sbin/cfprefsd")
+os.environ.setdefault("ANDROK_TRACE_FOR", "libexec/nsurlsessiond")
+os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)

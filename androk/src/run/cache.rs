@@ -140,10 +140,20 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 3] = [
-    // QuartzCore, CADeviceUseCIF10: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no: a frame of
-    // 8 bits a colour, not 10 with the alpha in a plane of its own, which the app's screen cannot show.
+const CODE_27: [(u64, u32, u32); 11] = [
+    // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
+    // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
+    // case), 8 bits a colour, not 'b3a8', 10 with the alpha in a plane of its own, which the app's screen cannot show.
+    (0x1_842e_d378, 0xf940_0290, 0x1400_0012),
+    // mach_absolute_time: as in CODE.
+    (0x1_8048_ad78, 0x3940_2062, 0xd503_3fdf),
+    (0x1_8048_ad7c, 0xf100_005f, 0xd53b_e040),
+    (0x1_8048_ad80, 0x5400_0360, 0x913b_e063),
+    (0x1_8048_ad84, 0xf100_085f, 0xa940_0861),
+    (0x1_8048_ad88, 0x5400_0160, 0x9bc2_7c02),
+    (0x1_8048_ad8c, 0xf100_0c5f, 0x9b01_0800),
+    (0x1_8048_ad90, 0x5400_0200, 0xd65f_03c0),
     // QuartzCore, AppleDisplay::detachable_layer_impl: as in CODE.
     (0x1_843d_b920, 0x3600_0060, 0xd503_201f),
     // CMCapture, PrewarmThreadSafeSBPs: cameracaptured made the shaders of Apple's image processors at each start, a minute's work for
