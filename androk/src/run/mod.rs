@@ -27,6 +27,7 @@ pub static mut LOG_FD: i32 = 2;
 pub static mut TRACE: bool = false;
 /// os_log lines (stderr) of this process go to the log, without the syscall trace.
 pub static mut OSLOG: bool = false;
+static mut OSLOG_DEBUG: bool = false;
 /// Libraries are inserted into this process (tweaks): its system functions may be hooked.
 pub static mut HOOKS: bool = false;
 
@@ -350,8 +351,11 @@ pub fn run(o: Options) -> Result<(), String> {
                 dump_threads(libc::getpid());
             });
         }
-        // ANDROK_OSLOG_FOR=a,b: only the os_log lines of those processes.
-        OSLOG = t || std::env::var("ANDROK_OSLOG_FOR").is_ok_and(|n| o.argv.first().is_some_and(|p| n.split(',').any(|x| !x.is_empty() && p.contains(x))));
+        // ANDROK_OSLOG_FOR=a,+b: only the os_log lines of those processes, of b the debug ones too.
+        let logged = std::env::var("ANDROK_OSLOG_FOR").unwrap_or_default();
+        let named = |x: &str| !x.is_empty() && o.argv.first().is_some_and(|p| p.contains(x));
+        OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches('+')));
+        OSLOG_DEBUG = logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
         // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on:
         // it compiles some 470 video pipelines as it starts, holding the GPU host for minutes
         // while SpringBoard and backboardd wait.
@@ -421,6 +425,7 @@ pub fn run(o: Options) -> Result<(), String> {
     // Traced runs: os_log also goes to stderr, which the trace shows (as iDroid's --guest-env).
     let mut env = o.env.clone();
     if unsafe { OSLOG } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
+    if unsafe { OSLOG_DEBUG } { env.push("OS_ACTIVITY_MODE=debug".into()); }
     // Drawn on the CPU, Core Animation's asynchronous layers can stall or abort backboardd (iDroid's Kernel.java).
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
