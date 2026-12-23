@@ -204,6 +204,7 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     let exe = c"/proc/self/exe";
+    let dir = CString::new(host(b".")?.as_os_str().as_encoded_bytes()).map_err(|_| 22)?; // where Fs::new starts
     log(&format!("androk: posix_spawn {} as task {task}, type {kind:#x}", String::from_utf8_lossy(&path)));
     let child = if setexec { 0 } else { unsafe { libc::fork() } };
     if child < 0 { return Err(35); }
@@ -215,6 +216,7 @@ fn spawn(a: [u64; 8], host: impl Fn(&[u8]) -> Result<std::path::PathBuf, i32>, f
     }
     // The child (or this process with SETEXEC): system calls only from here.
     unsafe {
+        libc::chdir(dir.as_ptr());
         for act in &acts {
             match act {
                 Act::Open(fd, p, fl, mode) => { let n = libc::open(p.as_ptr(), *fl, *mode); if n >= 0 && n != *fd { libc::dup2(n, *fd); libc::close(n); } }
