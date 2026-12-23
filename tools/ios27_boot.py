@@ -10,8 +10,8 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari")
-os.environ.setdefault("ANDROK_TRACE_FOR", "usr/libexec/lsd,EmailDaemon.framework/maild")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
@@ -53,7 +53,10 @@ if p.poll() is None:
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=10, limit=30)
-    ui.step(screen, p, "safari", 159, 830, quiet=10, limit=60)
+    ui.step(screen, p, "safari", 159, 830, quiet=8, limit=40)
+    for name, x, y in (("photos", 252, 320), ("camera", 351, 320), ("notes", 159, 425), ("appstore", 252, 530)):
+        ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
+        ui.step(screen, p, name, x, y, quiet=8, limit=40)
     watch(end)
 ui.stop(p)
 os._exit(0)

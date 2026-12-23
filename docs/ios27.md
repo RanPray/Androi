@@ -98,7 +98,7 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 
 `.github/workflows/ios27.yml` starts it under androk on the GPU's path (lavapipe), then tries each next commit within minutes.
 
-- It comes up to the Lock Screen, unlocks with a swipe and shows both pages of the Home Screen.
+- It comes up to the Lock Screen, unlocks with a swipe and shows both pages of the Home Screen. Settings and Safari open.
 - The hash tree of the sealed system image is SHA3-256 (hash type 0x106), not SHA-256.
 - `cc_fips_test` checks the CPU's new instructions, and its failure ends the boot ("boot task failure: fips"). It is left out.
 - The state of a screen swap is at least 0x830 bytes and its surface ids lie 0x40 further on (0xd8) than in 18.7.2.
@@ -115,7 +115,10 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 - The next frame is posted while it waits for the signal of the swap before. A swap's signals therefore go before its pages are read.
 - A finger's event is 160 bytes with doubles (18.7.2: 104 with fixed-point numbers), and each event of an entry has a header of its own.
 - The CPU's subtype is 12 (`arm64e_x1`). With 2, `kern.grade_cputype` said that no app runs here: "Needs to Be Updated".
-- Open: the wallpaper stays black, `maild` ends at each start, and icons for widgets fail to be written as HEIC.
+- An app that iOS once found unfit to run stays so in its database: `tools/ios27.sh` deletes that before each round.
+- The wallpaper asks the GPU for 2 samples a pixel. lavapipe has only 1 and 4, so it stays black in the CI. Not yet seen on a phone.
+- Open: `maild` asks `LearnedFeatures.framework` for its database's model, ends, and is off for now. Icons for widgets fail to be
+  written as HEIC.
 - Only in the CI, whose system has no `/System/Library/LinguisticData`: `photoanalysisd` and Screen Time's widget end in `NPNameParser`.
 
 ## In which order
@@ -124,4 +127,4 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 2. `dyld`, then `launchd`, in the CI: the same way 18.7.2 came up: done.
 3. New calls and messages as the log asks for them; the lists of services.
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-planned-for-03)): the app's part is
-   written, the Home Screen appears, apps are next.
+   written, the Home Screen and the first apps appear.

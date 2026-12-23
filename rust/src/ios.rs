@@ -353,7 +353,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// firmware's file, which stays as launchd.plist.orig; bump `pruned` when the rules or lists change.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let ios18 = build(root) == "22H124";
-    let pruned = if ios18 { "5" } else { "27-1" };
+    let pruned = if ios18 { "5" } else { "27-2" };
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
@@ -377,8 +377,8 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
 }
 
 /// Off in iOS 27 as well (iDroid's list, GPL-3.0): cloudd ends without a volume that has data protection, fileindexerd without
-/// APFS's own calls, each again and again; the others serve Apple Intelligence, the watch and the cellular network.
-const OFF_27: [&str; 25] = ["cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
+/// APFS's own calls, each again and again; so does maild, which looks for its database's model in another library (open); the others serve Apple Intelligence, the watch and the cellular network.
+const OFF_27: [&str; 26] = ["cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd", "email.maild",
     "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
     "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
     "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
