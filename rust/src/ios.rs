@@ -123,13 +123,17 @@ pub fn boot(androk: PathBuf) {
         // Without iDroid's Metal driver in the root, the GPU host has no one to serve.
         let cpu = cpu_chosen();
         let gpu = if cpu { line("renderer: CPU, chosen in Settings"); None }
-            else if root.join("System/Library/Extensions/reims-graphics.bundle").exists() { start_gpu(&androk) }
+            else if root.join("System/Library/Extensions/reims-graphics.bundle").exists() {
+                let _ = std::fs::remove_file(crate::data_dir().join("gpu-host.log"));
+                start_gpu(&androk)
+            }
             else { line("no Metal driver for iOS in this build"); None };
         if gpu.is_none() && !cpu {
             // No accelerator then: CoreAnimation falls back to its CPU renderer (SWContext), as on Bergamota.
             line("GPU not used: iOS draws on the CPU");
             CPU_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if gpu.is_some() { let androk = androk.clone(); std::thread::spawn(move || keep_gpu(&androk)); }
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
             vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
@@ -475,7 +479,6 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let dir = crate::data_dir().join("gpu");
     let _ = std::fs::create_dir_all(dir.join(".cache/mesa"));
     let sock = dir.join("gpu.sock");
-    let _ = std::fs::remove_file(&sock);
     // The host's pipeline answers are kept per build; its path changes at each install, its bytes
     // only when the host does, so the cache outlives an APK update that keeps the same host.
     let build = std::fs::read(&exe).map(|b| {
@@ -484,7 +487,7 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         b.hash(&mut h);
         format!("{:016x}-{}", h.finish(), b.len())
     }).unwrap_or_default();
-    let log = std::fs::File::create(crate::data_dir().join("gpu-host.log")).ok()?;
+    let log = std::fs::File::options().create(true).append(true).open(crate::data_dir().join("gpu-host.log")).ok()?;
     // Tried in turn until one takes a device (as iDroid does), the mode's choice first: the
     // imported driver, the phone's own, the bundled Turnip, then the phone's through the Vulkan
     // 1.3 adapter (1.1 and 1.2 drivers, older Mali).
@@ -504,7 +507,6 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         _ => [imported, system, turnip, adapter],
     }.into_iter().flatten().collect();
     for (what, lib, adapt) in tries {
-        let _ = std::fs::remove_file(&sock);
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
@@ -531,6 +533,23 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         if child.try_wait().ok().flatten().is_none() { line("GPU host took no device in 20 s"); let _ = child.kill(); let _ = child.wait(); }
     }
     None
+}
+
+/// Starts the GPU's host again where it ends while iOS runs. iOS's screen server ends with it and
+/// starts anew, and androk's processes wait for the new one (androk/src/gpu.rs, `device`): the user
+/// sees iOS come back as after a respring. Its socket goes when it is given up: no one waits then.
+fn keep_gpu(androk: &std::path::Path) {
+    for again in 0..=5 {
+        let ended = loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            match GPU.lock().unwrap().as_mut() { None => return, Some(c) => if let Ok(Some(s)) = c.try_wait() { break s } }
+        };
+        *GPU.lock().unwrap() = None;
+        line(&format!("GPU host ended: {ended} (see gpu-host.log)"));
+        if again == 5 || !running() || start_gpu(androk).is_none() { break; }
+        if !running() { return stop_gpu(); }
+    }
+    let _ = std::fs::remove_file(crate::data_dir().join("gpu/gpu.sock"));
 }
 
 /// SIGTERM first: the host takes it as a quiesce and writes its pipeline cache (up to 2.5 s), so

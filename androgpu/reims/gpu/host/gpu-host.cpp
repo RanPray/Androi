@@ -161,6 +161,14 @@ void on_signal(int) {
   errno = saved;
 }
 
+void on_fault(int sig, siginfo_t* info, void*) {
+  char line[96];
+  const int n = snprintf(line, sizeof line, "gpu-host: ends by signal %d, address %p\n", sig, info ? info->si_addr : nullptr);
+  if (n > 0) (void)!write(2, line, n);
+  on_signal(sig);
+  raise(sig);  // under its default action now
+}
+
 void dump_all() {
   DIR* d = opendir("/proc/self/task");
   if (!d) return;
@@ -180,6 +188,15 @@ void install() {
   sa.sa_handler = on_signal;
   sa.sa_flags = SA_RESTART;
   sigaction(kSignal, &sa, nullptr);
+  // A fault says where before it ends the process, where nobody else does (Android's debuggerd).
+  for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
+    struct sigaction had {};
+    if (sigaction(sig, nullptr, &had) != 0 || had.sa_handler != SIG_DFL) continue;
+    struct sigaction last {};
+    last.sa_sigaction = on_fault;
+    last.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(sig, &last, nullptr);
+  }
 }
 }  // namespace threads
 

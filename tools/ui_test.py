@@ -133,20 +133,36 @@ def say(l):
         f.write(l + "\n")
 
 
+HOST = None  # the GPU host's process
+
+
+def keep_gpu(n):
+    """Starts the GPU host again where it ends, as the app does (rust/src/ios.rs, keep_gpu), and says how it ended."""
+    global HOST
+    for _ in range(5):
+        p = HOST
+        code = p.wait()
+        if HOST is not p:
+            return
+        say(f"THE GPU HOST ENDED with {code}" + (" (signal)" if code < 0 else ""))
+        HOST = gpu_host(n)[0]
+        if not HOST:
+            return
+
+
 def gpu_host(n):
     """Starts the GPU host: its process and socket, or None without one."""
     exe = os.environ.get("GPU_HOST")
     if not exe:
         return None, ""
     sock, log = os.path.abspath(os.path.join(OUT, "gpu.sock")), os.path.join(OUT, f"gpu-host{n}.log")
-    if os.path.exists(sock):
-        os.remove(sock)
-    f = open(log, "wb")
+    f = open(log, "ab")
+    began = f.tell()
     icd = glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json")
     # A phone's GPU works beside its CPU: here iOS's threads must not take the software GPU's turn.
     p = subprocess.Popen(["nice", "-n", "-6", exe, "-v", sock], env=dict(os.environ, VK_DRIVER_FILES=icd[0] if icd else ""), stdout=f, stderr=f)
     for _ in range(300):
-        if b"listening on " in open(log, "rb").read():
+        if b"listening on " in open(log, "rb").read()[began:]:
             return p, sock
         if p.poll() is not None:
             break
@@ -602,11 +618,11 @@ def tweaks(scr, p, n):
             say(l)
 
 
-def ipas(scr, p, n):
+def ipas(scr, p, n, only=""):
     """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
     the second page, from its fifth row on."""
     spot = 16
-    for f in sorted(glob.glob("ipas/*.ipa")):
+    for f in sorted(glob.glob(f"ipas/*{only}*.ipa")):
         name, t = os.path.basename(f)[2:-4].lower(), time.monotonic()
         r = subprocess.run(["rust/target/release/androi-ipa", f, ROOT], capture_output=True, text=True)
         unpacked = time.monotonic()
@@ -631,6 +647,9 @@ def do(scr, p, n, steps):
     names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
     found = False
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
+        if name == "import":  # of the ui-ipa job: "import RetroArch"
+            ipas(scr, p, n, way)
+            continue
         if found and name[0] == "?":
             continue
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
@@ -655,7 +674,10 @@ def main():
         if n > 1:  # as the app does before every boot
             subprocess.run(["rust/target/release/androi-ci", "ready", ROOT])
         time_zone("Asia/Jakarta")
-        host, gpu = gpu_host(n)
+        global HOST
+        HOST, gpu = gpu_host(n)
+        if HOST:
+            threading.Thread(target=keep_gpu, args=(n,), daemon=True).start()
         scr, t0 = Screen(), time.monotonic()
         # The GPU's own YCbCr textures (AndroiCamera.m) are tried in one of the two jobs.
         if os.environ.get("ANDROI_HZ") == "120":
@@ -732,6 +754,7 @@ def main():
             stop(p)
             for f in glob.glob(f"{ROOT}/private/var/preferences/SystemConfiguration/*.plist"):
                 shutil.copy(f, f"{OUT}/b{n}-{os.path.basename(f)}")
+            host, HOST = HOST, None
             if host:
                 host.terminate()
                 host.wait()

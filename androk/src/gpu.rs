@@ -136,7 +136,16 @@ fn device() -> Option<&'static Device> {
     static D: OnceLock<Option<Device>> = OnceLock::new();
     D.get_or_init(|| {
         let host = std::env::var("ANDROI_GPU").ok().filter(|h| !h.is_empty())?;
-        let fd = dial(&host)?;
+        // A socket no one listens on: its host has ended and the app starts another (rust/src/ios.rs,
+        // keep_gpu). A missing one is waited for only as long as the new host takes to put its own.
+        let mut fd = dial(&host);
+        for n in 0..200 {
+            let why = std::io::Error::last_os_error().raw_os_error();
+            if fd.is_some() || !(why == Some(libc::ECONNREFUSED) || why == Some(libc::ENOENT) && n < 10) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            fd = dial(&host);
+        }
+        let fd = fd?;
         let r = exchange(fd, &request(HELLO, 0, 0, 0, 0, 0, 0, 0, &[]), &[]);
         unsafe { libc::close(fd) };
         let (rp, _) = r?;
