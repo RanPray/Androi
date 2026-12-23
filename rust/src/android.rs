@@ -179,7 +179,10 @@ pub fn native_dir() -> Option<String> { get_s(jni_str!("nativeDir")) }
 /// Share logs: Java zips the logs in `files/` with this device summary (LogShare).
 pub fn share_logs(device: &str) { call_s(jni_str!("shareLogs"), device); }
 pub fn open_url(u: &str) { call_s(jni_str!("openUrl"), u); }
-pub fn open_dev_options() { call_s(jni_str!("openDevOptions"), ""); }
+/// Opens a page of Android's settings by its intent action.
+pub fn settings_page(action: &str) { call_s(jni_str!("settingsPage"), action); }
+/// Android's feature flag for its limit on an app's processes, when it is set.
+pub fn process_monitor() -> Option<String> { get_s(jni_str!("processMonitor")) }
 
 /// Top and bottom system bar insets in pixels, or None while the view is not attached yet.
 pub fn system_bar_insets() -> Option<(i32, i32)> {

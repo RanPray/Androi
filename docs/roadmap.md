@@ -63,8 +63,8 @@
 - [x] **Smooth frames** (Settings, off by default): holds 1 or 2 finished frames and shows them at an
   even pace, so a late frame from iOS does not show as a stutter. Meant for slow phones (4 GB RAM,
   older GPUs, CPU rendering). Cost: touch feels 8 to 17 ms late at 120 Hz.
-- [ ] **Say why iOS stopped:** exit code 137 is Android's limit of 32 processes. The stop screen should name it and open
-  Developer options (a Poco F5 stopped this way 88 s after the start).
+- [x] **Say why iOS stopped:** Android's limit of 32 processes (exit code 137) shows in the device check, as an alert
+  before a start and on the stop screen (a Poco F5 stopped this way 88 s after the start).
 - [ ] **Microphone** on the phone: iOS hears it in CI, not yet on the Poco F7.
 - [ ] **Video recording:** an H.264 and HEVC encoder for iOS on Android's MediaCodec.
 - [ ] **Bluetooth:** iOS's `bluetoothd` talks to a chip over a transport of its own; Android gives an

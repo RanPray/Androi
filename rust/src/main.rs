@@ -101,21 +101,20 @@ fn shot(args: &[String], out: &str) {
         Some("bad") => firmware::State::Imported { name: "iPhone11,8_18.7.8_22H352_Restore.ipsw".into(), size: 8_700_000_000, ok: false },
         _ => firmware::State::None,
     };
-    // --ios prepared | prep | boot, with --boot-t seconds into the boot screen.
+    // --ios prepared | prep | boot | stopped, with --boot-t seconds into the boot screen.
     let marker = androi::ios::dir().join("prepared");
     let _ = std::fs::remove_file(&marker);
     let ios = arg(args, "--ios");
-    if matches!(ios.as_deref(), Some("prepared" | "boot")) {
+    if matches!(ios.as_deref(), Some("prepared" | "boot" | "stopped")) {
         let _ = std::fs::create_dir_all(androi::ios::dir());
         let _ = std::fs::write(&marker, "22H124\n");
     }
     match ios.as_deref() {
         Some("prep") => androi::ios::set(androi::ios::Phase::Preparing { step: androi::prep::Step::System, frac: 0.41, left: Some(272) }),
-        Some(m @ "boot") => {
+        Some(m @ ("boot" | "stopped")) => {
             u.screen = ui::Screen::Boot;
             for l in ["$ androk --selftest", concat!("androk ", env!("CARGO_PKG_VERSION"), ": /bin/hello (LSE true, PAC true)")] { androi::ios::line(l); }
-            androi::ios::set(androi::ios::Phase::Booting);
-            let _ = m;
+            androi::ios::set(if m == "stopped" { androi::ios::Phase::Ended(137) } else { androi::ios::Phase::Booting });
         }
         _ => {}
     }

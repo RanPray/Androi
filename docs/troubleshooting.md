@@ -56,10 +56,14 @@ what time.
 - **Settings › Renderer** must be **GPU**. The CPU renderer is only for phones without Vulkan.
 - On Adreno phones try the other **Driver**: the phone's own, or Turnip.
 
-## iOS stops with "exit code 137"
+## "Android stopped iOS" or "exit code 137"
 
 Android stopped it. iOS runs more than 100 processes, and Android 12 and newer allow an app only 32. Lift that
 limit once, then tap **Start iOS** again. You do not need to prepare iOS again.
 
-- Android 14+: *Developer options › Disable child process restrictions*.
-- Android 12–13: run the ADB command from the setup page once.
+- Android 14+: *Developer options › Disable child process restrictions*. Developer options are hidden until you tap the
+  build number in *About phone* 7 times (on Xiaomi phones the OS version).
+- Android 12–13: run the ADB commands from the setup page once.
+
+Builds after 0.1 check this limit: the **Device** page shows it, **Start iOS** warns about it, and **Show how** opens
+the setup page with both ways.

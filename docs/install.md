@@ -22,9 +22,9 @@ The setup has four pages.
    and GPU. Green means it fits, yellow means it works with limits, red means it cannot run iOS.
    Details in [Phones](phones.md).
 3. **Background processes.** iOS runs as many processes. Android may stop them.
-   - Android 14 and newer: *Developer options › Disable child process restrictions*. The button
-     opens Developer options.
-   - Android 12 and 13: run the ADB command that the page shows, once, from a computer.
+   - Android 14 and newer: *Developer options › Disable child process restrictions*. The buttons
+     open About phone, where 7 taps on the build number show Developer options, and Developer options.
+   - Android 12 and 13: run the ADB commands that the page shows, once, from a computer.
 4. **Firmware.** Download it or import it (next section).
 
 **Settings › Run setup again** opens the setup later.

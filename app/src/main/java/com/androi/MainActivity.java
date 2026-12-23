@@ -476,9 +476,16 @@ public class MainActivity extends NativeActivity {
         });
     }
 
-    public void openDevOptions(String unused) {
+    /** Android's feature flag for its limit on an app's processes; null: not set, or not for apps to read. */
+    public String processMonitor() {
+        try { return Settings.Global.getString(getContentResolver(), "settings_enable_monitor_phantom_procs"); }
+        catch (RuntimeException e) { return null; }
+    }
+
+    /** Opens a page of Android's settings; their first page when this phone lacks it. */
+    public void settingsPage(String action) {
         runOnUiThread(() -> {
-            try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)); }
+            try { startActivity(new Intent(action)); }
             catch (Exception e) {
                 try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { }
             }

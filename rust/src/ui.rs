@@ -228,11 +228,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Next, Back, Recheck, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
+pub enum Action { Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Update }
+pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, ReplaceFirmware, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update }
 
 /// How the page change animates: root tabs cross-fade, setup steps push and pop.
 #[derive(Clone, Copy, PartialEq)]
@@ -409,8 +409,10 @@ impl Ui {
         }
     }
 
-    /// Window focus: the file picker may have returned an IPSW.
+    /// Window focus: the file picker may have returned an IPSW, or Android's settings lifted the limit on processes.
     pub fn focus(&mut self) {
+        #[cfg(target_os = "android")]
+        { self.device.limit = device::process_limit(); }
         #[cfg(target_os = "android")]
         if let Some(n) = crate::android::picked_driver() {
             log::info!("GPU driver import: {n:?}");
@@ -604,6 +606,7 @@ impl Ui {
     fn run(&mut self, c: Confirm) {
         log::info!("confirmed {c:?}");
         match c {
+            Confirm::Limit => self.act(Action::LiftLimit),
             Confirm::RemoveFirmware | Confirm::CancelDownload => {
                 #[cfg(target_os = "android")]
                 crate::android::cancel_download();
@@ -648,7 +651,17 @@ impl Ui {
             Action::Recheck => { let (g, v) = self.gpu.clone(); self.set_gpu(&g, v); self.toast("Checked again"); }
             Action::DevOptions => {
                 #[cfg(target_os = "android")]
-                crate::android::open_dev_options();
+                crate::android::settings_page("android.settings.APPLICATION_DEVELOPMENT_SETTINGS");
+            }
+            Action::AboutPhone => {
+                #[cfg(target_os = "android")]
+                crate::android::settings_page("android.settings.DEVICE_INFO_SETTINGS");
+            }
+            // The setup's page about Android's limit on processes.
+            Action::LiftLimit => {
+                if self.screen == Screen::Boot { self.act(Action::CloseBoot); }
+                self.scroll[PAGE_SETUP].y = 0.0;
+                self.nav(Screen::Setup(2), self.tab, Nav::Push);
             }
             Action::ShareAdb => {
                 #[cfg(target_os = "android")]
@@ -756,6 +769,8 @@ impl Ui {
             Action::ExpandBar => self.compact.target = 0.0,
             Action::Start => {
                 if !crate::ios::prepared() && cfg!(target_os = "android") { self.toast("Prepare iOS first, under Firmware"); return; }
+                // A Start from that alert is "Start anyway": ADB can lift the limit where no app can read it.
+                if self.confirm.take() == Some(Confirm::Limit) { self.dlg.set(0.0); } else if self.device.limit { return self.ask(Confirm::Limit); }
                 #[cfg(target_os = "android")]
                 match crate::android::native_dir() {
                     Some(d) => crate::ios::boot(std::path::PathBuf::from(d).join("libandrok.so")),
@@ -1045,8 +1060,7 @@ impl Ui {
             Level::Warn => (AMBER, "This phone can run Androi, with the limits above."),
             Level::Fail => (RED, "This phone cannot run Androi."),
         };
-        d.rect(Layer::Scene, x + 8.0, vy + 5.0, 8.0, 8.0, 4.0, rgba(c, 1.0));
-        d.text(Layer::Scene, x + 24.0, vy, 14.0, FontW::Bold, rgba(c, 1.0), t);
+        verdict(d, x, vy, c, t);
         vy + 24.0
     }
 
@@ -1057,23 +1071,28 @@ impl Ui {
 
     fn setup_background(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
         let y = self.title(d, y, "Allow background processes", "iOS runs as many processes. Android 12 and later stop apps that start too many, so lift that limit once.");
-        // Android 14+: a switch in Developer options.
-        let h1 = 150.0;
-        self.card(d, x, y, w, h1);
+        let (c, t) = if self.device.limit { (AMBER, "Not lifted yet: Android would stop iOS.") } else { (GREEN, "Done: Android lets iOS run.") };
+        verdict(d, x, y, c, t);
+        let y = y + 32.0;
+        // Android 14+: a switch in Developer options, which a phone hides until its build number is tapped.
+        let steps = ["1. In About phone, tap the build number 7 times. On Xiaomi phones: OS version.",
+            "2. In Developer options, turn on \"Disable child process restrictions\"."];
+        let mut h1 = 38.0;
+        for s in steps { h1 += d.wrap(15.0, FontW::Medium, s, w - 36.0).len() as f32 * 15.0 * 1.38 + 8.0; }
+        self.card(d, x, y, w, h1 + 64.0);
         d.text(Layer::Over, x + 18.0, y + 16.0, 13.0, FontW::Bold, rgba(GREEN, 1.0), "ANDROID 14 AND LATER");
-        d.para(Layer::Over, x + 18.0, y + 38.0, 15.0, FontW::Medium, rgba(INK, 0.95), "Developer options › turn on \"Disable child process restrictions\".", w - 36.0);
-        let open = Action::DevOptions;
-        let p = self.pressed(open);
-        pill(d, x + 18.0, y + 92.0, w - 36.0, 42.0, 21.0, 0x2C2C2E, p);
-        d.icon(Layer::Over, "settings", x + w / 2.0 - 92.0, y + 103.0, 18.0, rgba(INK, 1.0));
-        d.text(Layer::Over, x + w / 2.0 - 68.0, y + 103.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Open Developer options");
-        self.hit(x + 18.0, y + 92.0, w - 36.0, 42.0, open);
+        let mut sy = y + 38.0;
+        for s in steps { sy += d.para(Layer::Over, x + 18.0, sy, 15.0, FontW::Medium, rgba(INK, 0.95), s, w - 36.0) + 8.0; }
+        let half = (w - 48.0) / 2.0;
+        self.small_button(d, x + 18.0, y + h1 + 6.0, half, "About", "smartphone", Action::AboutPhone);
+        self.small_button(d, x + 30.0 + half, y + h1 + 6.0, half, "Options", "settings", Action::DevOptions);
+        let h1 = h1 + 64.0;
         // Android 12-13: ADB.
         let y2 = y + h1 + 14.0;
-        let h2 = 196.0;
+        let h2 = 234.0;
         self.card(d, x, y2, w, h2);
         d.text(Layer::Over, x + 18.0, y2 + 16.0, 13.0, FontW::Bold, rgba(AMBER, 1.0), "ANDROID 12 AND 13: WITH ADB");
-        d.rect(Layer::Over, x + 14.0, y2 + 40.0, w - 28.0, 92.0, 14.0, rgba(0x000000, 0.35));
+        d.rect(Layer::Over, x + 14.0, y2 + 40.0, w - 28.0, 130.0, 14.0, rgba(0x000000, 0.35));
         for (i, l) in ADB.lines().enumerate() {
             let lines = d.wrap(11.5, FontW::Medium, l, w - 52.0);
             for (k, ln) in lines.iter().enumerate() {
@@ -1082,10 +1101,10 @@ impl Ui {
         }
         let share = Action::ShareAdb;
         let p = self.pressed(share);
-        pill(d, x + 18.0, y2 + 142.0, w - 36.0, 42.0, 21.0, 0x2C2C2E, p);
-        d.icon(Layer::Over, "share-2", x + w / 2.0 - 70.0, y2 + 153.0, 18.0, rgba(INK, 1.0));
-        d.text(Layer::Over, x + w / 2.0 - 46.0, y2 + 153.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Share commands");
-        self.hit(x + 18.0, y2 + 142.0, w - 36.0, 42.0, share);
+        pill(d, x + 18.0, y2 + 180.0, w - 36.0, 42.0, 21.0, 0x2C2C2E, p);
+        d.icon(Layer::Over, "share-2", x + w / 2.0 - 70.0, y2 + 191.0, 18.0, rgba(INK, 1.0));
+        d.text(Layer::Over, x + w / 2.0 - 46.0, y2 + 191.0, 15.0, FontW::Bold, rgba(INK, 1.0), "Share commands");
+        self.hit(x + 18.0, y2 + 180.0, w - 36.0, 42.0, share);
         let ny = y2 + h2 + 14.0;
         let nh = d.para(Layer::Scene, x + 8.0, ny, 12.5, FontW::Medium, rgba(MUTED, 0.9),
             "Some phones (Xiaomi, OPPO, vivo, Huawei) also need Androi allowed to run in the background in their app settings.", w - 16.0);
@@ -1237,9 +1256,12 @@ impl Ui {
         let st = crate::ios::status();
         let (phase, lines) = (st.phase.clone(), st.lines.clone());
         drop(st);
+        // Killed from outside while Android still has its limit on processes.
+        let by_android = phase == Phase::Ended(137) && self.device.limit;
         let title = match &phase {
             Phase::Booting | Phase::Idle => "Starting iOS".to_string(),
             Phase::Ended(0) => "androk finished".to_string(),
+            Phase::Ended(_) if by_android => "Android stopped iOS".to_string(),
             Phase::Ended(c) => format!("androk stopped · exit code {c}"),
             Phase::Preparing { .. } => "Preparing iOS".to_string(),
             Phase::Failed(_) => "Preparing failed".to_string(),
@@ -1263,9 +1285,16 @@ impl Ui {
         let x = 16.0;
         let cw = w - 32.0;
         let cy = ty + 40.0;
-        let shown: Vec<&String> = lines.iter().rev().take(10).collect();
-        let ch = 24.0 + shown.len() as f32 * 18.0;
+        let shown: Vec<&String> = lines.iter().rev().take(if by_android { 0 } else { 10 }).collect();
+        let mut ch = 24.0 + shown.len() as f32 * 18.0;
+        if by_android {
+            let why = "iOS runs more than 100 processes, and this phone lets an app run 32. Lift that limit once, then start iOS again. You do not need to prepare it again.";
+            ch = 32.0 + d.wrap(15.0, FontW::Medium, why, cw - 36.0).len() as f32 * 15.0 * 1.38;
+            d.para(Layer::Over, x + 18.0, cy + 16.0, 15.0, FontW::Medium, rgba(INK, 0.95), why, cw - 36.0);
+            self.button(d, x, cy + ch + 14.0, cw, "Show how", None, 0, Action::LiftLimit);
+        }
         self.card(d, x, cy, cw, ch);
+        if by_android { ch += 66.0; }
         for (i, l) in shown.iter().rev().enumerate() {
             let ln = d.wrap(12.0, FontW::Medium, l, cw - 32.0).into_iter().next().unwrap_or_default();
             d.text(Layer::Over, x + 16.0, cy + 12.0 + i as f32 * 18.0, 12.0, FontW::Medium, rgba(if l.starts_with('$') { GREEN } else { INK }, 0.9), &ln);
@@ -1499,9 +1528,14 @@ impl Ui {
     fn dialog(&mut self, d: &mut Draw) {
         let k = self.dlg.value().clamp(0.0, 1.0);
         let newer = format!("Androi {} is out", self.newer);
-        let update = self.shown == Confirm::Update;
+        let (no, no_act, main) = match self.shown {
+            Confirm::Update => ("Later", Action::CloseDialog, GREEN),
+            Confirm::Limit => ("Start anyway", Action::Start, GREEN),
+            _ => ("Cancel", Action::CloseDialog, RED),
+        };
         let (title, msg, yes) = match self.shown {
             Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
+            Confirm::Limit => ("Android would stop iOS", "This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.", "Show how"),
             Confirm::RemoveFirmware => ("Remove firmware?", "The 8.7 GB file is deleted. You need to download it again.", "Remove"),
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
@@ -1533,8 +1567,7 @@ impl Ui {
         }
         let bw = (w - 48.0) / 2.0;
         let by = oy + h - 64.0;
-        let main = if update { GREEN } else { RED };
-        for (i, (label, c, a)) in [(if update { "Later" } else { "Cancel" }, INK, Action::CloseDialog), (yes, main, Action::Yes)].into_iter().enumerate() {
+        for (i, (label, c, a)) in [(no, INK, no_act), (yes, main, Action::Yes)].into_iter().enumerate() {
             let bx0 = (self.w - w) / 2.0 + 18.0 + i as f32 * (bw + 12.0);
             if self.confirm.is_some() { self.hit(bx0, by, bw, 46.0, a); }
             let p = self.pressed(a);
@@ -1634,6 +1667,12 @@ fn time_left(left: Option<u32>) -> String {
     }
 }
 
+/// A coloured dot and a line: how a check ended.
+fn verdict(d: &mut Draw, x: f32, y: f32, c: u32, t: &str) {
+    d.rect(Layer::Scene, x + 8.0, y + 5.0, 8.0, 8.0, 4.0, rgba(c, 1.0));
+    d.text(Layer::Scene, x + 24.0, y, 14.0, FontW::Bold, rgba(c, 1.0), t);
+}
+
 /// A solid control (buttons inside cards): darker while pressed.
 fn pill(d: &mut Draw, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, p: f32) {
     d.rect(Layer::Under, x, y, w, h, r, mix(rgba(c, 1.0), rgba(0x000000, 1.0), 0.18 * p.clamp(0.0, 1.0)));
@@ -1642,7 +1681,7 @@ fn pill(d: &mut Draw, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, p: f32) {
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t) }
 
 /// Commands that lift Android 12-13's phantom process limit over ADB.
-pub const ADB: &str = "adb shell device_config set_sync_disabled_for_tests persistent\nadb shell device_config put activity_manager max_phantom_processes 2147483647";
+pub const ADB: &str = "adb shell device_config set_sync_disabled_for_tests persistent\nadb shell device_config put activity_manager max_phantom_processes 2147483647\nadb shell settings put global settings_enable_monitor_phantom_procs false";
 
 /// Plain black, as iOS's dark system background.
 fn wallpaper(d: &mut Draw, w: f32, h: f32) {

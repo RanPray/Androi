@@ -25,6 +25,8 @@ pub struct Info {
     pub free_gib: f32,
     pub gpu: String,
     pub vulkan: bool,
+    /// Android ends the app's processes beyond 32. iOS runs more than 100.
+    pub limit: bool,
 }
 
 pub const NEED_FREE_GIB: f32 = 50.0;
@@ -52,14 +54,28 @@ pub fn read(gpu: &str, vulkan: bool) -> Info {
         free_gib: free_gib(&crate::data_dir()),
         gpu: gpu.to_string(),
         vulkan,
+        limit: process_limit(),
     }
 }
 
+/// Android 12 and newer end an app's processes beyond 32 while a feature flag is on. As Android reads it (and iDroid's
+/// Setup.phantom, GPL-3.0): the setting, else the property, which Developer options' switch may write, else on.
+#[cfg(any(target_os = "android", test))]
+fn limited(sdk: i32, flag: Option<String>) -> bool { sdk >= 31 && flag.map_or(true, |v| v.eq_ignore_ascii_case("true")) }
+
+#[cfg(target_os = "android")]
+pub fn process_limit() -> bool {
+    let set = crate::android::process_monitor().filter(|v| !v.is_empty());
+    limited(crate::android::sdk(), set.or_else(|| prop("persist.sys.fflag.override.settings_enable_monitor_phantom_procs")))
+}
+#[cfg(not(target_os = "android"))]
+fn process_limit() -> bool { false }
+
 fn fake(kind: &str) -> Info {
     match kind {
-        "old" => Info { arm64: true, lse: false, pac: false, kernel: (4, 9), pac_keys: false, chip: "Snapdragon 450".into(), ram_gib: 2.7, free_gib: 21.0, gpu: "Adreno 506".into(), vulkan: false },
-        "sd8g2" => Info { arm64: true, lse: true, pac: true, kernel: (5, 15), pac_keys: true, chip: "Snapdragon 8 Gen 2".into(), ram_gib: 11.2, free_gib: 182.0, gpu: "Adreno 740".into(), vulkan: true },
-        _ => Info { arm64: true, lse: false, pac: false, kernel: (5, 4), pac_keys: false, chip: "Snapdragon 680".into(), ram_gib: 5.6, free_gib: 74.0, gpu: "Adreno 610".into(), vulkan: true },
+        "old" => Info { arm64: true, lse: false, pac: false, kernel: (4, 9), pac_keys: false, chip: "Snapdragon 450".into(), ram_gib: 2.7, free_gib: 21.0, gpu: "Adreno 506".into(), vulkan: false, limit: false },
+        "sd8g2" => Info { arm64: true, lse: true, pac: true, kernel: (5, 15), pac_keys: true, chip: "Snapdragon 8 Gen 2".into(), ram_gib: 11.2, free_gib: 182.0, gpu: "Adreno 740".into(), vulkan: true, limit: false },
+        _ => Info { arm64: true, lse: false, pac: false, kernel: (5, 4), pac_keys: false, chip: "Snapdragon 680".into(), ram_gib: 5.6, free_gib: 74.0, gpu: "Adreno 610".into(), vulkan: true, limit: true },
     }
 }
 
@@ -184,6 +200,11 @@ impl Info {
         } else {
             Row { icon: "monitor-smartphone", title: "GPU", value: gpu, note: "No Vulkan: the screen is drawn by the CPU.", level: Level::Warn }
         });
+        v.push(if self.limit {
+            Row { icon: "layers", title: "Processes", value: "32 at most".into(), note: "Android would stop iOS. Lift this in the setup.", level: Level::Warn }
+        } else {
+            Row { icon: "layers", title: "Processes", value: "No limit".into(), note: "Android lets iOS run.", level: Level::Ok }
+        });
         v
     }
 
@@ -210,7 +231,12 @@ mod tests {
         let mut i = fake("sd8g2");
         i.kernel = (0, 0);
         assert_eq!(i.verdict(), Level::Ok);
+        i.limit = true;
+        assert_eq!(i.verdict(), Level::Warn);
         i.pac_keys = false;
         assert_eq!(i.verdict(), Level::Fail);
+        assert!(!limited(30, None), "Android 11 has no limit");
+        assert!(limited(36, None) && limited(34, Some("true".into())));
+        assert!(!limited(34, Some("false".into())), "Developer options or ADB lifted it");
     }
 }
