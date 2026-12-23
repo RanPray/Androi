@@ -704,6 +704,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         let (fds, most) = wait_on(g.as_ref().unwrap().kqs.get(&kq).into_iter(), false, quiet);
         drop(g);
         sleep(seen, (fds, left.map_or(most, |l| most.min(l))));
+        if super::signal::waiting() { return Err(4); }
         quiet = if crate::ipc::events().load(Acquire) == seen { quiet + 1 } else { 0 };
     }
 }

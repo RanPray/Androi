@@ -104,6 +104,16 @@ pub fn camera_allowed(ask: bool) -> bool {
     if !yes && ask { call_s(jni_str!("askCamera"), ""); }
     yes
 }
+/// How many quarters of a turn the screen is from the device's own upright, which its sensors go by.
+pub fn screen_turns() -> u32 { get_s(jni_str!("screenTurns")).and_then(|s| s.parse().ok()).unwrap_or(0) }
+/// Not on silent or vibrate.
+pub fn rings() -> bool { get_s(jni_str!("rings")).is_some() }
+/// Whether iOS may listen. `ask`: the user is asked when it may not.
+pub fn mic_allowed(ask: bool) -> bool {
+    let yes = get_s(jni_str!("micAllowed")).is_some();
+    if !yes && ask { call_s(jni_str!("askMic"), ""); }
+    yes
+}
 /// BatteryManager's reading: percent, status, plugged, present, 0.1 °C, mV, mA, mAh, cycles.
 pub fn battery() -> Option<String> { get_s(jni_str!("battery")) }
 /// The network the phone uses: "kind metered address/prefix router dBm MHz Mbit/s name".

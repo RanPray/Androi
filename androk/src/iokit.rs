@@ -248,8 +248,10 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     // everything that lists the interfaces wait with it (iDroid's finding).
     b.service("IONetworkStack", "IONetworkStack", &[], pf);
     storage(&mut b, pf);
-    // The touch screen (fed by the app over the panel socket, hid.rs) and the buttons, as iDroid's registry.go.
-    for (name, product, page, usage) in [("touchscreen", "Touchscreen", 0x0D, 0x04), ("buttons", "Buttons", 0x0C, 0x01)] {
+    // The touch screen (fed by the app over the panel socket, hid.rs), the buttons, the ring switch and the motion
+    // sensors, whose usages the phone's device tree gives, as iDroid's registry.go.
+    for (name, product, page, usage) in [("touchscreen", "Touchscreen", 0x0D, 0x04), ("buttons", "Buttons", 0x0C, 0x01), ("ringer", "Ringer", 0x0B, 0x01),
+        ("accel", "Accelerometer", 0xFF00, 0x03), ("gyro", "Gyro", 0xFF00, 0x09), ("orientation", "Device Orientation", 0x20, 0x8A)] {
         b.add(name, "IOHIDEventDriver", &["IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"], 1,
             dict(&[("IOClass", st("IOHIDEventDriver")), ("IOProviderClass", st("IOHIDInterface")), ("IOUserClientClass", st("IOHIDEventServiceUserClient")),
                 ("HIDServiceSupport", V::Bool(true)), ("Built-In", V::Bool(true)), ("Transport", st("SPI")), ("Product", st(product)),
@@ -592,7 +594,8 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             let bytes = if id == 2811 { let mut s = String::new(); xml(&mut s, all); let mut b = s.into_bytes(); b.push(0); b } else { serialize(all) };
             prop_reply(id == 2888, bytes, &mut rd)
         }),
-        2828 | 2821 | 2816 | 2832 | 2890 | 2851 | 2818 | 2867 | 2864 => Out::ok(), // registration, notifications, close: nothing to keep
+        2816 | 2832 | 2890 | 2851 | 2818 | 2867 | 2864 => Out::ok(), // registration, notifications, close: nothing to keep
+        2828 | 2821 => Out::ok().u32(0), // properties set: ipc.rs hands them on (set_properties)
         2831 => Out::ok().u32(0), // io_service_get_busy_state
         2856 => Out::ok().u64(0).u32(0).u64(0), // io_service_get_state
         2862 => need(&|n| {
@@ -613,6 +616,12 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
         _ => { log(&format!("androk: IOKit MIG {id} ({}) missing", crate::names::mig(id))); Out::err(UNSUPPORTED) }
     }
+}
+
+/// io_connect_set_properties, io_registry_entry_set_properties: how often iOS wants a motion sensor's samples.
+pub fn set_properties(n: usize, raw: &[u8]) {
+    if !conforms(&reg()[n], "IOHIDEventService") { return; }
+    if let Some(us) = matching(raw).as_ref().and_then(|p| p.get("ReportInterval")) { crate::hid::rate(&reg()[n].name, us.n() as u32); }
 }
 
 /// io_service_open_extended's data: connect_type, then the NDR record and the properties count.
@@ -688,6 +697,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     }
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     match (cls, sel) {
+        // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
+        ("IOHIDEventDriver", 2) => { obytes = crate::hid::now_at(&reg()[n].name, scalars.first().copied().unwrap_or(0), &inband); obytes.truncate(inband_out as usize); }
         // aks_get_lock_state: no passcode (2), unlocked since boot (4).
         ("AppleKeyStore", 7) => { if let Some(s) = oscal.first_mut() { *s = 2 | 4; } }
         // aks_wrap_key: no SEP keeps the class keys here; a wrapped key is the key in an

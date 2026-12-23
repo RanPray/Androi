@@ -62,6 +62,8 @@ thread_local! {
 }
 /// The log, for a lock held too long (set by run).
 pub static mut LOG: fn(&str) = |_| {};
+/// Whether this thread's wait ends for a signal of the guest (set by run).
+pub static mut SIGNALLED: fn() -> bool = || false;
 static REPORTED: AtomicU32 = AtomicU32::new(0);
 
 /// A holder that kept the lock 5 s: said once per holder, and its thread asked to dump where it is.

@@ -107,6 +107,12 @@ pub fn place(addr: u64, size: u64, align: u64, flags: u32) -> Option<u64> {
     Some(at)
 }
 
+/// Whether the page of this address is somebody's.
+pub fn owned(a: u64) -> bool {
+    let r = RANGES.lock().unwrap();
+    inside(a, 1) && if a < r.low { !unmapped(a, 1) } else { !r.is_free(a, 1) }
+}
+
 /// Nothing of the range is mapped: what lies around the program and its stack is not in the list.
 fn unmapped(a: u64, len: u64) -> bool {
     std::fs::read_to_string("/proc/self/maps").is_ok_and(|m| m.lines().all(|l| {

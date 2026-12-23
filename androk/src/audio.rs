@@ -26,6 +26,18 @@ pub fn open_haptic() -> Result<i32, i32> {
     Ok(s.into_raw_fd())
 }
 
+/// The microphone: two pipes that the app makes, their names after ANDROI_MIC. The driver reads 16-bit stereo from the
+/// one, and writes a byte to the other in each cycle in which iOS listens. Without them iOS has no microphone.
+pub fn mic(path: &[u8]) -> Option<&'static str> {
+    match path { b"/dev/androi-mic-pcm" => Some("pcm"), b"/dev/androi-mic-demand" => Some("demand"), _ => None }
+}
+pub fn open_mic(pipe: &str) -> Result<i32, i32> {
+    use std::os::{fd::IntoRawFd, unix::fs::OpenOptionsExt};
+    let name = std::env::var("ANDROI_MIC").map_err(|_| crate::darwin::ENOENT)?;
+    let f = std::fs::OpenOptions::new().read(true).write(pipe == "demand").custom_flags(libc::O_NONBLOCK).open(format!("{name}-{pipe}"));
+    f.map(IntoRawFd::into_raw_fd).map_err(|_| crate::darwin::ENOENT)
+}
+
 /// `volume`: the host's end of the guest's volume device.
 struct Clients { header: Option<[u8; 16]>, out: Vec<UnixStream>, volume: Option<i32> }
 static CLIENTS: Mutex<Clients> = Mutex::new(Clients { header: None, out: Vec::new(), volume: None });

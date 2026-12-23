@@ -4,6 +4,7 @@
 
 pub mod commpage;
 mod sys;
+mod signal;
 pub mod thread;
 mod kevent;
 mod rwlock;
@@ -206,6 +207,7 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     let m = &uc.uc_mcontext;
     let addr = unsafe { (*info).si_addr() } as u64;
     if sig == libc::SIGSEGV && vm::write_held(addr) { return; }
+    if signal::fault(sig, addr, unsafe { &mut *(std::ptr::addr_of_mut!((*(ctx as *mut libc::ucontext_t)).uc_mcontext.regs) as *mut fast::Regs) }) { return; }
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}\n", m.pc, m.regs[30], m.sp);
     for (i, r) in m.regs.iter().enumerate() { s += &format!("x{i}={r:#x}{}", if i % 4 == 3 { "\n" } else { " " }); }
@@ -284,6 +286,11 @@ fn handlers() {
             sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
             libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
+        // Without SA_RESTART: a call that waits ends for a signal of the guest.
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = signal::on_signal as *const () as usize;
+        sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+        libc::sigaction(signal::TELL, &sa, std::ptr::null_mut());
         for (sig, f) in [(40, thread::on_stop as *const () as usize), (libc::SIGSYS, on_sigsys as *const () as usize), (libc::SIGSEGV, on_fault as *const () as usize), (libc::SIGBUS, on_fault as *const () as usize), (libc::SIGILL, on_fault as *const () as usize), (libc::SIGTRAP, on_fault as *const () as usize), (libc::SIGFPE, on_fault as *const () as usize)] {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = f;
@@ -344,6 +351,7 @@ pub fn run(o: Options) -> Result<(), String> {
         crate::iokit::NO_GPU = o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured")) && !crate::camera::on();
         crate::ipc::LOG = log; // before any path is opened: path traces go through it
         crate::shm::LOG = log;
+        crate::shm::SIGNALLED = signal::waiting;
         crate::ipc::TRACE.store(t, std::sync::atomic::Ordering::Relaxed);
         if let Some(l) = &o.log {
             let f = std::fs::OpenOptions::new().create(true).append(true).open(l).map_err(|e| format!("{l}: {e}"))?;

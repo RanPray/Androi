@@ -13,6 +13,7 @@ pub mod haptics;
 pub mod ios;
 pub mod ipa;
 pub mod logs;
+pub mod motion;
 pub mod prep;
 pub mod sound;
 pub mod ui;

@@ -1,8 +1,9 @@
-//! Touch: the screen's IOHIDEventService. backboardd's HID event system opens its user client,
+//! Touch, the buttons and the phone's motion. The screen's IOHIDEventService: backboardd's HID event system opens its user client,
 //! maps the event queue (an IODataQueue) and gives a port that gets a message when the queue
 //! goes from empty to not. The app sends each touch over the panel socket. After iDroid's
 //! kernel/iokit.cpp (GPL-3.0): the queue layout, and one hand event with a finger event per contact.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
 
 const BYTES: usize = 0x10000;
@@ -97,7 +98,7 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     if phase == 0 { f.edge = [(fx, RIM[0]), (fy, RIM[1])].iter().any(|&(at, rim)| at < rim || at > 1.0 - rim); }
     // kIOHIDDigitizerEvent*: range, touch, position, cancel.
     let change = if phase == 1 { 4 } else { 1 | 2 } | if phase == 3 { 1 << 7 } else { 0 };
-    const OPT_RANGE: u32 = 1 << 16; const OPT_TOUCH: u32 = 1 << 17; const OPT_DISPLAY: u32 = 1 << 19; const ABSOLUTE: u32 = 1;
+    const OPT_RANGE: u32 = 1 << 16; const OPT_TOUCH: u32 = 1 << 17; const OPT_DISPLAY: u32 = 1 << 19;
     // mach_absolute_time; a queue's times never go back.
     s.time = now().max(s.time);
     let sender = crate::iokit::reg()[s.node].id;
@@ -147,19 +148,100 @@ pub fn touch(finger: u32, phase: u32, x: f32, y: f32) {
     tell(port);
 }
 
-/// A key of the consumer page from the app (0xE9 volume up, 0xEA volume down) on the buttons' service.
-pub fn button(usage: u32, down: bool) {
+/// The ring switch: the telephony page's Ringer key, down at ring.
+const RINGER: u32 = 0x0B | 0x2E << 16;
+static RINGS: AtomicBool = AtomicBool::new(true);
+/// Which way up the phone is, as UIDeviceOrientation numbers it.
+static WAY_UP: AtomicU32 = AtomicU32::new(1);
+
+/// A key from the app: its usage page | usage << 16 (0x0C volume 0xE9 up, 0xEA down; RINGER).
+pub fn button(key: u32, down: bool) {
+    if key == RINGER { RINGS.store(down, Relaxed); }
+    else if down { crate::ipc::log(&format!("androk: key {:#x} from the app", key >> 16)); }
+    send(if key == RINGER { "ringer" } else { "buttons" }, |b| keyboard(b, key, down));
+}
+
+/// A sample of the phone's sensors, in iOS's units and axes: 1 the accelerometer (g), 2 the gyroscope (degrees a second),
+/// 3 which way up it is (x).
+pub fn sensor(kind: u32, x: f32, y: f32, z: f32) {
+    let motion = |b: &mut Vec<u8>, kind: u32| {
+        let f = |v: f32| (v as f64 * 65536.0) as i32 as u32;
+        // IOHIDMotionEventData: size, type, options, depth; x, y, z; type, subtype, sequence.
+        for w in [40, kind, 0, 0, f(x), f(y), f(z), 0, 0, 0] { b.extend(w.to_le_bytes()); }
+        1
+    };
+    match kind {
+        1 => send("accel", |b| motion(b, 13)),
+        2 => send("gyro", |b| motion(b, 20)),
+        3 if (1.0..=6.0).contains(&x) => { WAY_UP.store(x as u32, Relaxed); send("orientation", way_up) }
+        _ => {}
+    }
+}
+
+/// IOHIDKeyboardEventData: size, type 3, options, depth; page and usage (u16), down, flags, press count.
+fn keyboard(b: &mut Vec<u8>, key: u32, down: bool) -> u32 {
+    for x in [32, 3, ABSOLUTE, 0, key, down as u32, 0, 1] { b.extend(x.to_le_bytes()); }
+    1
+}
+
+/// IOHIDOrientationEventData (the orientation as a usage, 101 to 106), and in it a vendor event with the sample's time:
+/// locationd leaves out an orientation that is not newer than its last.
+fn way_up(b: &mut Vec<u8>) -> u32 {
+    for x in [36, 10, 0, 0, 100 + WAY_UP.load(Relaxed), 0, 0, 0, 1] { b.extend(x.to_le_bytes()); }
+    for x in [36u32, 1, 0, 1, 0xFF15 | 2 << 16, 0, 8] { b.extend(x.to_le_bytes()); }
+    b.extend(now().to_le_bytes());
+    2
+}
+
+const ABSOLUTE: u32 = 1;
+/// One queue entry on the named service: its header, then the events that `events` writes (it tells how many).
+fn send(name: &str, events: impl FnOnce(&mut Vec<u8>) -> u32) {
     let mut v = SVC.lock().unwrap();
-    let Some(s) = v.iter_mut().find(|s| crate::iokit::reg()[s.node].name == "buttons") else { return };
-    if down { crate::ipc::log(&format!("androk: key {usage:#x} from the app, read by iOS: {}", s.queue != 0 && s.port != 0)); }
+    let Some(s) = v.iter_mut().find(|s| crate::iokit::reg()[s.node].name == name) else { return };
     s.time = now().max(s.time);
-    const ABSOLUTE: u32 = 1;
-    let mut out = Vec::with_capacity(60);
-    out.extend(s.time.to_le_bytes()); out.extend(crate::iokit::reg()[s.node].id.to_le_bytes());
-    for x in [ABSOLUTE, 0, 1] { out.extend(x.to_le_bytes()); } // options, attribute length, event count
-    // IOHIDKeyboardEventData: size, type 3, options, depth; page and usage (u16), down, flags, press count.
-    for x in [32, 3, ABSOLUTE, 0, 0x0C | usage << 16, down as u32, 0, 1] { out.extend(x.to_le_bytes()); }
-    let port = enqueue(s, &out);
+    let port = enqueue(s, &entry(s.time, crate::iokit::reg()[s.node].id, events));
     drop(v);
     tell(port);
+}
+fn entry(time: u64, sender: u64, events: impl FnOnce(&mut Vec<u8>) -> u32) -> Vec<u8> {
+    let mut b = [&time.to_le_bytes()[..], &sender.to_le_bytes(), &ABSOLUTE.to_le_bytes(), &[0; 8]].concat();
+    let n = events(&mut b);
+    b[24..28].copy_from_slice(&n.to_le_bytes()); // after the attribute length
+    b
+}
+
+/// The event a service has now (IOHIDEventServiceUserClient's copyEvent), of the type and like the one asked for: the ring
+/// switch, which backboardd takes for at silent when there is none, and which way up the phone is. Empty for the rest.
+pub fn now_at(name: &str, kind: u64, like: &[u8]) -> Vec<u8> {
+    let Some(node) = crate::iokit::reg().iter().find(|n| n.name == name && n.cls == "IOHIDEventDriver") else { return vec![] };
+    let key = like.get(44..48).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    match (name, kind) {
+        ("ringer", 3) if key == RINGER => entry(now(), node.id, |b| keyboard(b, RINGER, RINGS.load(Relaxed))),
+        ("orientation", 10) => entry(now(), node.id, way_up),
+        _ => vec![],
+    }
+}
+
+/// iOS wants a sample of the sensor every `us` microseconds, or none (0): the app is told, which turns the phone's on or off.
+pub fn rate(name: &str, us: u32) {
+    let kind = match name { "accel" => 1, "gyro" => 2, "orientation" => 3, _ => return };
+    crate::ipc::log(&format!("androk: {name} every {us} us"));
+    crate::panel::rate(kind, us);
+    if kind == 3 && us != 0 { send("orientation", way_up); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_entry_says_what_follows() {
+        let w = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        let e = entry(7, 9, |b| keyboard(b, RINGER, true));
+        assert_eq!((e.len(), w(&e, 0), w(&e, 8), w(&e, 24), w(&e, 28), w(&e, 44), w(&e, 48)), (60, 7, 9, 1, 32, RINGER, 1));
+        assert_eq!(now_at("ringer", 3, &e)[28..], e[28..]);
+        assert!(now_at("buttons", 3, &e).is_empty());
+        // Each event's size leads to the next one, the child deeper than its parent.
+        let o = now_at("orientation", 10, &[]);
+        assert_eq!((w(&o, 24), w(&o, 28), w(&o, 28 + 16), w(&o, 28 + 32), w(&o, 28 + 36 + 12), o.len()), (2, 36, 101, 1, 1, 28 + 72));
+    }
 }

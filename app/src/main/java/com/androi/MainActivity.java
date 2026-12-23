@@ -85,6 +85,22 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.CAMERA }, 9));
     }
 
+    public String screenTurns() {
+        return "" + getWindowManager().getDefaultDisplay().getRotation();
+    }
+
+    public String rings() {
+        return getSystemService(android.media.AudioManager.class).getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL ? "" : null;
+    }
+
+    public String micAllowed() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ? "" : null;
+    }
+
+    public void askMic(String unused) {
+        runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 10));
+    }
+
     /** Starts the firmware download, or goes on from where Stop left it. */
     public void startDownload(String url) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

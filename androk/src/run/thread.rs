@@ -27,8 +27,9 @@ thread_local! {
 /// How one thread stops another (thread_suspend), after iDroid's signals.cpp (GPL-3.0). JavaScript's
 /// garbage collector reads the stacks of threads it stopped so, and libpas empties their caches.
 #[derive(Default)]
-struct Stop {
+pub struct Stop {
     tid: AtomicI32,
+    pub signals: super::signal::Signals,
     /// thread_suspend calls whose thread_resume is still to come.
     count: AtomicU32,
     /// GUEST, CALL or HELD.
@@ -53,6 +54,16 @@ pub fn enter_call(r: &mut fast::Regs) {
 pub fn leave_call(r: &mut fast::Regs) {
     let Some(s) = STOP.with(|s| s.get()) else { return };
     if s.at.swap(GUEST, SeqCst) == HELD || s.count.load(SeqCst) > 0 { s.hold(r); }
+    super::signal::leave(s, r);
+}
+/// This thread's; none for one of the host's own.
+pub fn me() -> Option<&'static Stop> { STOP.with(|s| s.get()) }
+/// The thread of this port name.
+pub fn named(port: u32) -> Option<&'static Stop> { STOPS.lock().unwrap().get(&port).copied() }
+/// The main thread when it is such a one, else the first that is.
+pub fn first(such: impl Fn(&Stop) -> bool) -> Option<&'static Stop> {
+    let main = unsafe { libc::getpid() };
+    STOPS.lock().unwrap().values().filter(|s| such(s)).min_by_key(|s| s.tid.load(Relaxed) != main).copied()
 }
 /// Signal 40, from `Stop::stop`. Between guest code and a call the thread goes on, and is asked again.
 pub extern "C" fn on_stop(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
@@ -62,6 +73,11 @@ pub extern "C" fn on_stop(_: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_voi
 }
 
 impl Stop {
+    /// The stack pointer of the call it is in.
+    pub fn sp(&self) -> u64 { unsafe { self.regs.load(Relaxed).as_ref() }.map_or(0, |r| r.sp) }
+    pub fn in_guest(&self) -> bool { self.at.load(SeqCst) == GUEST }
+    /// Sends its host thread a signal; false when that has ended.
+    pub fn signal(&self, sig: i32) -> bool { unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), self.tid.load(SeqCst), sig) == 0 } }
     fn hold(&self, r: *mut fast::Regs) {
         loop {
             self.regs.store(r, Relaxed);
@@ -79,7 +95,7 @@ impl Stop {
         let t = std::time::Instant::now();
         while t.elapsed().as_secs() < 1 {
             if !matches!(self.at.compare_exchange(CALL, HELD, SeqCst, SeqCst), Err(GUEST)) { return 0; }
-            if unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), self.tid.load(SeqCst), 40) } != 0 { self.go(); return 37; } // KERN_TERMINATED
+            if !self.signal(40) { self.go(); return 37; } // KERN_TERMINATED
             shm::wait(&self.at, GUEST, Some(std::time::Duration::from_millis(2)));
         }
         log(&format!("androk: thread {} did not stop in a second", self.tid.load(SeqCst)));
@@ -362,7 +378,7 @@ fn spawn(r: Regs, port: u32, qos: u32, fixed: Option<i32>, held: bool, init: Box
     let base = r.x[2].wrapping_sub(vm::PAGE);
     let wq = r.pc == WQ_START.load(Relaxed);
     THREADS.lock().unwrap().insert(port, (0, fixed));
-    let s: &'static Stop = Box::leak(Box::new(Stop { count: (held as u32).into(), at: CALL.into(), ..Stop::default() }));
+    let s: &'static Stop = Box::leak(Box::new(Stop { count: (held as u32).into(), at: CALL.into(), signals: super::signal::Signals::new(wq), ..Stop::default() }));
     STOPS.lock().unwrap().insert(port, s);
     std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
         PORT.with(|p| p.set(port));
@@ -442,6 +458,13 @@ unsafe fn enter(r: &Regs) -> ! {
         in("x0") r.x[0], in("x1") r.x[1], in("x2") r.x[2], in("x3") r.x[3], in("x4") r.x[4], in("x5") r.x[5],
         options(noreturn)
     )
+}
+
+/// A thread at `pc` with a stack that ends at `sp`.
+#[cfg(test)]
+pub fn run_for_test(port: u32, pc: u64, sp: u64) {
+    let tsd = Box::leak(Box::new([0u64; 8])).as_ptr() as u64;
+    spawn(Regs { x18: tsd, sp, pc, ..Regs::default() }, port, 0, None, false, Box::new(|| {})).unwrap();
 }
 
 #[cfg(test)]

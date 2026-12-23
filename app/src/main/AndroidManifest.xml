@@ -19,6 +19,9 @@
     <!-- iOS's Camera shows the phone's lenses; asked for when iOS first starts one. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- iOS's microphone is the phone's; asked for when iOS first listens. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- The app is the native Rust library; MainActivity is a small NativeActivity subclass for picker and share; DownloadService fetches the firmware. -->
     <application

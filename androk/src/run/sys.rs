@@ -106,7 +106,7 @@ fn sandbox(call: u64, args: u64) -> R {
 }
 
 fn init_proc() -> bool { unsafe { EXE == "/sbin/launchd" } }
-fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
+pub fn pid() -> u32 { if init_proc() { 1 } else { std::process::id() } }
 fn ppid() -> u32 {
     if init_proc() { return 0; }
     let p = unsafe { libc::getppid() };
@@ -441,6 +441,8 @@ fn dispatch(m: &mut super::fast::Regs) {
         x[0] = kr;
         return;
     }
+    if num == 184 { return super::signal::back(m); }
+    let x = &mut m.regs;
     let (n, a) = if num == 0 { (x[0], [x[1], x[2], x[3], x[4], x[5], x[6], x[7], 0]) } else { (num, [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) };
     if n == 521 || n == 520 || (n == 328 && x[1] == 6) { log(&format!("androk: abort from pc {:#x} lr {:#x}{}", m.pc, x[30], super::frames(x[29]))); }
     if unsafe { TRACE } && matches!(n, 111 | 410 | 363 | 369 | 374 | 375 | 515 | 544 | 334 | 423) { log(&format!("{}({:#x}, {:#x}, {:#x}): may wait", crate::names::bsd(n), a[0], a[1], a[2])); }
@@ -848,12 +850,18 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         1 => { log(&format!("exit({})", a[0] as i32)); crate::ipc::task_end(); unsafe { libc::_exit(a[0] as i32) } }
         38 => Err(ENOTSUP), // crossarch_trap: no Rosetta
         // __pthread_kill(thread port, signal): one thread, so the signal is for the process (abort).
-        328 => host(unsafe { libc::kill(libc::getpid(), darwin::signal(a[1])) } as i64),
-        // __semwait_signal(_nocancel): nothing else can signal, so wait out the timeout.
+        328 => super::signal::send(Some(a[0] as u32), a[1]), // __pthread_kill
+        // __semwait_signal(_nocancel): only a signal ends it before its time.
         334 | 423 => {
             let ns = a[4] as i64 * 1_000_000_000 + a[5] as i64;
             // (cond, mutex, timeout?, relative?, sec, nsec)
-            if a[2] != 0 && ns > 0 { std::thread::sleep(std::time::Duration::from_nanos(ns as u64)); }
+            let end = std::time::Instant::now() + std::time::Duration::from_nanos(ns.max(0) as u64);
+            while a[2] != 0 {
+                let left = end.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() { break; }
+                unsafe { libc::nanosleep(&libc::timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ }, std::ptr::null_mut()) };
+                if super::signal::waiting() { return Err(4); }
+            }
             Err(60) // ETIMEDOUT
         }
         478 => match a[0] { // bsdthread_ctl
@@ -1116,6 +1124,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
         5 | 398 if matches!(cstr(a[0])?, crate::audio::DEVICE | crate::audio::VOLUME) => host(crate::audio::open(cstr(a[0])? == crate::audio::VOLUME)? as i64),
         5 | 398 if cstr(a[0])? == crate::audio::HAPTIC => host(crate::audio::open_haptic()? as i64),
+        5 | 398 if let Some(m) = crate::audio::mic(cstr(a[0])?) => host(crate::audio::open_mic(m)? as i64),
         5 | 398 if let Some(d) = crate::camera::device(cstr(a[0])?) => host(crate::camera::open(d)? as i64),
         // The file system's event log. Without it fseventsd sleeps for good, and every process that asks
         // it to watch a folder (cfprefsd, configd, UserEventAgent) waits 10 s, one after the other.
@@ -1200,7 +1209,10 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
             }
             _ => ok(0),
         },
-        46 | 48 | 329 | 331 => { if n == 48 || n == 329 { let _ = put(a[2], 0u32); } ok(0) } // signals: nothing is delivered yet
+        46 => super::signal::action(a[0], a[1], a[2]),
+        48 | 329 => super::signal::mask(a[0], a[1], a[2]),
+        330 | 422 => super::signal::wait(a[0], a[1]),
+        331 => ok(0), // __disable_threadsignal
         92 | 406 => fcntl(fd, a[1] as i32, a[2]),
         153 | 414 => host(unsafe { libc::pread(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
         154 | 415 => host(unsafe { libc::pwrite(fd, a[1] as _, a[2] as usize, a[3] as i64) } as i64),
@@ -1365,7 +1377,7 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         147 | 81 | 151 | 310 => ok(pid() as u64), // setsid, getpgrp, getpgid, getsid
         82 => ok(0),                              // setpgid
         50 => ok(0),                              // setlogin
-        111 | 410 => { unsafe { libc::pause() }; Err(4) } // sigsuspend: wait for a signal (EINTR)
+        111 | 410 => super::signal::suspend(a[0] as u32),
         23 | 183 => { crate::ipc::set_uid(a[0] as u32); ok(0) } // setuid, seteuid
         181 | 182 => { crate::ipc::set_gid(a[0] as u32); ok(0) } // setgid, setegid
         126 => { if a[1] as i32 != -1 { crate::ipc::set_uid(a[1] as u32); } ok(0) } // setreuid
@@ -1385,8 +1397,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         286 => { let (u, g) = crate::ipc::creds(); put(a[0], u)?; put(a[1], g)?; ok(0) } // gettid: the thread's ids are the process's
         37 => { // kill(pid, sig): guest processes are host processes
             let p = a[0] as i32;
-            let target = if p == pid() as i32 || p == 0 { unsafe { libc::getpid() } } else { host_pid(p) };
-            host(unsafe { libc::kill(target, darwin::signal(a[1])) } as i64)
+            if p == pid() as i32 || p == 0 { return super::signal::send(None, a[1]); }
+            host(unsafe { libc::kill(host_pid(p), darwin::signal(a[1])) } as i64)
         }
         244 => ok(super::proc::posix_spawn(a, |p| fs().host(p, true))?),
         // Coalitions (after iDroid's bsd_misc.cpp): create hands out ids; nothing is accounted.
@@ -1495,8 +1507,8 @@ fn bsd(n: u64, a: [u64; 8]) -> R {
         79 => { let (_, g) = ipc::creds(); if a[0] > 0 && a[1] != 0 { put(a[1], g)?; } ok(1) } // getgroups: one
         80 | 243 | 285 | 354 | 358 | 203 | 204 | 250 | 482 | 178 | 179 | 180 | 100 => ok(0), // set*: kept nowhere; mlock, minherit; kdebug; getpriority 0
         177 | 439 | 491 | 492 => Err(ENOTSUP), // kdebug_typefilter, kas_info, stackshots
-        52 => { if a[0] != 0 { put(a[0], 0u32)?; } ok(0) } // sigpending: none
-        53 => { if a[1] != 0 { bytes(a[1], 24).fill(0); put(a[1] + 16, 4u32)?; } ok(0) } // sigaltstack: SS_DISABLE
+        52 => { if a[0] != 0 { put(a[0], super::signal::pending())?; } ok(0) } // sigpending
+        53 => super::signal::alt_stack(a[0], a[1], super::thread::me().map_or(0, |s| s.sp())),
         353 => { put(a[0], u32::MAX)?; ok(0) } // getauid: AU_DEFAUDITID
         357 => { if a[0] != 0 { bytes(a[0], a[1]).fill(0); } ok(0) } // getaudit_addr
         186 => { if a[1] != 0 { bytes(a[1], a[2]).fill(0); } ok(0) } // thread_selfcounts

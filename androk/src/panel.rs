@@ -1,7 +1,8 @@
 //! The panel: the frames iOS presents go to the Android app over a Unix socket, whose path
 //! the app gives in ANDROI_PANEL (every androk process inherits it). After iDroid's hostlink
 //! (GPL-3.0): a frame is u32 'IDFB', u32 width, u32 height, u32 sequence, all little-endian,
-//! then width * height * 4 bytes of RGBA. The process that presents (backboardd) serves it.
+//! then width * height * 4 bytes of RGBA. 'IDSR', a motion sensor (hid.rs) and the microseconds between its samples that iOS
+//! wants (0: none), and 0, comes when that changes. The process that presents (backboardd) serves it.
 
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -9,7 +10,8 @@ use std::sync::{Condvar, Mutex, OnceLock};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"IDFB");
 
-struct Panel { frame: Mutex<Option<Vec<u8>>>, ready: Condvar }
+/// The newest frame, and how often iOS wants each sensor's samples.
+struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 3])>, ready: Condvar }
 
 /// Opens the socket. Touches need it even when the GPU host shows every frame and present never runs.
 pub fn serve() { panel(); }
@@ -21,7 +23,7 @@ fn panel() -> Option<&'static Panel> {
         let path = std::env::var_os("ANDROI_PANEL")?;
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| crate::ipc::log(&format!("androk: panel {path:?}: {e}"))).ok()?;
-        let p: &'static Panel = Box::leak(Box::new(Panel { frame: Mutex::new(None), ready: Condvar::new() }));
+        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0; 3])), ready: Condvar::new() }));
         crate::ipc::log("androk: panel socket open");
         std::thread::spawn(move || {
             // Each viewer gets the frames from when it connects; one that left ends at its next write.
@@ -36,21 +38,33 @@ fn panel() -> Option<&'static Panel> {
 
 /// Writes each newest frame; a slow viewer skips frames, never part of one.
 fn send(p: &Panel, mut c: UnixStream) {
+    let mut told = [0; 3];
     loop {
-        let f = {
-            let mut g = p.frame.lock().unwrap();
-            while g.is_none() { g = p.ready.wait(g).unwrap(); }
-            g.take().unwrap()
+        let (mut out, rates) = {
+            let mut g = p.news.lock().unwrap();
+            while g.0.is_none() && g.1 == told { g = p.ready.wait(g).unwrap(); }
+            (g.0.take().unwrap_or_default(), g.1)
         };
-        if c.write_all(&f).is_err() { return; }
+        for (kind, _) in rates.iter().enumerate().filter(|(i, us)| told[*i] != **us) {
+            for v in [u32::from_le_bytes(*b"IDSR"), kind as u32 + 1, rates[kind], 0] { out.extend(v.to_le_bytes()); }
+        }
+        told = rates;
+        if c.write_all(&out).is_err() { return; }
     }
+}
+
+/// Tells the app how often iOS wants samples of a sensor (1 to 3, hid.rs).
+pub fn rate(kind: usize, us: u32) {
+    let Some(p) = panel() else { return };
+    p.news.lock().unwrap().1[kind - 1] = us;
+    p.ready.notify_all();
 }
 
 /// One frame from a 32-bit BGRA surface: `bpr` bytes a row at `px`.
 pub fn present(w: u32, h: u32, bpr: usize, px: *const u8, seq: u32) {
     let Some(p) = panel() else { return };
     let f = encode(w, h, bpr, unsafe { std::slice::from_raw_parts(px, bpr * h as usize) }, seq);
-    *p.frame.lock().unwrap() = Some(f);
+    p.news.lock().unwrap().0 = Some(f);
     p.ready.notify_all();
 }
 
@@ -110,8 +124,8 @@ fn watch(swaps: u32) {
 }
 
 /// Input from the viewer, 5 words each: 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y
-/// (0..1); 'IDKY', consumer usage, down, 0, 0; 'IDBT' and the 9 words of a battery reading; or 'IDNT' and the
-/// network (net::Link).
+/// (0..1); 'IDKY', usage page | usage << 16, down, 0, 0; 'IDSN', sensor, f32 x, y, z (hid.rs); 'IDBT' and the 9 words
+/// of a battery reading; or 'IDNT' and the network (net::Link).
 fn touches(mut c: UnixStream) {
     use std::io::Read;
     let mut b = [0u8; 20];
@@ -121,7 +135,8 @@ fn touches(mut c: UnixStream) {
         let v = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         match &b[..4] {
             b"IDTC" => {}
-            b"IDKY" => { crate::hid::button(v(1) & 0xffff, v(2) != 0); continue; }
+            b"IDKY" => { crate::hid::button(v(1), v(2) != 0); continue; }
+            b"IDSN" => { crate::hid::sensor(v(1), f32::from_bits(v(2)), f32::from_bits(v(3)), f32::from_bits(v(4))); continue; }
             b"IDBT" => {
                 let mut rest = [0u8; 20];
                 if c.read_exact(&mut rest).is_err() { return; }

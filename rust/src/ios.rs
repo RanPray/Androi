@@ -103,13 +103,15 @@ pub fn boot(androk: PathBuf) {
         let haptic = crate::data_dir().join("haptic.sock");
         let _ = std::fs::remove_file(&haptic);
         std::thread::spawn({ let p = haptic.clone(); move || crate::haptics::play(p) });
+        let mic = crate::data_dir().join("mic");
+        crate::sound::listen(&mic);
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
         let camera = if setting("cameras", crate::camera::by_default()) { crate::data_dir().join("camera.sock") } else { PathBuf::new() };
         if !camera.as_os_str().is_empty() { crate::camera::serve(&camera); }
         #[cfg(target_os = "android")]
-        { std::thread::spawn(phone_link); std::thread::spawn(meter); }
+        { std::thread::spawn(phone_link); std::thread::spawn(meter); std::thread::spawn(crate::motion::run); }
         #[cfg(target_os = "android")]
         let (battery, network) = (crate::android::battery().unwrap_or_default(), crate::android::network().unwrap_or_default());
         #[cfg(not(target_os = "android"))]
@@ -136,7 +138,7 @@ pub fn boot(androk: PathBuf) {
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,audiomxd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
-                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_NET", &network).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     *CHILD.lock().unwrap() = Some(c.id() as i32);
                     let err = c.stderr.take();
@@ -585,7 +587,12 @@ fn send_panel(words: &[u32]) -> bool {
 
 /// A volume key for iOS: consumer usage 0xE9 up, 0xEA down.
 pub fn volume_key(up: bool, down: bool) -> bool {
-    send_panel(&[u32::from_le_bytes(*b"IDKY"), if up { 0xE9 } else { 0xEA }, down as u32, 0, 0])
+    send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0C | if up { 0xE9 } else { 0xEA } << 16, down as u32, 0, 0])
+}
+
+/// A sample of a motion sensor for iOS (motion.rs); false while iOS is not there to take it.
+pub fn sensor(kind: u32, v: [f32; 3]) -> bool {
+    send_panel(&[u32::from_le_bytes(*b"IDSN"), kind, v[0].to_bits(), v[1].to_bits(), v[2].to_bits()])
 }
 
 /// The words of a network for androk (its net.rs, Link) from Android's line about it.
@@ -639,10 +646,13 @@ fn meter() {
 #[cfg(target_os = "android")]
 fn phone_link() {
     let (mut last, mut left) = (String::new(), 0);
-    let mut net = String::new();
+    let (mut net, mut rings) = (String::new(), true); // iOS starts at ring
     while busy() {
         let there = TOUCH.lock().unwrap().is_some();
-        if !there { (last, net) = Default::default(); }
+        if !there { (last, net) = Default::default(); rings = true; }
+        // The ring switch is Android's ring mode: the telephony page's Ringer key, down at ring.
+        let now = crate::android::rings();
+        if there && now != rings && send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0B | 0x2E << 16, now as u32, 0, 0]) { rings = now; }
         if let Some(s) = crate::android::network().filter(|s| there && *s != net) {
             if network_words(&s).is_some_and(|w| send_panel(&w)) { net = s; }
         }
@@ -670,6 +680,7 @@ fn watch(path: PathBuf) {
         while c.read_exact(&mut h).is_ok() {
             let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
             let (w, hh, seq) = (v(1), v(2), v(3));
+            if v(0) == u32::from_le_bytes(*b"IDSR") { crate::motion::want(w, hh); continue; }
             if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
             let mut px = vec![0u8; (w * hh * 4) as usize];
             if c.read_exact(&mut px).is_err() { break; }

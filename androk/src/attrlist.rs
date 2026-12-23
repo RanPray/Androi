@@ -82,9 +82,10 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
     let name = trimmed.rsplit(|&c| c == b'/').next().filter(|n| !n.is_empty()).unwrap_or(trimmed);
     let root = trimmed == b"/";
     let ino = if root { 2 } else { md.ino() };
-    let parent = if root { 1 } else {
+    // The parent is asked for by its number next (fsgetpath): how a file URL finds its folder.
+    let parent = || if root { 1 } else {
         let p = &trimmed[..trimmed.iter().rposition(|&c| c == b'/').unwrap_or(0)];
-        if p.is_empty() { 2 } else { host.parent().and_then(|h| std::fs::metadata(h).ok()).map_or(2, |m| m.ino()) }
+        if p.is_empty() { 2 } else { host.parent().and_then(|h| std::fs::metadata(h).ok()).map_or(2, |m| { remember(m.ino(), p); m.ino() }) }
     };
     let z = |n: &[u8]| { let mut v = n.to_vec(); v.push(0); v };
     for b in 0..31 {
@@ -96,7 +97,7 @@ pub fn getattrlist(host: &std::path::Path, guest: &[u8], alist: u64, buf: u64, s
             0x8 => o.u32(vtype(md.mode())),
             0x10 => o.u32(29), // VT_APFS
             0x20 | 0x40 | 0x200_0000 => o.u64(ino),
-            0x80 | 0x400_0000 => o.u64(parent),
+            0x80 | 0x400_0000 => o.u64(parent()),
             0x100 => o.u32(0),
             0x200 | 0x800 | 0x1000_0000 => o.ts(md.ctime(), md.ctime_nsec()),
             0x400 => o.ts(md.mtime(), md.mtime_nsec()),

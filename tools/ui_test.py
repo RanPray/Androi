@@ -15,6 +15,7 @@ steps.txt has the frame rates and crashes from androk's log.
 import array
 import collections
 import glob
+import math
 import os
 import re
 import select
@@ -32,6 +33,8 @@ ANDROK, ROOT, OUT = sys.argv[1:4]
 PANEL = os.path.abspath(os.path.join(OUT, "panel.sock"))
 AUDIO = os.path.abspath(os.path.join(OUT, "audio.sock"))
 CAMERA = os.path.abspath(os.path.join(OUT, "camera.sock"))
+MIC = os.path.abspath(os.path.join(OUT, "mic"))
+HAPTIC = os.path.abspath(os.path.join(OUT, "haptic.sock"))
 W, H = 414.0, 896.0  # the XR's points: steps give positions in these
 BOOT_S = 240
 
@@ -52,6 +55,9 @@ class Screen:
                 f = s.makefile("rb", 1 << 20)
                 while True:
                     magic, w, h, _ = struct.unpack("<4I", f.read(16))
+                    if magic == 0x52534449:  # 'IDSR': a motion sensor, and how often iOS wants it
+                        say(f"sensor {w} every {h} us")
+                        continue
                     assert magic == 0x42464449, hex(magic)  # 'IDFB'
                     px = f.read(w * h * 4)
                     with self.lock:
@@ -80,9 +86,16 @@ class Screen:
 
     def key(self, usage, down):
         """A button of the phone's side: its usage on the HID consumer page."""
+        self.send(struct.pack("<4s2I2f", b"IDKY", 0x0C | usage << 16, down, 0, 0))
+
+    def turn(self, way):
+        """Which way up the phone is: 1 portrait, 3 on its left side, 4 on its right side."""
+        self.send(struct.pack("<4sI3f", b"IDSN", 3, way, 0, 0))
+
+    def send(self, record):
         if self.sock:
             try:
-                self.sock.sendall(struct.pack("<4s2I2f", b"IDKY", usage, down, 0, 0))
+                self.sock.sendall(record)
             except OSError:
                 pass
 
@@ -148,7 +161,7 @@ def boot(n, gpu):
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
     gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA=CAMERA, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROI_CAMERA=CAMERA, ANDROI_MIC=MIC, ANDROI_HAPTIC=HAPTIC, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
@@ -208,15 +221,17 @@ class Crashes:
 CRASHES = None
 
 
-def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0, hold=0.0, key=0):
-    """A tap, or a swipe to (x1, y1) in `secs` that rests there for `hold`, or the button `key`; then the picture's
-    answer to it, until it stood still for `quiet`."""
+def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.0, hold=0.0, key=0, turn=0):
+    """A tap, or a swipe to (x1, y1) in `secs` that rests there for `hold`, or the button `key`, or a `turn` of the phone;
+    then the picture's answer to it, until it stood still for `quiet`."""
     if p.poll() is not None:
         say(f"{name}: androk ended with {p.returncode}")
         return
     was = b"".join(scr.rows(6))
     n, t0 = len(scr.changes), time.monotonic()
-    if key:
+    if turn:
+        scr.turn(turn)
+    elif key:
         scr.key(key, 1)
     else:
         scr.touch(0, x0, y0)
@@ -230,7 +245,7 @@ def step(scr, p, name, x0, y0, x1=None, y1=None, secs=0.25, quiet=3.0, limit=30.
     time.sleep(hold)
     if key:
         scr.key(key, 0)
-    else:
+    elif not turn:
         scr.touch(2, x1, y1)
     strip = []
     settle(scr, quiet, limit, strip)
@@ -360,6 +375,46 @@ class Speaker:
         self.frames, self.peak, self.volumes = 0, 0, []
 
 
+class Body:
+    """The phone's microphone and motor, as the app plays them (rust/src/sound.rs, haptics.rs): a tone of 440 Hz while
+    iOS listens, and what iOS has for the motor."""
+
+    def __init__(self):
+        self.heard = self.cycles = self.peak = 0
+        for end in ("pcm", "demand"):
+            if os.path.exists(f"{MIC}-{end}"):
+                os.remove(f"{MIC}-{end}")
+            os.mkfifo(f"{MIC}-{end}")
+        self.pcm, self.demand = (os.open(f"{MIC}-{end}", os.O_RDWR | os.O_NONBLOCK) for end in ("pcm", "demand"))
+        if os.path.exists(HAPTIC):
+            os.remove(HAPTIC)
+        self.motor = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.motor.bind(HAPTIC)
+        threading.Thread(target=self.speak, daemon=True).start()
+        threading.Thread(target=self.feel, daemon=True).start()
+
+    def speak(self):
+        tone = b"".join(struct.pack("<2h", *[round(9000 * math.sin(math.tau * 440 * i / 48000))] * 2) for i in range(4800))
+        while select.select([self.demand], [], []):
+            os.read(self.demand, 4096)
+            for i in range(0, len(tone), 1920):
+                try:
+                    self.heard += os.write(self.pcm, tone[i:i + 1920]) / 192000
+                except BlockingIOError:
+                    break
+            time.sleep(0.05)
+
+    def feel(self):
+        while b := self.motor.recv(1 << 16):
+            x = array.array("h", b[:len(b) // 2 * 2])
+            self.cycles += 1
+            self.peak = max(self.peak, max(x), -min(x))
+
+    def asked(self, name):
+        say(f"{name}: {self.heard:.1f} s from the microphone; {self.cycles} cycles for the motor, peak {self.peak} of 32767")
+        self.heard = self.cycles = self.peak = 0
+
+
 class Lenses:
     """The app's end of iOS's cameras (rust/src/camera.rs). Orange (back) or blue (front), a dark band along the
     sensor's top, and a white bar that runs to the right."""
@@ -465,7 +520,7 @@ def settings(scr, p, n):
 # Every app where a new iPhone XR has it: the first page, the second one, the dock.
 COLUMNS = (64, 159, 252, 351)
 PAGES = [["facetime calendar photos camera", "mail notes reminders clock", "news tv podcasts appstore", "maps health wallet settings"],
-         ["weather stocks findmy home", "books itunes fitness contacts", "files translate - freeform", "journal tips - -"]]
+         ["weather stocks findmy home", "books itunes fitness watch", "contacts files translate -", "freeform journal tips -"]]
 DOCK = "phone safari messages music"
 
 
@@ -509,7 +564,7 @@ def stores(scr, p, n):
     step(scr, p, f"b{n}-appstore", 351, 522, quiet=10, limit=60)
     step(scr, p, f"b{n}-appstore-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-files-page", 350, 450, 60, 450, limit=8)
-    step(scr, p, f"b{n}-files", 64, 312, quiet=6)
+    step(scr, p, f"b{n}-files", 159, 312, quiet=6)
     step(scr, p, f"b{n}-files-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-files-back", 60, 450, 350, 450, limit=8)
 
@@ -527,15 +582,15 @@ def imported(scr, p, n):
     say(f"import: {r.stdout.strip()}{r.stderr.strip()}: {answer} after {time.monotonic() - t:.1f} s")
     # iOS turns to the page of a new app by itself.
     settle(scr, 3, 10)
-    step(scr, p, f"b{n}-ipa-open", 348, 417, quiet=4, limit=15)
+    step(scr, p, f"b{n}-ipa-open", 64, 522, quiet=4, limit=15)
     step(scr, p, f"b{n}-ipa-home", 207, 892, 207, 450, 0.2, limit=8)
     step(scr, p, f"b{n}-ipa-back", 60, 450, 350, 450, quiet=3, limit=8)
 
 
 def ipas(scr, p, n):
     """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
-    the second page, from its fourth row's last place on."""
-    spot = 15
+    the second page, from its fifth row on."""
+    spot = 16
     for f in sorted(glob.glob("ipas/*.ipa")):
         name, t = os.path.basename(f)[2:-4].lower(), time.monotonic()
         r = subprocess.run(["rust/target/release/androi-ipa", f, ROOT], capture_output=True, text=True)
@@ -557,14 +612,14 @@ def ipas(scr, p, n):
 
 
 def do(scr, p, n, steps):
-    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48]", with ";" between them. Of steps in a row whose
+    """The workflow's own steps: "name x,y[>x,y] [hold=1] [limit=40] [key=48] [turn=3]", with ";" between them. Of steps in a row whose
     names begin with "?" only those up to the first with an answer are taken: places where a button may be."""
     found = False
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
         if found and name[0] == "?":
             continue
         was, changes = b"".join(scr.rows(6)), len(scr.changes)
-        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k == "key" else float(v) for k, v in (m.split("=") for m in more)})
+        step(scr, p, f"b{n}-{name.strip('?')}", *(float(v) for v in way.replace(">", ",").split(",")), **{k: int(v) if k in ("key", "turn") else float(v) for k, v in (m.split("=") for m in more)})
         found = name[0] == "?" and len(scr.changes) > changes and not same(was, b"".join(scr.rows(6)))
 
 
@@ -593,7 +648,7 @@ def main():
         p = boot(n, gpu)
         global CRASHES
         CRASHES = Crashes(os.path.join(OUT, f"boot{n}.log"))
-        speaker, lenses = Speaker(p), Lenses()
+        speaker, lenses, body = Speaker(p), Lenses(), Body()
         try:
             if not wait_ui(scr, p, t0):
                 return 1
@@ -605,6 +660,7 @@ def main():
             if os.environ.get("DO"):
                 do(scr, p, n, os.environ["DO"])
                 lenses.asked("do")
+                body.asked("do")
                 continue
             if os.environ.get("UI_TEST") == "ui-ipa":
                 ipas(scr, p, n)

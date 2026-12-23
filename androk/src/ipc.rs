@@ -1356,6 +1356,7 @@ fn run(m: &Msg) -> u64 {
         let left = [left, late.map(|t| t.saturating_duration_since(std::time::Instant::now()))].into_iter().flatten().min();
         waiting = true;
         shm::wait(&k().ports[id as usize].seq, seq, left);
+        if unsafe { shm::SIGNALLED }() { return 0x1000_4005; } // MACH_RCV_INTERRUPTED: libsystem_kernel asks again
     }
 }
 
@@ -2160,6 +2161,10 @@ fn iokit_reply(kind: Kobj, kdata: usize, id: u32, msg: &[u8]) -> Reply {
         let (node, port) = (kdata & 0xffff_ffff, id_of(me(), u32_at(msg, 28)));
         if iokit::reg()[node].cls != "IOMobileFramebufferShim" { crate::hid::set_port(node, port); }
         else if data_of(msg).get(..4) == Some(&crate::display::INFO_TYPE.to_le_bytes()) { crate::display::set_port(port); }
+    }
+    if let (Some(n), 2821 | 2828) = (node, id) {
+        let (at, size) = (get64(msg, 28), get32(msg, 40) as usize);
+        if u32_at(msg, 0) & COMPLEX != 0 && at != 0 && size <= 1 << 20 { iokit::set_properties(n, unsafe { std::slice::from_raw_parts(at as *const u8, size) }); }
     }
     // ITERS only around an iterator's own call: a user client's call can let the kernel lock go
     // (the GPU host), and a thread holding ITERS then would stop the next IOKit call, which waits
@@ -3195,5 +3200,6 @@ pub fn sem_wait(name: u32, timeout: Option<std::time::Duration>) -> u64 {
         w.fetch_add(1, AcqRel);
         shm::wait(c, 0, left);
         w.fetch_sub(1, AcqRel);
+        if unsafe { shm::SIGNALLED }() { return 14; } // KERN_ABORTED
     }
 }
