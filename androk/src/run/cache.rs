@@ -192,6 +192,28 @@ fn call_patches(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// iOS 27 has Apple's plug-in for the cameras in its cache, and dyld takes that one although Androi's (androcam/) is on the disk
+/// at the same path. Its name goes from the cache's index of paths, a trie, so that dyld finds the file.
+fn drop_camera(dir: &Path) -> Result<(), String> {
+    let header = std::fs::File::open(dir.join(main(dir))).ok().and_then(|f| mappings(&f)).ok_or("no cache header")?.0;
+    let (addr, size) = (le64(&header, 0x108), le64(&header, 0x110)); // dylibsTrieAddr, dylibsTrieSize
+    let Some(words) = words_at(dir, addr, size / 4 * 4) else { log("androk: the shared cache has no index of paths"); return Ok(()) };
+    match camera_word(&words) {
+        Some((i, new)) => { apply(dir, &[(addr + 4 * i as u64, words[i], new)], true)?; }
+        None => log("androk: no camera plug-in in the shared cache's index"), // each boot after the first
+    }
+    Ok(())
+}
+/// The word of the index that has the last letter of the plug-in's name, and the word to put there.
+fn camera_word(words: &[u32]) -> Option<(usize, u32)> {
+    const NAME: &[u8] = b"/ISP.mediacapture\0";
+    let b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let last = b.windows(NAME.len()).position(|w| w == NAME)? + NAME.len() - 2;
+    let mut w = words[last / 4].to_le_bytes();
+    w[last % 4] = b'_';
+    Some((last / 4, u32::from_le_bytes(w)))
+}
+
 /// Puts words into the cache's files, each checked against the one expected there: how many it
 /// changed, and how many it left because another word was there.
 fn apply(dir: &Path, words: &[(u64, u32, u32)], tell: bool) -> Result<(usize, usize), String> {
@@ -325,6 +347,7 @@ fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     if x1 { prepare(dir, pac, x1)?; }
     apply(dir, if x1 { &CODE_27[..] } else { &CODE[..] }, true)?;
     call_patches(dir)?;
+    if x1 { drop_camera(dir)?; }
     if !x1 { prepare(dir, pac, x1)?; }
     Ok(())
 }
@@ -480,6 +503,20 @@ fn dynamic_region(dir: &Path, hdr: &[u8], base: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_plug_in_goes_from_the_index() {
+        for pad in 0..4 {
+            let mut b = vec![b'x'; pad];
+            b.extend(b"MediaCapture/ISP.mediacapture\0\xdc\xd2\x02ssages\0\0\0\0");
+            let mut words: Vec<u32> = b.chunks_exact(4).map(|c| le32(c, 0)).collect();
+            let (i, new) = camera_word(&words).unwrap();
+            words[i] = new;
+            let after: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            assert!(after[pad..].starts_with(b"MediaCapture/ISP.mediacaptur_\0"));
+            assert_eq!(camera_word(&words), None);
+        }
+    }
 
     /// The first part of iOS 27's cache and one with stubs: a list of libraries stays as it is.
     #[test]

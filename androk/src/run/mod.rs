@@ -589,12 +589,8 @@ pub fn run(o: Options) -> Result<(), String> {
     let mut env = o.env.clone();
     if unsafe { OSLOG } && !env.iter().any(|e| e.starts_with("OS_ACTIVITY_DT_MODE=")) { env.push("OS_ACTIVITY_DT_MODE=1".into()); }
     if unsafe { OSLOG_DEBUG } { env.push("OS_ACTIVITY_MODE=debug".into()); }
-    // iOS 27 has Apple's plug-in for the cameras in its shared cache, which comes before a file at the same path: dyld looks for
-    // Androi's (androcam/, installed by rust/src/ios.rs) in a folder of its own first.
-    if o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured")) && o.root.join("System/Library/Androi/ISP.mediacapture").exists() {
-        env.push("DYLD_LIBRARY_PATH=/System/Library/Androi".into());
-        if unsafe { OSLOG_DEBUG } { env.push("DYLD_PRINT_SEARCHING=1".into()); }
-    }
+    // Which plug-in for the cameras dyld takes (cache.rs, drop_camera).
+    if unsafe { OSLOG_DEBUG } && o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured")) { env.push("DYLD_PRINT_SEARCHING=1".into()); }
     // Drawn on the CPU, Core Animation's asynchronous layers can stall or abort backboardd (iDroid's Kernel.java).
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());

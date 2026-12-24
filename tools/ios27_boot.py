@@ -94,7 +94,7 @@ for d, dirs, files in os.walk(root + "/System/Library"):
     for n in dirs + files:
         if re.search(r"\.(mlmodelc|espresso\.net|bnns|e5|mlasset)$", n) or re.search("spatialphoto", n, re.I):
             print("model", os.path.join(d, n)[len(root):])
-print("camera plug-in:", os.path.exists(root + "/System/Library/Androi/ISP.mediacapture"))
+print("camera plug-in:", os.path.exists(root + "/System/Library/MediaCapture/ISP.mediacapture"))
 # How far iOS came with the models it downloads: a sealed image each, which it has to mount.
 assets = root + "/private/var/MobileAsset/AssetsV2"
 for d, dirs, files in os.walk(assets):

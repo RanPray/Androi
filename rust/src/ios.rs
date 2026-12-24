@@ -433,8 +433,8 @@ fn install_drivers(root: &std::path::Path) {
     let ios18 = build(root) == "22H124";
     for (rel, bytes) in DRIVERS.iter().chain([&LSREBUILD]) {
         if !ios18 && rel.ends_with("ShutterLiquid.metallib") { continue; } // in place of 18.7.2's own shaders
-        // The same plug-in under the name iOS 27 looks for, in the folder where androk (run/mod.rs) has dyld look first.
-        let rel = if ios18 { rel.to_string() } else { rel.replace("MediaCapture/H16ISP.mediacapture", "Androi/ISP.mediacapture") };
+        // The same plug-in under the name iOS 27 looks for.
+        let rel = if ios18 { rel.to_string() } else { rel.replace("H16ISP.mediacapture", "ISP.mediacapture") };
         let p = root.join(&rel);
         if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
         let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();
