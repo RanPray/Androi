@@ -49,11 +49,13 @@ itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still check
 | Phone | Chip | RAM | Expected |
 | --- | --- | --- | --- |
 | Poco F7 | Snapdragon 8s Gen 4 | 12 GB | Native, all green |
+| Oppo Reno 14 F | Snapdragon 6 Gen 1 | 12 GB | Native, no PAC |
 | Poco F5 | Snapdragon 7+ Gen 2 | 8 GB | Native, all green |
 | Redmi Note 12 | Snapdragon 685/680 | 4–8 GB | Cannot run iOS yet |
 | Poco F1 | Snapdragon 845 | 6 GB | Native |
 
-Only the Poco F7 is a full test result: iOS runs there. On the Poco F5 the check is green, the preparation took
+The Poco F7 is a full test result: iOS runs there at about 120 fps. On the Oppo Reno 14 F it reaches the Home Screen, with
+up to 40 fps and drops to about 10. On the Poco F5 the check is green, the preparation took
 454 s and iOS starts; its Home Screen is not confirmed yet. The others follow from the rules above.
 
 ## Not supported

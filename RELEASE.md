@@ -22,6 +22,13 @@
 - iOS used more and more memory while it ran.
 - Less work for the CPU, so fewer drops in frame rate.
 
+### Tested phones
+
+| Phone | Chip | Frame rate |
+| --- | --- | --- |
+| Poco F7 | Snapdragon 8s Gen 4 | about 120 fps |
+| Oppo Reno 14 F | Snapdragon 6 Gen 1 | up to 40 fps, with drops to about 10 |
+
 ### Known issues
 
 - The YouTube app opens, but its videos load forever. YouTube's website in Safari works.
@@ -32,7 +39,7 @@
 - The Weather and News widgets stay empty.
 - No Bluetooth, calls or SMS in iOS.
 - Import IPA only takes apps that are not encrypted.
-- Tested mostly on the Poco F7. Other phones may have more problems, above all without an Adreno GPU.
+- Other phones may have more problems, above all without an Adreno GPU.
 
 ### Install
 
