@@ -1482,7 +1482,7 @@ fn ask(reply: u32, dest: u32, id: u32, msg: &[u8]) {
 }
 fn whose(port: u32) -> String {
     let t = k().ports[port as usize].recv_task;
-    if t < 0 { return "nobody".into(); }
+    if t < 0 { return holder(port); }
     let t = &k().tasks[t as usize];
     format!("{} [{}]", exe(t).unwrap_or_default().rsplit('/').next().unwrap_or_default(), t.pid)
 }

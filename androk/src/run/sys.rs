@@ -2146,7 +2146,7 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             if arg != 0 { let len = unsafe { *((arg + 16) as *const u64) }; put(arg + 24, len)?; }
             ok(0)
         }
-        44 | 76 => ok(0), // F_RDADVISE, F_SINGLE_WRITER: hints
+        44 | 68 | 76 => ok(0), // F_RDADVISE, F_SETSTATICCONTENT (CoreMedia's caches), F_SINGLE_WRITER: hints
         45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
