@@ -1,5 +1,6 @@
 # The code of functions in a dyld shared cache, with the names of what they call.
 # func.py <cache dir> <most instructions> <part of a symbol>...
+# An address (0x...) in the place of a symbol: only the name of the function that it is in.
 import glob, mmap, os, struct, subprocess, sys, tempfile
 import re
 folder, most = sys.argv[1], int(sys.argv[2])
@@ -30,6 +31,10 @@ places = sorted(known)
 import bisect
 found = set()
 for q in want:
+    if q.startswith(b"0x"):
+        i = bisect.bisect_right(places, int(q, 16)) - 1
+        if i >= 0: print(q.decode(), name(known[places[i]]), "+", hex(int(q, 16) - places[i]))
+        continue
     i = text.find(q)
     while i >= 0: found.add(text.rfind(b"\0", 0, i) + 1); i = text.find(q, i + 1)
 def string(a):

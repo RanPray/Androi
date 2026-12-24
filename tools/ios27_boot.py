@@ -10,7 +10,7 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import subprocess
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras
@@ -83,10 +83,24 @@ ui.stop(p)
 # What iOS 27 has for depth in wallpapers: its feature switches, and the models that are on the system image.
 import glob, plistlib, re
 root = sys.argv[2]
+FUNC = [sys.executable, os.path.dirname(os.path.abspath(__file__)) + "/re/func.py", root + "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"]
+# Where the threads stood of programs that iOS ended as they took too long, and what reads the clock.
+late, stands = [], {}
+for l in open(ui.OUT + "/boot1.log", errors="replace"):
+    if (g := re.match(r"\[\d+\] androk: terminate pid (\d+) .*code 0x8badf00d", l)): late.append(g[1])
+    if (g := re.match(r"\[(\d+)\] androk:   ?(thread|guest call) ", l)) and g[1] in late[:4]: stands.setdefault(g[1], []).append(l.strip())
+at = sorted({a for ls in stands.values() for l in ls for a in re.findall(r"0x[0-9a-f]{9}\b", l)})
+with open(sys.argv[3] + "/late.txt", "w") as f:
+    names = subprocess.run(FUNC + ["1"] + at, capture_output=True, text=True, timeout=300).stdout if at else ""
+    called = dict(l.split(" ", 1) for l in names.splitlines() if " " in l)
+    for ls in stands.values():
+        for l in ls: f.write(re.sub(r"0x[0-9a-f]{9}\b", lambda g: f"\n    {g[0]} {called.get(g[0], '')}", l) + "\n")
+        f.write("\n")
+    f.flush()
+    subprocess.run(FUNC + ["120", "_mach_continuous_time", "_mach_absolute_time", "_mach_approximate_time", "_mach_boottime", "_clock_gettime"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
 # Why the camera asks our stream for masks of what is in the picture: the code that decides it.
 with open(sys.argv[3] + "/camera-code.txt", "w") as f:
-    subprocess.run([sys.executable, os.path.dirname(os.path.abspath(__file__)) + "/re/func.py", root + "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
-                    "9000", "_csp_configureMultiStreamCameraNode", "BWMultiStreamCameraSourceNode _updateOutputsStorage",
+    subprocess.run(FUNC + ["9000", "_csp_configureMultiStreamCameraNode", "BWMultiStreamCameraSourceNode _updateOutputsStorage",
                     "FigCaptureCameraSourcePipeline _buildMultiStreamCameraSourcePipeline"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
 # What the camera profile switches on: only the plain values, for all lenses and for the back camera.
 plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}

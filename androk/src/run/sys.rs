@@ -1658,6 +1658,12 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             let pid = a[0] as i32;
             if n == 520 && pid > 0 && pid != unsafe { libc::getpid() } {
                 log(&format!("androk: terminate pid {pid} (namespace {}, code {:#x}): {why}", a[1], a[2]));
+                // One that took too long (a watchdog's 0x8badf00d) says where each of its threads stands. The first few do.
+                static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if a[2] == 0x8bad_f00d && TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+                    super::dump_threads(pid);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
                 return host(unsafe { libc::kill(pid, libc::SIGKILL) } as i64);
             }
             log(&format!("androk: guest aborted (namespace {}, code {:#x}): {why} [{at}]", a[if n == 521 { 0 } else { 1 }], a[if n == 521 { 1 } else { 2 }]));
