@@ -140,7 +140,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 23] = [
+const CODE_27: [(u64, u32, u32); 24] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -159,6 +159,9 @@ const CODE_27: [(u64, u32, u32); 23] = [
     // CMCapture, PrewarmThreadSafeSBPs: cameracaptured made the shaders of Apple's image processors at each start, a minute's work for
     // the GPU that nothing here uses. It returns at once. After iDroid's cache.go.
     (0x1_b074_ed18, 0xd503_237f, 0xd65f_03c0),
+    // CMCapture, _csp_configureMultiStreamCameraNode: the camera's stream was asked for masks of people, skin and sky, which only
+    // Apple's image processor makes; Androi's stream has none and the camera stayed black. setWithArray: gets nil: no masks.
+    (0x1_b046_6428, 0xaa14_03e2, 0xaa1f_03e2),
     // SpringBoard, -[SBRecordingIndicatorSettings usesSecureIndicatorLayer]: NO, so the camera's and the microphone's dot is a plain layer.
     // A phone of this kind has its exclaves draw it; without them QuartzCore ended SpringBoard ("Invalid indicator name Camera").
     (0x2_2872_aaac, 0xb024_fd08, 0x5280_0000),
