@@ -37,7 +37,7 @@ CAMERA = os.path.abspath(os.path.join(OUT, "camera.sock"))
 MIC = os.path.abspath(os.path.join(OUT, "mic"))
 HAPTIC = os.path.abspath(os.path.join(OUT, "haptic.sock"))
 W, H = 414.0, 896.0  # the XR's points: steps give positions in these
-BOOT_S = 240
+BOOT_S = 420  # with 1.9 GB of memory the Lock Screen takes 205 to 240 s
 
 
 class Screen:
