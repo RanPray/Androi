@@ -258,6 +258,11 @@ pub fn frame() {
     set_nice(FRAME_NICE);
     if let Err(e) = fast_core() { log(&format!("androk: this kernel has no floor for the screen's threads: {e}")); }
 }
+/// This thread hears from the GPU what is done, and the next frame waits for that: at an ordinary priority iOS 27's many programs
+/// kept it from a CPU for up to 40 ms on the Poco F7. A widget's or a daemon's stays with its program.
+pub fn hears_the_gpu() {
+    if !FRAME.with(|f| f.get()) && NICE_BASE.load(Relaxed) == 0 { frame(); }
+}
 /// Asks the scheduler to run this thread where it is fast (a utilization floor, of 1024). A phone whose power
 /// service takes no performance hints (Poco F5) leaves the screen's threads on a small core when all are busy.
 /// 700 is about what a Pixel's gives them while frames run long (reims' frame_hint.hpp); all of a CPU would only heat.

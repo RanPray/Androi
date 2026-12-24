@@ -377,6 +377,8 @@ pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u
             if c.window != 0 { unsafe { libc::mmap((c.window + inp[0]) as _, size as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) }; }
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if sel == SEL_WAIT_COMPLETIONS { crate::run::thread::hears_the_gpu(); }
     let (fd, generation) = take(d).ok_or(NOT_READY)?;
     let rq = request(METHOD, 0, 0, sel, inp.len(), out.len(), struct_in.len(), struct_out_max, inp);
     let r = exchange(fd, &rq, struct_in);
