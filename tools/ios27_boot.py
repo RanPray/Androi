@@ -12,6 +12,8 @@ os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
+import subprocess
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
@@ -92,6 +94,7 @@ for d, dirs, files in os.walk(root + "/System/Library"):
     for n in dirs + files:
         if re.search(r"\.(mlmodelc|espresso\.net|bnns|e5|mlasset)$", n) or re.search("spatialphoto", n, re.I):
             print("model", os.path.join(d, n)[len(root):])
+print("camera plug-in:", os.path.exists(root + "/System/Library/Androi/ISP.mediacapture"))
 # How far iOS came with the models it downloads: a sealed image each, which it has to mount.
 assets = root + "/private/var/MobileAsset/AssetsV2"
 for d, dirs, files in os.walk(assets):
