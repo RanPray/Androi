@@ -51,7 +51,7 @@ What is open: `docs/roadmap.md`. The owner decides versions, Releases and pushes
 ## Reading a phone log
 
 The app's "Share logs" gives a ZIP. Inside, `androk.log` has every guest process:
-- `[pid] androk 0.2.0: <path>` names the process.
+- `[pid] androk 0.3.0: <path>` names the process.
 - `[pid]   stderr: ...` lines are the os_log of the processes listed in `ANDROK_OSLOG_FOR` (set in `rust/src/ios.rs`).
 - `androk: guest crashed: signal N at pc ...` plus registers and `frames:`.
 - `ANDROK_DUMP_FOR=SpringBoard:90` dumps every thread after 90 s (`guest call N` = last syscall).

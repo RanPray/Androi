@@ -15,7 +15,7 @@
 
 ## More firmware (in 0.3)
 
-0.2 is for fixes alone: Import IPSW refuses iOS 27.3 there (`matching` in `rust/src/firmware.rs`, which 0.3 opens again).
+0.2 refuses iOS 27.3. Import IPSW takes it again since the work on 0.3 began; it has not run on a phone yet.
 
 iOS 27 comes beside iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
 

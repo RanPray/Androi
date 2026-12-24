@@ -31,8 +31,8 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, Wind
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-/// Cargo's 0.2.0 as people read it: 0.2 (as `versionName` in app/build.gradle).
-/// The commit an APK of GitHub Actions was built from, its first seven digits: all are 0.2 until the owner says so.
+/// Cargo's 0.3.0 as people read it: 0.3 (as `versionName` in app/build.gradle).
+/// The commit an APK of GitHub Actions was built from, its first seven digits: all are 0.3 until the owner says so.
 pub fn build() -> &'static str { option_env!("GITHUB_SHA").and_then(|s| s.get(..7)).unwrap_or("local") }
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
 
