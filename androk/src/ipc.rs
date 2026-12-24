@@ -1294,11 +1294,12 @@ fn may_adopt() -> bool {
 }
 fn recv_port() -> u32 { let id = new_id(Kobj::None, 0, me() as i32); name_in(me(), id) }
 
-/// An mk_timer's expiry: the 48-byte message (header and 3 unused words) on its port.
+/// An mk_timer's expiry: the 48-byte message (header and 3 unused words) on its port; one that was not read
+/// yet stands for all after it, as XNU's (a run loop arms its timers in each of its modes, and runs in one).
 pub fn timer_fire(name: u32) {
     let _g = lock();
     let id = id_of(me(), name);
-    if id == 0 || k().ports[id as usize].kobj != Kobj::None { return; }
+    if id == 0 || k().ports[id as usize].kobj != Kobj::None || k().ports[id as usize].count > 0 { return; }
     let mut msg = vec![0u8; 48];
     msg[..24].copy_from_slice(bytemuck(&[0u32, 48, 0, id, 0, 0]));
     enqueue_from(id, msg, -1);

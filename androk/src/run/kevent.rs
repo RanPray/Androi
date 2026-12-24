@@ -96,6 +96,63 @@ struct State {
     serving: HashMap<i64, u32>,
     owners: HashMap<i64, u32>,
     sync_ipc: HashMap<(i64, u64), SyncIpcKnote>,
+    /// The kqueues something else waits for (another kqueue, poll, select), and whether their
+    /// descriptor is readable now: while an event of theirs is ready (`tell`).
+    nested: HashMap<i64, bool>,
+    nester: bool,
+}
+
+/// The descriptor of a new kqueue.
+pub fn queue() -> i64 {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as i64;
+    if fd >= 0 { state().get_or_insert_with(State::default).kqs.insert(fd, Vec::new()); }
+    fd
+}
+
+/// Something will wait for these descriptors: those that are kqueues are readable from now on while they have
+/// an event. YouTube's network code waits so for its own queue; its events never came.
+/// shortcut: a dup of a kqueue's descriptor is not known as one, until a program is seen that polls a dup.
+pub fn waited(fds: impl IntoIterator<Item = i32>) {
+    let mut g = state();
+    let Some(s) = g.as_mut().filter(|s| !s.kqs.is_empty()) else { return };
+    for fd in fds { nest(s, fd as i64); }
+}
+fn nest(s: &mut State, kq: i64) {
+    if kq < 0 || !s.kqs.contains_key(&kq) { return; }
+    if !s.nester { s.nester = std::thread::Builder::new().stack_size(128 << 10).spawn(nester).is_ok(); }
+    let new = !s.nested.contains_key(&kq);
+    if new {
+        s.nested.insert(kq, false);
+        log(&format!("androk: kqueue {kq:#x} is waited for through its descriptor"));
+    }
+    if tell(s, kq) || new { wake(); } // the thread watches this one too
+}
+/// Makes a nested kqueue's descriptor readable or not, as its events are. Whether that changed.
+fn tell(s: &mut State, kq: i64) -> bool {
+    let Some(&was) = s.nested.get(&kq) else { return false };
+    refresh(s, kq);
+    let now = Instant::now();
+    let is = s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some()));
+    if is == was { return false; }
+    unsafe { if is { libc::eventfd_write(kq as i32, 1) } else { libc::eventfd_read(kq as i32, &mut 0) } };
+    s.nested.insert(kq, is);
+    true
+}
+/// The thread that watches the nested kqueues.
+fn nester() {
+    let mut quiet = 0;
+    loop {
+        let seen = crate::ipc::events().load(Acquire);
+        let mut g = state();
+        let Some(s) = g.as_mut() else { return };
+        let kqs: Vec<i64> = s.nested.keys().copied().collect();
+        for kq in kqs { tell(s, kq); }
+        // One that has an event waits for its reader, who says so (`kevent`).
+        let wait = wait_on(s.nested.iter().filter(|(_, told)| !**told).filter_map(|(kq, _)| s.kqs.get(kq)), false, quiet);
+        drop(g);
+        sleep(seen, wait);
+        quiet = if crate::ipc::events().load(Acquire) == seen { quiet + 1 } else { 0 };
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -381,6 +438,8 @@ pub fn closed(fd: i32) {
     if let Some(s) = state().as_mut() { drop_fd(s, fd); }
 }
 fn drop_fd(s: &mut State, fd: i32) {
+    // Of a closed kqueue nothing stays, or the next one of its number would have its events.
+    if fd >= 0 { s.kqs.remove(&(fd as i64)); s.nested.remove(&(fd as i64)); }
     for list in s.kqs.values_mut() { list.retain(|k| !(matches!(k.ev.filter, READ | WRITE | SOCK | VNODE) && k.ev.ident == fd as u64)); }
 }
 
@@ -477,6 +536,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
 
 /// Applies one change; the error code (0 for none).
 fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
+    if e.filter == READ && e.flags & EV_ADD != 0 && e.ident as i64 != kq { nest(s, e.ident as i64); }
     let file = if e.filter == VNODE && e.flags & EV_ADD != 0 { watch(s, e.ident as i32, e.fflags) } else { None };
     let list = s.kqs.entry(kq).or_default();
     let same = |k: &Knote| k.ev.ident == e.ident && k.ev.filter == e.filter && (e.flags & EV_UDATA_SPECIFIC == 0 || k.ev.udata == e.udata);
@@ -756,8 +816,9 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
             return Err(err);
         }
     }
+    let told = tell(g.as_mut().unwrap(), kq);
     drop(g);
-    if look { wake(); }
+    if look || told { wake(); }
     if n == 375 {
         // As XNU's kevent_internal: with KEVENT_FLAG_ERROR_EVENTS (libdispatch's flush, 0x403) only
         // change errors come back; without it and with events and room asked for (the workloop's
@@ -786,6 +847,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
         let got = collect(g.as_mut().unwrap(), kq, room as usize, &mut buf, &mut left, false);
+        if tell(g.as_mut().unwrap(), kq) { wake(); }
         if !got.is_empty() {
             for (i, (e, _)) in got.iter().enumerate() { write(n, a[3] + i as u64 * size, e); }
             if n == 374 && a[6] != 0 { unsafe { *(a[6] as *mut u64) = left }; }
@@ -968,6 +1030,40 @@ mod proc_tests {
 #[cfg(test)]
 mod workloop_tests {
     use super::*;
+
+    #[test]
+    fn a_kqueue_can_be_waited_for() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let (inner, outer) = (queue(), queue());
+        let mut out = [0u64; 9];
+        // kevent_qos(kq, changes, how many, events, room, ..); `at`: a time limit is kevent's alone.
+        let add = |kq: i64, e: Ev| { let mut b = [0u64; 9]; write(374, b.as_mut_ptr() as u64, &e); assert_eq!(kevent(374, [kq as u64, b.as_ptr() as u64, 1, 0, 0, 0, 0, 0]), Ok(0)); };
+        let mut wait = |kq: i64, ms: i64| { let t = [0, ms * 1_000_000]; kevent(363, [kq as u64, 0, 0, out.as_mut_ptr() as u64, 1, t.as_ptr() as u64, 0, 0]).map(|n| (n, out[0])) };
+        let readable = || { waited([inner as i32]); unsafe { libc::poll(&mut libc::pollfd { fd: inner as i32, events: libc::POLLIN, revents: 0 }, 1, 0) } };
+        let poke = move || add(inner, Ev { ident: 1, filter: USER, fflags: 0x0100_0000, ..Ev::default() });
+        add(inner, Ev { ident: 1, filter: USER, flags: EV_ADD | EV_CLEAR, ..Ev::default() });
+        add(outer, Ev { ident: inner as u64, filter: READ, flags: EV_ADD, ..Ev::default() });
+        for _ in 0..3 {
+            assert_eq!(wait(outer, 0).map(|r| r.0), Ok(0));
+            let t = Instant::now();
+            let other = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(30)); poke() });
+            assert_eq!(wait(outer, 5000), Ok((1, inner as u64)));
+            assert!(t.elapsed() < Duration::from_secs(1));
+            other.join().unwrap();
+            assert_eq!((wait(outer, 0), readable()), (Ok((1, inner as u64)), 1)); // until it is read
+            assert_eq!(wait(inner, 0), Ok((1, 1)));
+            assert_eq!(readable(), 0);
+        }
+        // A timer of the inner one, which nobody announces.
+        add(inner, Ev { ident: 7, filter: TIMER, flags: EV_ADD | 0x10, data: 30, ..Ev::default() });
+        assert_eq!(wait(outer, 5000), Ok((1, inner as u64)));
+        // Closed: its number begins anew.
+        closed(inner as i32);
+        assert!(!state().as_ref().unwrap().kqs.contains_key(&inner));
+        closed(outer as i32);
+        unsafe { libc::close(inner as i32); libc::close(outer as i32); }
+    }
 
     #[test]
     fn a_user_event_added_with_its_trigger_fires_once() {

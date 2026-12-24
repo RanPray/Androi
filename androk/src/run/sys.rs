@@ -605,6 +605,11 @@ fn timer_arm(name: u32, deadline: u64) {
     t.1.insert(name, deadline);
     if sooner { TIMER_SET.notify_one(); }
 }
+/// The descriptors in an fd_set (`n`: the highest and one).
+fn read_set(n: u64, set: u64) -> impl Iterator<Item = i32> {
+    (0..if set == 0 { 0 } else { n.min(1024) }).filter(move |i| unsafe { *((set + i / 8) as *const u8) } >> (i % 8) & 1 != 0).map(|i| i as i32)
+}
+
 fn timer_cancel(name: u32) { TIMERS.lock().unwrap().1.remove(&name); }
 
 fn timer_thread() {
@@ -1577,7 +1582,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         361 => ok(super::thread::terminate(a)?),
         367 => ok(0), // workq_open
         // kqueue, guarded_kqueue_np: a host fd stands for the queue.
-        362 | 443 => host(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) } as i64),
+        362 | 443 => host(super::kevent::queue()),
         363 | 369 | 374 | 375 => ok(super::kevent::kevent(n, a)?),
         368 => ok(super::thread::workq(a)?),
         372 => ok(unsafe { libc::gettid() } as u64),
@@ -1737,8 +1742,12 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         }
         540 | 542 => host(unsafe { libc::preadv(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
         541 | 543 => host(unsafe { libc::pwritev(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
-        230 | 417 => host(unsafe { libc::poll(a[0] as *mut libc::pollfd, a[1] as _, a[2] as i32) } as i64), // same bits below 0x40
+        230 | 417 => {
+            if a[0] != 0 && a[1] <= 65536 { super::kevent::waited((0..a[1]).map(|i| unsafe { *((a[0] + i * 8) as *const i32) })); }
+            host(unsafe { libc::poll(a[0] as *mut libc::pollfd, a[1] as _, a[2] as i32) } as i64) // same bits below 0x40
+        }
         93 | 407 => { // select: XNU's timeval is {i64 sec, i32 usec}
+            super::kevent::waited(read_set(a[0], a[1]));
             let mut tv = libc::timeval { tv_sec: 0, tv_usec: 0 };
             let t = if a[4] == 0 { std::ptr::null_mut() } else {
                 unsafe { tv.tv_sec = *(a[4] as *const i64); tv.tv_usec = *((a[4] + 8) as *const i32) as i64; }
@@ -1747,7 +1756,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             host(unsafe { libc::select(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, t) } as i64)
         }
         // pselect: shortcut: the signal mask is not applied, as no signals are delivered yet.
-        394 | 395 => host(unsafe { libc::pselect(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, a[4] as *const libc::timespec, std::ptr::null()) } as i64),
+        394 | 395 => { super::kevent::waited(read_set(a[0], a[1])); host(unsafe { libc::pselect(a[0] as i32, a[1] as _, a[2] as _, a[3] as _, a[4] as *const libc::timespec, std::ptr::null()) } as i64) }
         106 => { let r = crate::net::listen(fd, a[1] as i32); super::kevent::wake(); ok(r?) }
         134 => host(unsafe { libc::shutdown(fd, a[1] as i32) } as i64),
         135 => {
