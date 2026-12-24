@@ -35,6 +35,23 @@ for q in want:
 def string(a):
     s = read(a, 80).split(b"\0")[0]
     return s.decode() if len(s) > 2 and all(32 <= c < 127 for c in s) else None
+def pointer(a):
+    b = read(a, 8)
+    return (struct.unpack("<Q", b)[0] & 0x3ffffffff) + 0x180000000 if len(b) == 8 else 0
+def constant(a, deep=2):  # a string, a CFString, or a pointer to one
+    if not a or deep < 0: return None
+    return string(a) or string(pointer(a + 16)) or constant(pointer(a), deep - 1)
+def selector(a):  # an Objective-C message stub: adrp x1, then add or ldr x1
+    b = read(a, 16)
+    w = struct.unpack("<4I", b) if len(b) == 16 else ()
+    for i, x in enumerate(w[:2]):
+        if x & 0x9f00001f != 0x90000001: continue
+        far = (x >> 5 & 0x7ffff) << 2 | x >> 29 & 3
+        page = (a + 4 * i & ~0xfff) + ((far - (1 << 21) if far >> 20 else far) << 12)
+        for y in w[i + 1:]:
+            if y & 0xffc003ff == 0x91000021: return "SEL " + (string(page + (y >> 10 & 0xfff)) or "?")
+            if y & 0xffc003ff == 0xf9400021: return "SEL " + (string(pointer(page + ((y >> 10 & 0xfff) << 3))) or "?")
+    return ""
 for a in [v for v in places if known[v] in found]:
     n = places[bisect.bisect_right(places, a)] - a
     print("==", hex(a), name(known[a]), n // 4)
@@ -49,8 +66,10 @@ for a in [v for v in places if known[v] in found]:
         more, here = "", int(p[0][:-1], 16)  # objdump thinks that the function begins at 0
         if op[:2] in ("b", "bl", "b.", "cb", "tb") and (g := re.search(r"0x([0-9a-f]+)( <.*>)?$", args)):
             v = a + int(g[1], 16) & (1 << 64) - 1
-            args = args[:g.start()] + hex(v); more = name(known[v]) if v in known else ""
+            args = args[:g.start()] + hex(v); more = name(known[v]) if v in known else selector(v) if op == "bl" else ""
         if op == "adrp": page[args.split(",")[0]] = int(args.split(",")[1].split()[0], 16) - (here & ~0xfff) + (a + here & ~0xfff)
         if (g := re.match(r"(x\d+), (x\d+), #0x([0-9a-f]+)$", args)) and op == "add" and g[2] in page:
-            v = page[g[2]] + int(g[3], 16); more = string(v) or string((struct.unpack("<Q", read(v + 16, 8).ljust(8, b"\0"))[0] & 0x3ffffffff) + 0x180000000) or hex(v)
+            v = page[g[2]] + int(g[3], 16); more = constant(v, 0) or hex(v)
+        if op == "ldr" and (g := re.match(r"x\d+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]$", args)) and g[1] in page:
+            more = constant(pointer(page[g[1]] + int(g[2], 0))) or ""
         print(hex(a + here), op, args, more)
