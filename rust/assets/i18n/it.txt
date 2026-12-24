@@ -34,7 +34,8 @@ Meno punti ingrandiscono l’interfaccia.
 Qualità dell’immagine
 Meno pixel sono meno lavoro e meno calore.
 iOS la mostra vicino alla fotocamera.
-2× · senza sfocatura
+senza sfocatura
+senza Liquid Glass
 Con le attività in tempo reale
 Largo {} pt
 Barra di navigazione Android

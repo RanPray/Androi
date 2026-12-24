@@ -289,11 +289,16 @@ impl Pick {
         Pick::Firmware => firmware::ALL.iter().position(|f| f.build == firmware::current().build).unwrap_or(0), Pick::Ipa => usize::MAX } }
     /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
     fn choices(self) -> Vec<(usize, String, String)> {
-        let pixels = |q, p| { let (w, h, scale) = crate::ios::sizes(q, p); format!("{}×{}", w * scale, h * scale) };
+        let pixels = |q, p| { let (w, h, half) = crate::ios::sizes(q, p); format!("{}×{}", w * half / 2, h * half / 2) };
         let q = crate::ios::quality();
         match self {
             Pick::Size => crate::ios::POINTS.iter().map(|&p| (p, if p == 0 { format!("{} · {} pt", tr("Auto"), crate::ios::sizes(q, 0).0) } else { format!("{p} pt wide") }, pixels(q, p))).collect(),
-            Pick::Quality => ["2× · no blur", "2×", "3×"].iter().enumerate().map(|(i, l)| (i, l.to_string(), pixels(i, crate::ios::points()))).collect(),
+            Pick::Quality => crate::ios::SHARPEST.iter().map(|&i| {
+                let (half, plain) = crate::ios::QUALITY[i];
+                // Reduce Transparency: iOS 18 has blurs to lose, the later ones their glass (those with an island of their own).
+                let less = if !plain { String::new() } else { format!(" · {}", tr(if firmware::current().island { "no liquid glass" } else { "no blur" })) };
+                (i, format!("{}×{less}", crate::ios::scale_name(half)), pixels(i, crate::ios::points()))
+            }).collect(),
             Pick::Island => ["Off", "With Live Activities", "Always"].iter().enumerate().map(|(i, l)| (i, l.to_string(), String::new())).collect(),
             Pick::Firmware | Pick::Ipa => firmware::ALL.iter().enumerate().filter(|(_, f)| f.prepared() || self == Pick::Firmware && State::load(f) != State::None)
                 .map(|(i, f)| (i, f.name(), f.device.to_string())).collect(),

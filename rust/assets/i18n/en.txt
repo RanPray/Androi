@@ -34,7 +34,8 @@ Fewer points enlarge the interface.
 Rendering quality
 Fewer pixels are less work and less heat.
 iOS shows it at the camera.
-2× · no blur
+no blur
+no liquid glass
 With Live Activities
 {} pt wide
 Android navigation bar

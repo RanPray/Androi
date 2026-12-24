@@ -34,7 +34,8 @@ Menos puntos agrandan la interfaz.
 Calidad de imagen
 Menos píxeles son menos trabajo y menos calor.
 iOS la muestra junto a la cámara.
-2× · sin desenfoque
+sin desenfoque
+sin Liquid Glass
 Con Actividades en Vivo
 {} pt de ancho
 Barra de navegación de Android

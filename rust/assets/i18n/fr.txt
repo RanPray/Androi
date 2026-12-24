@@ -34,7 +34,8 @@ Moins de points agrandissent l’interface.
 Qualité d’image
 Moins de pixels : moins de travail et de chaleur.
 iOS l’affiche près de l’appareil photo.
-2× · sans flou
+sans flou
+sans Liquid Glass
 Avec les activités en direct
 {} pt de large
 Barre de navigation Android

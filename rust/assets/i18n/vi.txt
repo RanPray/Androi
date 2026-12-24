@@ -34,7 +34,8 @@ Cỡ giao diện
 Chất lượng hình
 Ít điểm ảnh hơn thì nhẹ và mát hơn.
 iOS hiển thị nó ở chỗ camera.
-2× · không làm mờ
+không làm mờ
+không Liquid Glass
 Khi có Hoạt động trực tiếp
 Rộng {} pt
 Thanh điều hướng Android

@@ -198,7 +198,9 @@ impl Builder {
         match name.as_str() {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
-                props.set("display-scale", u32d(crate::display::screen().scale));
+                // Twice the scale: MobileGestalt takes half of it (run/cache.rs), so that 1.5 can be told.
+                let half = crate::display::screen().half;
+                props.set("display-scale", u32d(if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) { half.div_ceil(2) } else { half }));
                 // iBoot puts them here. Without them libMobileGestalt waits without end for a card that has the address: mediaremoted
                 // hung so, and SpringBoard with it once Control Center or the volume asked it something.
                 for (i, k) in ["mac-address-wifi0", "mac-address-bluetooth0", "mac-address-ethernet0"].into_iter().enumerate() {

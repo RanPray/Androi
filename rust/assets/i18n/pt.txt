@@ -34,7 +34,8 @@ Menos pontos aumentam a interface.
 Qualidade de imagem
 Menos pixels dão menos trabalho e menos calor.
 O iOS a mostra junto à câmera.
-2× · sem desfoque
+sem desfoque
+sem Liquid Glass
 Com Atividades ao Vivo
 {} pt de largura
 Barra de navegação do Android

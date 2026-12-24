@@ -34,7 +34,8 @@ Weniger Punkte vergrößern die Oberfläche.
 Bildqualität
 Weniger Pixel: weniger Arbeit, weniger Wärme.
 iOS zeigt sie an der Kamera.
-2× · ohne Unschärfe
+ohne Unschärfe
+ohne Liquid Glass
 Mit Live-Aktivitäten
 {} pt breit
 Android-Navigationsleiste

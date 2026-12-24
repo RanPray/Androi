@@ -8,7 +8,7 @@ import signal
 import sys
 import time
 
-os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
+os.environ.setdefault("ANDROI_SCREEN", "402x874@1 island")  # this round: one pixel a point
 os.environ.setdefault("ANDROI_HZ", "120")  # as a phone that can
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
@@ -20,6 +20,60 @@ import ui_test as ui
 os.environ["ANDROI_SYSTEM_ENV"] = ui.app_const("ENV_27") + ";CA_PRINT_FRAME_RATE_ARBITRATION=1"
 
 os.makedirs(ui.OUT, exist_ok=True)
+
+
+def scale_reader():
+    """Where MobileGestalt reads the device tree's display-scale: a few instructions, for androk's patch (cache.rs)."""
+    import glob, struct
+    parts, base = [], 0x180000000
+    for f in glob.glob(sys.argv[2] + "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e_x1*"):
+        with open(f, "rb") as h:
+            head = h.read(24)
+            if head[:6] != b"dyld_v" or f.endswith((".symbols", ".atlas")): continue
+            at, n = struct.unpack("<II", head[16:24]); h.seek(at)
+            parts += [(f,) + struct.unpack("<QQQII", h.read(32)) for _ in range(n)]
+    def read(at, n):
+        for f, a, z, o, _, _ in parts:
+            if a <= at < a + z:
+                with open(f, "rb") as h: h.seek(o + at - a); return h.read(min(n, a + z - at))
+        return b""
+    text, start = read(0x1afc34000, 1 << 20), 0x1afc34000
+    out = open(os.path.join(ui.OUT, "scale.txt"), "w")
+    names = []
+    for f, a, z, o, _, _ in parts:
+        d = open(f, "rb").read()[o:o + z]
+        i = d.find(b"display-scale\0")
+        while i >= 0: names.append(a + i); i = d.find(b"display-scale\0", i + 1)
+    print("names", [hex(n) for n in names], file=out)
+    strings = list(names)
+    for f, a, z, o, _, ip in parts:
+        if ip & 4: continue
+        d = open(f, "rb").read()[o:o + z]
+        for n in names:
+            for low in {(n - base) & 0xffffffff, n & 0xffffffff}:
+                k = struct.pack("<I", low); i = d.find(k)
+                while i >= 0:
+                    if i % 8 == 0: strings.append(a + i - 16)
+                    i = d.find(k, i + 1)
+    print("strings", [hex(n) for n in strings], file=out)
+    w = struct.unpack("<%dI" % (len(text) // 4), text)
+    for i, x in enumerate(w[:-6]):
+        if x & 0x9f000000 != 0x90000000: continue
+        imm = (x >> 5 & 0x7ffff) << 2 | x >> 29 & 3
+        page = ((start + 4 * i) & ~0xfff) + ((imm - (1 << 21) if imm >> 20 else imm) << 12)
+        for y in w[i + 1:i + 6]:
+            if y & 0xffc00000 == 0x91000000 and y >> 5 & 31 == x & 31 and page + (y >> 10 & 0xfff) in strings:
+                print("read at", hex(start + 4 * i), file=out)
+                for j in range(i, min(i + 400, len(w))):
+                    if w[j] & 0xfffffc00 in (0x1e220000, 0x1e230000): print(" ", hex(start + 4 * j), " ".join("%08x" % v for v in w[j - 2:j + 4]), file=out)
+    out.close()
+    print(open(out.name).read(), flush=True)
+
+
+try:
+    scale_reader()
+except Exception as e:
+    print("scale_reader:", e, flush=True)
 host, gpu = ui.gpu_host(1)
 screen, t0, seen = ui.Screen(), time.monotonic(), 0
 lenses = ui.Lenses()

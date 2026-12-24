@@ -34,7 +34,8 @@ Daha az nokta arayüzü büyütür.
 Görüntü kalitesi
 Daha az piksel, daha az iş ve daha az ısı demektir.
 iOS onu kameranın yanında gösterir.
-2× · bulanıklık yok
+bulanıklık yok
+Liquid Glass yok
 Canlı Etkinliklerle
 {} pt genişlik
 Android gezinme çubuğu

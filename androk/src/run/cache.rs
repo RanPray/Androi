@@ -51,7 +51,10 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 29] = [
+const CODE: [(u64, u32, u32); 30] = [
+    // libMobileGestalt, the main screen's numbers: the scale is half of the device tree's display-scale (scvtf s0, w19 with one
+    // bit behind the point), for scales such as 1.5 (iokit.rs).
+    (0x1_9e0c_b7b4, 0x1e22_0260, 0x1e02_fe60),
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.

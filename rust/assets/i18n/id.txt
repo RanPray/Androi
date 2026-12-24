@@ -34,7 +34,8 @@ Makin sedikit poin, makin besar tampilannya.
 Kualitas render
 Makin sedikit piksel, makin ringan dan adem.
 iOS menampilkannya di area kamera.
-2× · tanpa blur
+tanpa blur
+tanpa liquid glass
 Saat ada Aktivitas Langsung
 Lebar {} pt
 Bilah navigasi Android

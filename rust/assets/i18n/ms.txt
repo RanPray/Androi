@@ -34,7 +34,8 @@ Lebih sedikit titik membesarkan antara muka.
 Kualiti paparan
 Lebih sedikit piksel, lebih ringan dan sejuk.
 iOS memaparkannya di kawasan kamera.
-2× · tanpa kabur
+tanpa kabur
+tanpa liquid glass
 Dengan Aktiviti Langsung
 Lebar {} pt
 Bar navigasi Android
