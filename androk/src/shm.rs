@@ -45,6 +45,51 @@ fn futex(word: &AtomicU32, op: i32, val: u32, timeout: Option<std::time::Duratio
 pub fn wait(word: &AtomicU32, expect: u32, timeout: Option<std::time::Duration>) -> bool {
     futex(word, libc::FUTEX_WAIT, expect, timeout) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ETIMEDOUT)
 }
+
+/// Whether this program's threads watch for what they wait for before they sleep: not one that goes last anyway.
+pub static WATCHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+const WATCH: std::time::Duration = std::time::Duration::from_micros(200);
+/// Whether a thread's waits for one thing are worth a watch, learned from its last ones: `found` is the share that found it, of
+/// 256. Below one in 32 only every 2nd, 4th ... 64th wait is watched.
+#[derive(Clone, Copy)]
+struct Budget { found: i32, skip: u32, backoff: u32 }
+impl Budget {
+    const NEW: Budget = Budget { found: 8, skip: 0, backoff: 0 };
+    fn worth(&mut self) -> bool {
+        if self.found >= 8 { return true; }
+        self.skip += 1;
+        if self.skip < 1 << self.backoff { return false; }
+        self.skip = 0;
+        true
+    }
+    fn went(&mut self, hit: bool) {
+        self.found += (if hit { 256 } else { 0 } - self.found) >> 4;
+        self.backoff = if hit { 0 } else { (self.backoff + 1).min(6) };
+    }
+}
+thread_local! { static BUDGETS: std::cell::Cell<[(u32, Budget); 8]> = const { std::cell::Cell::new([(0, Budget::NEW); 8]) }; }
+/// Before a thread sleeps: looks for up to 200 us whether `come` is there. The wake of a sleeping thread on another, often slowly
+/// clocked CPU costs more than most such waits last; iDroid drew 100 frames a second instead of 75 with it. After its
+/// spin_for_change (GPL-3.0). `what` tells this thread's waits apart. Never with a shared lock held.
+pub fn watch<T>(what: u32, most: Option<std::time::Duration>, mut come: impl FnMut() -> Option<T>) -> Option<T> {
+    static CPUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if !WATCHES.load(Relaxed) || *CPUS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get())) < 2 { return None; }
+    let mut all = BUDGETS.get();
+    let slot = &mut all[(what.wrapping_mul(0x9e37_79b1) >> 29) as usize];
+    if slot.0 != what { *slot = (what, Budget::NEW); }
+    let mut found = None;
+    if slot.1.worth() {
+        let (from, most) = (std::time::Instant::now(), most.map_or(WATCH, |m| m.min(WATCH)));
+        loop {
+            found = come();
+            if found.is_some() || from.elapsed() >= most { break; }
+            std::hint::spin_loop();
+        }
+        slot.1.went(found.is_some());
+    }
+    BUDGETS.set(all);
+    found
+}
 pub fn wake_all(word: &AtomicU32) { futex(word, libc::FUTEX_WAKE, i32::MAX as u32, None); }
 
 /// shortcut: a process that dies holding it blocks the others; take it back from a dead owner (iDroid
@@ -278,6 +323,21 @@ mod tests {
         assert_eq!(super::alloc_pages(size), Some(a));
         assert!(unsafe { std::slice::from_raw_parts(p, size as usize) }.iter().all(|&b| b == 0));
         assert_ne!(super::alloc_pages(size), Some(a));
+    }
+
+    #[test]
+    fn a_wait_is_watched_while_that_pays() {
+        assert_eq!(super::watch(1, None, || Some(5)), Some(5));
+        let t = std::time::Instant::now();
+        assert_eq!(super::watch(2, Some(std::time::Duration::ZERO), || None::<u32>), None);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100));
+        // Nothing ever comes: after 64 waits hardly one is watched. Then one comes, and all are again.
+        let mut b = super::Budget::NEW;
+        let mut watched = |b: &mut super::Budget, n: usize, hit: bool| (0..n).filter(|_| { let w = b.worth(); if w { b.went(hit); } w }).count();
+        assert!(watched(&mut b, 200, false) < 16);
+        assert_eq!(watched(&mut b, 640, false), 10);
+        assert!((1..=64).contains(&watched(&mut b, 64, true)));
+        assert_eq!(watched(&mut b, 20, true), 20);
     }
 
     #[test]

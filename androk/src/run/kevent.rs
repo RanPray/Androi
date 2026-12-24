@@ -140,6 +140,7 @@ fn tell(s: &mut State, kq: i64) -> bool {
 }
 /// The thread that watches the nested kqueues.
 fn nester() {
+    super::thread::helper();
     let mut quiet = 0;
     loop {
         let seen = crate::ipc::events().load(Acquire);
@@ -178,6 +179,7 @@ pub fn wake() { crate::ipc::raise_me() }
 static BRIDGED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 static SPARE: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 fn bridge() {
+    super::thread::helper();
     let w = crate::ipc::events();
     loop {
         let seen = w.load(Acquire);
@@ -866,6 +868,7 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
 /// The workqueue's queue and the workloops: ready events (or a workloop's thread request) start
 /// kevent threads.
 fn poller() {
+    super::thread::helper();
     let (mut quiet, mut untold) = (0, false);
     loop {
         let seen = crate::ipc::events().load(Acquire);

@@ -263,6 +263,9 @@ pub fn frame() {
 pub fn hears_the_gpu() {
     if !FRAME.with(|f| f.get()) && NICE_BASE.load(Relaxed) == 0 { frame(); }
 }
+/// This thread of androk's own hands the whole program its events. A new thread has its creator's niceness: begun by one that does
+/// background work, it did that for good after all the rest. After iDroid's helper threads (GPL-3.0).
+pub fn helper() { set_nice(-6); }
 /// Asks the scheduler to run this thread where it is fast (a utilization floor, of 1024). A phone whose power
 /// service takes no performance hints (Poco F5) leaves the screen's threads on a small core when all are busy.
 /// 700 is about what a Pixel's gives them while frames run long (reims' frame_hint.hpp); all of a CPU would only heat.
@@ -319,6 +322,7 @@ pub fn nice_reset(program: &str, kind: u32) {
     NICE.with(|c| c.set(i32::MIN));
     nice(main_qos());
     if aside(program) { slow_cores(); }
+    crate::shm::WATCHES.store(base_of(program, kind) == 0 && !aside(program), Relaxed);
 }
 /// Work nobody waits for that keeps whole CPUs busy after a start of iOS 27: 80 % each on the Poco F7, while backboardd's
 /// threads stood in line for a CPU and the screen got half its frames. Last in the line was not enough.
@@ -495,6 +499,8 @@ fn park() -> ! {
 fn wait_for_a_job(base: u64) -> Job {
     let (tx, rx) = std::sync::mpsc::channel::<Job>();
     IDLE.lock().unwrap().push((base, tx));
+    // The next piece of work often follows at once.
+    if let Some(j) = crate::shm::watch(u32::MAX, None, || rx.try_recv().ok()) { return j; }
     match rx.recv_timeout(std::time::Duration::from_secs(60)) {
         Ok(j) => j,
         Err(_) => {

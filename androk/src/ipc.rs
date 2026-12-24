@@ -1441,7 +1441,8 @@ fn run(m: &Msg) -> u64 {
         let left = transit_end.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now())).or(left);
         let left = [left, late.map(|t| t.saturating_duration_since(std::time::Instant::now()))].into_iter().flatten().min();
         waiting = true;
-        shm::wait(&k().ports[id as usize].seq, seq, left);
+        let word = &k().ports[id as usize].seq;
+        if shm::watch(id, left, || (word.load(Acquire) != seq || unsafe { shm::SIGNALLED }()).then_some(())).is_none() { shm::wait(word, seq, left); }
         if unsafe { shm::SIGNALLED }() { return 0x1000_4005; } // MACH_RCV_INTERRUPTED: libsystem_kernel asks again
     }
 }

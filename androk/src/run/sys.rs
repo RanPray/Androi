@@ -617,6 +617,7 @@ fn read_set(n: u64, set: u64) -> impl Iterator<Item = i32> {
 fn timer_cancel(name: u32) { TIMERS.lock().unwrap().1.remove(&name); }
 
 fn timer_thread() {
+    super::thread::helper();
     let mut t = TIMERS.lock().unwrap();
     loop {
         let now = super::commpage::absolute_time();
