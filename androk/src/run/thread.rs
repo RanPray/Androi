@@ -313,6 +313,30 @@ pub fn nice_reset(program: &str, kind: u32) {
     NICE_BASE.store(base_of(program, kind), Relaxed);
     NICE.with(|c| c.set(i32::MIN));
     nice(main_qos());
+    if aside(program) { slow_cores(); }
+}
+/// Work nobody waits for that keeps whole CPUs busy after a start of iOS 27: 80 % each on the Poco F7, while backboardd's
+/// threads stood in line for a CPU and the screen got half its frames. Last in the line was not enough.
+fn aside(program: &str) -> bool {
+    let name = program.rsplit('/').next().unwrap_or("");
+    matches!(name, "BackgroundShortcutRunner" | "iconservicesagent") || program.contains(".appex/") && name.contains("Widget")
+}
+/// This process, which has one thread yet, stays on the phone's slowest cores.
+fn slow_cores() {
+    let speed = |cpu: usize| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq")).ok()?.trim().parse::<u32>().ok();
+    let slow = slowest(&(0..64).map(speed).collect::<Vec<_>>());
+    if slow.is_empty() { return; }
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for c in slow { libc::CPU_SET(c, &mut set); }
+        if libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set) != 0 { log(&format!("androk: not kept to the slow cores: {}", std::io::Error::last_os_error())); }
+    }
+}
+/// The cores of the lowest top speed; none when that is one core or all of them.
+fn slowest(speeds: &[Option<u32>]) -> Vec<usize> {
+    let Some(low) = speeds.iter().flatten().min() else { return vec![] };
+    let slow: Vec<usize> = (0..speeds.len()).filter(|&c| speeds[c].as_ref() == Some(low)).collect();
+    if slow.len() < 2 || slow.len() == speeds.iter().flatten().count() { vec![] } else { slow }
 }
 fn base_of(program: &str, kind: u32) -> i32 {
     // iOS 27 reads every app's actions again after a start: up to a whole CPU for 4 minutes on the Poco F7.
@@ -646,5 +670,16 @@ mod tests {
             ("/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent", 0x100, 0)] {
             assert_eq!(super::base_of(p, kind), n, "{p}");
         }
+    }
+    #[test]
+    fn the_slow_cores_are_for_work_nobody_waits_for() {
+        for (p, is) in [("/System/Library/CoreServices/iconservicesagent", true), ("/private/var/x/Stocks.app/PlugIns/StocksWidget.appex/StocksWidget", true),
+            ("/System/Library/CoreServices/SpringBoard.app/SpringBoard", false), ("/x/WebContentExtension.appex/com.apple.WebKit.WebContent", false)] {
+            assert_eq!(super::aside(p), is, "{p}");
+        }
+        // Poco F7: two of 2.0 GHz, three of 3.0, two of 2.8, one of 3.2.
+        let f7 = [20, 20, 30, 30, 30, 28, 28, 32].map(Some);
+        assert_eq!(super::slowest(&f7), [0, 1]);
+        assert_eq!((super::slowest(&[Some(20), Some(30), None]), super::slowest(&[Some(20); 4]), super::slowest(&[None; 4])), (vec![], vec![], vec![]));
     }
 }

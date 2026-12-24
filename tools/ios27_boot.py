@@ -83,6 +83,10 @@ ui.stop(p)
 # What iOS 27 has for depth in wallpapers: its feature switches, and the models that are on the system image.
 import glob, plistlib, re
 root = sys.argv[2]
+# Why the camera asks our stream for masks of what is in the picture: the code that decides it.
+with open(sys.argv[3] + "/camera-code.txt", "w") as f:
+    subprocess.run([sys.executable, os.path.dirname(os.path.abspath(__file__)) + "/re/func.py", root + "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+                    "9000", "_csp_configureMultiStreamCameraNode", "BWMultiStreamCameraSourceNode _updateOutputsStorage"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
 # What the camera profile switches on: only the plain values, for all lenses and for the back camera.
 plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
 for f in glob.glob(root + "/System/Library/PrivateFrameworks/CMCapture.framework/V63/AVCaptureSession*.plist"):

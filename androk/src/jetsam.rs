@@ -142,10 +142,20 @@ pub fn run() {
     }
 }
 
-/// How long the threads of `pid` waited for a CPU although they had work, in ms, since each began.
-fn queued(pid: i32) -> u64 {
-    std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten()
-        .filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').nth(1)?.parse::<u64>().ok()).sum::<u64>() / 1_000_000
+/// How long each thread of `pid` ran and waited for a CPU although it had work, in ms, and how often it ran.
+fn queued(pid: i32) -> HashMap<i32, [u64; 3]> {
+    std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten().filter_map(|t| {
+        let s = std::fs::read_to_string(t.path().join("schedstat")).ok()?;
+        let mut n = s.split_whitespace().filter_map(|n| n.parse::<u64>().ok());
+        Some((t.file_name().to_str()?.parse().ok()?, [n.next()? / 1_000_000, n.next()? / 1_000_000, n.next()?]))
+    }).collect()
+}
+/// What the threads did in `secs` seconds: how long all of them waited, and the three that waited most.
+fn waits_told(was: &HashMap<i32, [u64; 3]>, now: &HashMap<i32, [u64; 3]>, secs: u64) -> String {
+    let mut v: Vec<(i32, [u64; 3])> = now.iter().map(|(&t, n)| { let w = was.get(&t).copied().unwrap_or_default(); (t, [0, 1, 2].map(|i| n[i].saturating_sub(w[i]) / secs.max(1))) }).collect();
+    v.sort_by_key(|t| std::cmp::Reverse(t.1[1]));
+    let most: Vec<String> = v.iter().take(3).map(|(t, [ran, waited, times])| format!("{t} ran {ran} ms, waited {waited} ms, {times} times, nice {}", unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect();
+    format!("{} ms a second, all its threads together; {}", v.iter().map(|t| t.1[1]).sum::<u64>(), most.join("; "))
 }
 
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
@@ -180,12 +190,13 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
         if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back, {} others)", percent(all[0]), percent(all[1]), percent(all[2]), percent(all[3])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
-    static WAITED: std::sync::Mutex<[(i32, u64); 2]> = std::sync::Mutex::new([(0, 0); 2]);
+    static WAITED: std::sync::Mutex<Vec<(i32, HashMap<i32, [u64; 3]>)>> = std::sync::Mutex::new(vec![]);
     let mut waited = WAITED.lock().unwrap();
+    waited.resize(2, Default::default());
     for (was, who) in waited.iter_mut().zip(["SpringBoard", "backboardd"]) {
         let Some(&pid) = names.iter().find(|n| n.1 == who).map(|n| n.0) else { continue };
         let ms = queued(pid);
-        if was.0 == pid { ipc::say(&format!("androk: health, {who} waited for a CPU {} ms a second, all its threads together", ms.saturating_sub(was.1) / secs.max(1))); }
+        if was.0 == pid { ipc::say(&format!("androk: health, {who} waited for a CPU {}", waits_told(&was.1, &ms, secs))); }
         *was = (pid, ms);
     }
     drop(waited);
@@ -212,7 +223,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_program_tells_how_long_it_waited() { assert!(queued(unsafe { libc::getpid() }) < 86_400_000); assert_eq!(queued(-1), 0); }
+    fn a_program_tells_how_long_it_waited() {
+        let me = queued(unsafe { libc::getpid() });
+        assert!(!me.is_empty() && me.values().all(|t| t[1] < 86_400_000));
+        assert!(queued(-1).is_empty());
+        let (was, now) = (HashMap::from([(0, [10, 20, 30])]), HashMap::from([(0, [30, 40, 50]), (1, [2, 90, 8])]));
+        let told = waits_told(&was, &now, 2);
+        assert!(told.starts_with("55 ms a second, all its threads together; 1 ran 1 ms, waited 45 ms, 4 times, nice "), "{told}");
+    }
 
     fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }
     fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
