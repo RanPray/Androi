@@ -209,7 +209,7 @@ iOS 執行 100 多個程序，而這支手機只允許一個 App 執行 32 個�
 iOS 已準備
 尚未準備
 Androi 需要什麼，以及這支手機有什麼。
-4 GB 手機以省記憶體模式執行：iOS 畫面較小，背景服務較少。沒有 LSE atomics 的舊晶片（ARMv8.0，例如 Snapdragon 680 或 Helio G37）以相容模式執行。
+4 GB 手機以省記憶體模式執行：iOS 畫面較小，背景服務較少。沒有 LSE atomics 的舊晶片（ARMv8.0，例如 Snapdragon 680 或 Helio G37）暫時無法執行 iOS。
 正在解開 ramdisk
 正在解密系統
 正在解開系統
@@ -238,7 +238,7 @@ Sileo 已就緒：請看 iOS 主畫面
 無限制
 需要 arm64 CPU。此裝置無法執行 iOS。
 具備 LSE atomics 的 arm64：原生執行。
-ARMv8.0，無 LSE：相容模式。
+ARMv8.0，無 LSE：暫時無法執行 iOS。
 至少需要 4 GB。此裝置無法執行 iOS。
 可在省記憶體模式下執行。建議 6-8 GB。
 足夠。

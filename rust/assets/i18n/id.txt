@@ -209,7 +209,7 @@ Belum ada firmware
 iOS sudah disiapkan
 Belum disiapkan
 Yang dibutuhkan Androi, dan yang dimiliki HP ini.
-HP 4 GB berjalan dalam mode hemat: layar iOS lebih kecil dan layanan latar belakang lebih sedikit. Chip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) berjalan dalam mode kompatibilitas.
+HP 4 GB berjalan dalam mode hemat: layar iOS lebih kecil dan layanan latar belakang lebih sedikit. Chip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) belum bisa menjalankan iOS.
 Membongkar ramdisk
 Mendekripsi sistem
 Membongkar sistem
@@ -238,7 +238,7 @@ Maksimal 32
 Tanpa batas
 Butuh CPU arm64. Perangkat ini tidak bisa menjalankan iOS.
 arm64 dengan LSE atomics: berjalan langsung.
-ARMv8.0, tanpa LSE: mode kompatibilitas.
+ARMv8.0, tanpa LSE: iOS belum bisa berjalan.
 Butuh minimal 4 GB. Perangkat ini tidak bisa menjalankan iOS.
 Berjalan dalam mode hemat. Disarankan 6-8 GB.
 Cukup.

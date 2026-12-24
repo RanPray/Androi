@@ -209,7 +209,7 @@ No firmware yet
 iOS prepared
 Not prepared yet
 What Androi needs, and what this phone has.
-4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) run in compatibility mode.
+4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) cannot run iOS yet.
 Unpacking the restore ramdisk
 Decrypting the system
 Unpacking the system
@@ -238,7 +238,7 @@ Processes
 No limit
 Needs an arm64 CPU. This device cannot run iOS.
 arm64 with LSE atomics: runs natively.
-ARMv8.0, no LSE: compatibility mode.
+ARMv8.0, no LSE: iOS cannot run yet.
 At least 4 GB is needed. This device cannot run iOS.
 Works in saver mode. 6-8 GB is recommended.
 Enough.

@@ -10,7 +10,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 - Motion follows Glasmio (Apache-2.0, iOS 27 recreation): springs from damping ratio + response, alert curve, push/pop, tab lens. Keep its constants; credit in README.
 - iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota (MIT): the owner allows copying too, with the same credit. Keep reading Bergamota's docs (`NOTES.md`, `docs/IOS18_PORT.md`) for this firmware.
 - Liquid Glass (port of QWEA0/Liquid-Glass-Android, MIT) is the UI style. No AI-slop design.
-- Device limits: arm64; RAM 4 GB minimum (saver mode), 6-8 GB recommended, below 4 GB unsupported; 50 GB free storage; older ARMv8.0 CPUs (Snapdragon 680 is only one example) supported in compatibility mode. Do not write "iOS 18" as if it were the only target.
+- Device limits: arm64; RAM 4 GB minimum (saver mode), 6-8 GB recommended, below 4 GB unsupported; 50 GB free storage; older ARMv8.0 CPUs (Snapdragon 680 is only one example) were to be supported in a compatibility mode, which does not exist yet: programs die at their first LSE instruction (tried with QEMU's cortex-a53). Do not write "iOS 18" as if it were the only target.
 - Every license goes in README.md.
 
 ## Layout

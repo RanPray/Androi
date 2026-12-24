@@ -209,7 +209,7 @@ Chưa có firmware
 iOS đã chuẩn bị
 Chưa chuẩn bị
 Những gì Androi cần, và những gì máy này có.
-Máy 4 GB chạy ở chế độ tiết kiệm: màn hình iOS nhỏ hơn và ít dịch vụ nền hơn. Chip cũ không có LSE atomics (ARMv8.0, như Snapdragon 680 hoặc Helio G37) chạy ở chế độ tương thích.
+Máy 4 GB chạy ở chế độ tiết kiệm: màn hình iOS nhỏ hơn và ít dịch vụ nền hơn. Chip cũ không có LSE atomics (ARMv8.0, như Snapdragon 680 hoặc Helio G37) chưa chạy được iOS.
 Đang giải nén ramdisk
 Đang giải mã hệ thống
 Đang giải nén hệ thống
@@ -238,7 +238,7 @@ Tối đa 32
 Không giới hạn
 Cần CPU arm64. Thiết bị này không chạy được iOS.
 arm64 có LSE atomics: chạy trực tiếp.
-ARMv8.0, không có LSE: chế độ tương thích.
+ARMv8.0, không có LSE: chưa chạy được iOS.
 Cần ít nhất 4 GB. Thiết bị này không chạy được iOS.
 Chạy ở chế độ tiết kiệm. Nên có 6-8 GB.
 Đủ.

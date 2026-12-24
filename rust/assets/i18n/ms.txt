@@ -209,7 +209,7 @@ Belum ada perisian tegar
 iOS telah disediakan
 Belum disediakan
 Apa yang Androi perlukan, dan apa yang telefon ini ada.
-Telefon 4 GB berjalan dalam mod jimat: skrin iOS lebih kecil dan kurang perkhidmatan latar belakang. Cip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) berjalan dalam mod keserasian.
+Telefon 4 GB berjalan dalam mod jimat: skrin iOS lebih kecil dan kurang perkhidmatan latar belakang. Cip lama tanpa LSE atomics (ARMv8.0, seperti Snapdragon 680 atau Helio G37) belum boleh menjalankan iOS.
 Membuka ramdisk
 Menyahsulit sistem
 Membuka sistem
@@ -238,7 +238,7 @@ Paling banyak 32
 Tiada had
 Memerlukan CPU arm64. Peranti ini tidak boleh menjalankan iOS.
 arm64 dengan LSE atomics: berjalan terus.
-ARMv8.0, tanpa LSE: mod keserasian.
+ARMv8.0, tanpa LSE: iOS belum boleh berjalan.
 Sekurang-kurangnya 4 GB diperlukan. Peranti ini tidak boleh menjalankan iOS.
 Berfungsi dalam mod jimat. 6-8 GB disyorkan.
 Cukup.

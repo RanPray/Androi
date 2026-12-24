@@ -87,6 +87,8 @@ iOS 27 comes beside iOS 18.7.2, it does not replace it: the older system may sui
 - [x] **Microphone:** Voice Memos records and plays on the Poco F7.
 - [x] **Video recording** with the phone's H.264 encoder: records and plays back with sound on the Poco F7. HEVC is not there.
 - [x] **Video decoding** by the phone's H.264 and HEVC decoders (`rust/src/decoder.rs`): videos play on the Poco F7.
+- [ ] **ARMv8.0 chips** (no LSE atomics: Snapdragon 680, Helio G37): iOS holds about a million atomics, each of which must
+  become a branch to a loop of older instructions. iDroid does not support these chips for the cost in speed.
 - [ ] **Bluetooth:** iOS's `bluetoothd` talks to a chip over a transport of its own; Android gives an
   app no access to the chip, only to its own Bluetooth API. Both ends must be translated.
 - [ ] **Photo flash:** the flashlight works, photos are taken without it.

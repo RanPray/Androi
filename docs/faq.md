@@ -14,8 +14,8 @@ than the later ones. What is missing is in the [README](../README.md#progress).
 ### Is it an emulator?
 
 No. There is no CPU emulation and no virtual machine. iOS code is arm64 code and runs directly on
-the phone's arm64 CPU. Only the kernel calls are translated. On older ARMv8.0 CPUs a few
-instructions are rewritten (compatibility mode).
+the phone's arm64 CPU. Only the kernel calls are translated. On CPUs without pointer
+authentication a few instructions are rewritten. CPUs without LSE atomics (ARMv8.0) cannot run iOS yet.
 
 ### Does it need root?
 
@@ -75,7 +75,6 @@ or in the background, the button is Android's again.
 
 iOS code runs at the CPU's own speed. Graphics go from Metal to Vulkan, which costs some speed; the
 refresh rate (30, 60 or 120 Hz), the rendering quality and the interface size are in Settings. Without Vulkan the CPU draws the screen, slowly.
-Phones with LSE atomics run faster than ARMv8.0 phones.
 
 ### Can I have a Dynamic Island?
 

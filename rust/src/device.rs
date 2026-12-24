@@ -3,8 +3,8 @@
 //! /proc/sys/kernel/osrelease, so the release comes from uname(), and PAC key control is probed
 //! with prctl(PR_PAC_SET_ENABLED_KEYS) instead of trusting the version number.
 //! Limits: arm64 required; RAM 4 GB works (saver mode), 6-8 GB recommended, below 4 GB is out;
-//! 50 GB free storage. CPUs without LSE atomics (ARMv8.0, e.g. Snapdragon 680) run in
-//! compatibility mode: the iPhone XR firmware is built for the A12 and uses LSE and PAC instructions.
+//! 50 GB free storage. CPUs without LSE atomics (ARMv8.0, e.g. Snapdragon 680) cannot run iOS yet:
+//! the iPhone XR firmware is built for the A12 and uses LSE and PAC instructions; androk rewrites only the latter.
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Level { Ok, Warn, Fail }
@@ -168,7 +168,7 @@ impl Info {
         } else if self.lse {
             Row { icon: "cpu", title: "Processor", value: chip, note: "arm64 with LSE atomics: runs natively.", level: Level::Ok }
         } else {
-            Row { icon: "cpu", title: "Processor", value: chip, note: "ARMv8.0, no LSE: compatibility mode.", level: Level::Warn }
+            Row { icon: "cpu", title: "Processor", value: chip, note: "ARMv8.0, no LSE: iOS cannot run yet.", level: Level::Fail }
         });
         let ram = ram_class(self.ram_gib);
         let ram_s = format!("{ram} GB");
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(ram_class(5.6), 6);
         assert_eq!(ram_class(2.7), 3);
         assert_eq!(fake("old").verdict(), Level::Fail);
-        assert_eq!(fake("sd680").verdict(), Level::Warn);
+        assert_eq!(fake("sd680").verdict(), Level::Fail);
         assert_eq!(fake("sd8g2").verdict(), Level::Ok);
         assert_eq!(chip_name("SM8735"), Some("Snapdragon 8s Gen 4"));
         let mut i = fake("sd8g2");

@@ -209,7 +209,7 @@ Noch keine Firmware
 iOS vorbereitet
 Noch nicht vorbereitet
 Was Androi braucht, und was dieses Handy hat.
-Handys mit 4 GB laufen im Sparmodus: kleinerer iOS-Bildschirm und weniger Hintergrunddienste. Ältere Chips ohne LSE-Atomics (ARMv8.0, etwa Snapdragon 680 oder Helio G37) laufen im Kompatibilitätsmodus.
+Handys mit 4 GB laufen im Sparmodus: kleinerer iOS-Bildschirm und weniger Hintergrunddienste. Ältere Chips ohne LSE-Atomics (ARMv8.0, etwa Snapdragon 680 oder Helio G37) können iOS noch nicht ausführen.
 Ramdisk wird entpackt
 System wird entschlüsselt
 System wird entpackt
@@ -238,7 +238,7 @@ Höchstens 32
 Kein Limit
 Braucht eine arm64-CPU. Dieses Gerät kann iOS nicht ausführen.
 arm64 mit LSE-Atomics: läuft nativ.
-ARMv8.0, ohne LSE: Kompatibilitätsmodus.
+ARMv8.0, ohne LSE: iOS läuft noch nicht.
 Mindestens 4 GB nötig. Dieses Gerät kann iOS nicht ausführen.
 Läuft im Sparmodus. 6-8 GB empfohlen.
 Genug.

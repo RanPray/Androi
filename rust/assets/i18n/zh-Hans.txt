@@ -209,7 +209,7 @@ iOS 运行 100 多个进程，而这部手机只允许一个应用运行 32 个�
 iOS 已准备
 尚未准备
 Androi 需要什么，以及这部手机有什么。
-4 GB 手机以省内存模式运行：iOS 屏幕较小，后台服务较少。没有 LSE atomics 的旧芯片（ARMv8.0，如 Snapdragon 680 或 Helio G37）以兼容模式运行。
+4 GB 手机以省内存模式运行：iOS 屏幕较小，后台服务较少。没有 LSE atomics 的旧芯片（ARMv8.0，如 Snapdragon 680 或 Helio G37）暂时无法运行 iOS。
 正在解包 ramdisk
 正在解密系统
 正在解包系统
@@ -238,7 +238,7 @@ Sileo 及其软件包已移除
 无限制
 需要 arm64 CPU。此设备无法运行 iOS。
 带 LSE atomics 的 arm64：原生运行。
-ARMv8.0，无 LSE：兼容模式。
+ARMv8.0，无 LSE：暂时无法运行 iOS。
 至少需要 4 GB。此设备无法运行 iOS。
 可在省内存模式下运行。建议 6-8 GB。
 足够。

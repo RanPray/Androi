@@ -7,7 +7,7 @@ CPU, enough RAM and a recent enough kernel. The **Device** screen checks all of 
 
 | | Needed | Recommended |
 | --- | --- | --- |
-| CPU | arm64 (ARMv8.0 or newer) | ARMv8.1+ with LSE atomics |
+| CPU | arm64 with LSE atomics (ARMv8.1 or newer) | with PAC too |
 | RAM | 4 GB | 6–8 GB or more |
 | Free storage | 50 GB | 64 GB |
 | Kernel | Linux 4.19; 5.13 on CPUs with PAC | 5.15 or newer |
@@ -31,10 +31,10 @@ Androi reads the RAM as the phone's marketing size: a "4 GB" phone shows about 3
 | --- | --- | --- |
 | ARMv8.2+ with LSE and PAC | Snapdragon 8 Elite, 8 Gen 1–3, 8s Gen 3–4, 7+ Gen 2–3, 7 Gen 1–3; Dimensity 9000, 9200 | Native |
 | ARMv8.2+ with LSE, no PAC | Snapdragon 888, 865, 855, 845, 778G, 750G, 730, 695, 480; Helio G85, G90T, G99; Dimensity 700, 1080, 8100 | Native; PAC instructions are rewritten |
-| ARMv8.0, no LSE | Snapdragon 680, 665, 662, 460; Helio G35, G37 | Compatibility mode, slower |
+| ARMv8.0, no LSE | Snapdragon 680, 665, 662, 460; Helio G35, G37 | **Cannot run iOS yet**: its atomics are missing |
 
 The iPhone XR firmware is built for the Apple A12 (arm64e). It uses LSE atomics and pointer
-authentication. androk rewrites what the CPU lacks. Chip names come from the SoC model; the check
+authentication. androk rewrites the pointer authentication where the CPU lacks it, but not the atomics. Chip names come from the SoC model; the check
 itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still checked correctly.
 
 ## Kernel
@@ -50,7 +50,7 @@ itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still check
 | --- | --- | --- | --- |
 | Poco F7 | Snapdragon 8s Gen 4 | 12 GB | Native, all green |
 | Poco F5 | Snapdragon 7+ Gen 2 | 8 GB | Native, all green |
-| Redmi Note 12 | Snapdragon 685/680 | 4–8 GB | Compatibility mode |
+| Redmi Note 12 | Snapdragon 685/680 | 4–8 GB | Cannot run iOS yet |
 | Poco F1 | Snapdragon 845 | 6 GB | Native |
 
 Only the Poco F7 is a full test result: iOS runs there. On the Poco F5 the check is green, the preparation took

@@ -209,7 +209,7 @@ Aún sin firmware
 iOS preparado
 Aún sin preparar
 Lo que Androi necesita, y lo que tiene este teléfono.
-Los teléfonos de 4 GB funcionan en modo ahorro: pantalla de iOS más pequeña y menos servicios en segundo plano. Los chips antiguos sin LSE atomics (ARMv8.0, como Snapdragon 680 o Helio G37) funcionan en modo de compatibilidad.
+Los teléfonos de 4 GB funcionan en modo ahorro: pantalla de iOS más pequeña y menos servicios en segundo plano. Los chips antiguos sin LSE atomics (ARMv8.0, como Snapdragon 680 o Helio G37) todavía no pueden ejecutar iOS.
 Descomprimiendo el ramdisk
 Descifrando el sistema
 Descomprimiendo el sistema
@@ -238,7 +238,7 @@ Procesos
 Sin límite
 Necesita una CPU arm64. Este dispositivo no puede ejecutar iOS.
 arm64 con LSE atomics: funciona de forma nativa.
-ARMv8.0, sin LSE: modo de compatibilidad.
+ARMv8.0, sin LSE: iOS aún no funciona.
 Se necesitan al menos 4 GB. Este dispositivo no puede ejecutar iOS.
 Funciona en modo ahorro. Se recomiendan 6-8 GB.
 Suficiente.

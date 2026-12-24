@@ -1532,7 +1532,7 @@ impl Ui {
         self.small_button(d, x, end + 12.0, w, "Check again", "refresh-cw", Action::Recheck);
         let ny = end + 72.0;
         let nh = d.para(Layer::Scene, x + 8.0, ny, 12.5, FontW::Medium, rgba(MUTED, 0.9),
-            "4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) run in compatibility mode.", w - 16.0);
+            "4 GB phones run in saver mode: a smaller iOS screen and fewer background daemons. Older chips without LSE atomics (ARMv8.0, such as Snapdragon 680 or Helio G37) cannot run iOS yet.", w - 16.0);
         self.end_page(1, ny + nh + sy);
     }
 

@@ -90,7 +90,7 @@ The full list is in the [Roadmap](docs/roadmap.md).
 
 | | Needed | Notes |
 | --- | --- | --- |
-| CPU | arm64 | ARMv8.1+ (LSE atomics) runs iOS code directly. ARMv8.0 chips (Snapdragon 680, 665, 460, Helio G35, G37) run in **compatibility mode**, slower. |
+| CPU | arm64 with LSE atomics (ARMv8.1+) | ARMv8.0 chips (Snapdragon 680, 665, 460, Helio G35, G37) **cannot run iOS yet**. |
 | RAM | **4 GB** minimum, **6 to 8 GB** recommended | 4 GB phones run in saver mode. 2 to 3 GB phones cannot run iOS. |
 | Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. |
 | GPU | Vulkan | iOS draws only through Metal, which Androi carries out on Vulkan. Adreno phones can use Turnip or an imported driver. Without Vulkan the CPU draws, slowly. |
@@ -177,7 +177,7 @@ under [Licenses](#licenses).
   Android app. Its kernel, `ikernel`, is about 43 files of C++ plus an assembly entry point; it traps
   iOS system calls with seccomp. Androi follows the same idea (replace only the kernel, run iOS
   processes as Linux processes), with its own kernel in Rust, another first firmware (iOS 18.7.2 for the
-  iPhone XR) and support for lower-end phones (4 GB RAM, ARMv8.0 CPUs). The name "iDroid" and its
+  iPhone XR) and support for phones with 4 GB of RAM. The name "iDroid" and its
   picture are iDroid's trademarks under its `TRADEMARKS.md`; Androi uses neither and is not
   affiliated with iDroid.
 - **[Bergamota](https://github.com/ry-diffusion/Bergamota)** (MIT; its XNU patches are APSL 2.0)

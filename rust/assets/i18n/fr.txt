@@ -209,7 +209,7 @@ Pas encore de firmware
 iOS préparé
 Pas encore préparé
 Ce qu’il faut à Androi, et ce que ce téléphone a.
-Les téléphones de 4 Go tournent en mode économe : écran iOS plus petit et moins de services en arrière-plan. Les anciennes puces sans LSE atomics (ARMv8.0, comme Snapdragon 680 ou Helio G37) tournent en mode de compatibilité.
+Les téléphones de 4 Go tournent en mode économe : écran iOS plus petit et moins de services en arrière-plan. Les anciennes puces sans LSE atomics (ARMv8.0, comme Snapdragon 680 ou Helio G37) ne peuvent pas encore exécuter iOS.
 Décompression du ramdisk
 Déchiffrement du système
 Décompression du système
@@ -238,7 +238,7 @@ Processus
 Sans limite
 Il faut un CPU arm64. Cet appareil ne peut pas faire tourner iOS.
 arm64 avec LSE atomics : fonctionne nativement.
-ARMv8.0, sans LSE : mode de compatibilité.
+ARMv8.0, sans LSE : iOS ne tourne pas encore.
 Il faut au moins 4 Go. Cet appareil ne peut pas faire tourner iOS.
 Fonctionne en mode économe. 6-8 Go conseillés.
 Suffisant.

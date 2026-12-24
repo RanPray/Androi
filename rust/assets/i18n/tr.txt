@@ -209,7 +209,7 @@ Henüz ürün yazılımı yok
 iOS hazırlandı
 Henüz hazırlanmadı
 Androi’nin gerektirdikleri ve bu telefonda olanlar.
-4 GB’lık telefonlar tasarruf modunda çalışır: daha küçük iOS ekranı ve daha az arka plan hizmeti. LSE atomics olmayan eski yongalar (ARMv8.0, örneğin Snapdragon 680 veya Helio G37) uyumluluk modunda çalışır.
+4 GB’lık telefonlar tasarruf modunda çalışır: daha küçük iOS ekranı ve daha az arka plan hizmeti. LSE atomics olmayan eski yongalar (ARMv8.0, örneğin Snapdragon 680 veya Helio G37) henüz iOS çalıştıramaz.
 Ramdisk açılıyor
 Sistemin şifresi çözülüyor
 Sistem açılıyor
@@ -238,7 +238,7 @@ En çok 32
 Sınır yok
 arm64 CPU gerekir. Bu cihaz iOS çalıştıramaz.
 LSE atomics ile arm64: doğrudan çalışır.
-ARMv8.0, LSE yok: uyumluluk modu.
+ARMv8.0, LSE yok: iOS henüz çalışmaz.
 En az 4 GB gerekir. Bu cihaz iOS çalıştıramaz.
 Tasarruf modunda çalışır. 6-8 GB önerilir.
 Yeterli.

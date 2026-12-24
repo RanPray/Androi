@@ -25,6 +25,7 @@
 ### Known issues
 
 - The YouTube app opens, but its videos load forever. YouTube's website in Safari works.
+- Phones with an ARMv8.0 chip, such as the Snapdragon 680, cannot run iOS yet. The Device page now says so.
 - Phones with little free memory are slow, and their second start takes long.
 - The App Store says "Cannot Connect". Apple Account, iCloud, iMessage and FaceTime cannot sign in.
 - Photos are taken without the flash.

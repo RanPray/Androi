@@ -209,7 +209,7 @@ Ainda sem firmware
 iOS preparado
 Ainda não preparado
 O que o Androi precisa, e o que este celular tem.
-Celulares de 4 GB rodam no modo econômico: tela do iOS menor e menos serviços em segundo plano. Chips antigos sem LSE atomics (ARMv8.0, como Snapdragon 680 ou Helio G37) rodam no modo de compatibilidade.
+Celulares de 4 GB rodam no modo econômico: tela do iOS menor e menos serviços em segundo plano. Chips antigos sem LSE atomics (ARMv8.0, como Snapdragon 680 ou Helio G37) ainda não conseguem rodar o iOS.
 Descompactando o ramdisk
 Descriptografando o sistema
 Descompactando o sistema
@@ -238,7 +238,7 @@ Processos
 Sem limite
 Precisa de CPU arm64. Este aparelho não pode rodar o iOS.
 arm64 com LSE atomics: roda nativamente.
-ARMv8.0, sem LSE: modo de compatibilidade.
+ARMv8.0, sem LSE: o iOS ainda não roda.
 São necessários pelo menos 4 GB. Este aparelho não pode rodar o iOS.
 Funciona no modo econômico. Recomenda-se 6-8 GB.
 Suficiente.
