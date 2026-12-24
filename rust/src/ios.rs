@@ -526,7 +526,9 @@ pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smoot
 pub const QUALITY: [(u32, bool); 5] = [(2, true), (2, false), (3, false), (1, false), (1, true)];
 /// The same from the sharpest to the lightest, for Settings.
 pub const SHARPEST: [usize; 5] = [2, 1, 0, 3, 4];
-pub fn quality() -> usize { Some(choice("quality", 1)).filter(|q| *q < QUALITY.len()).unwrap_or(1) }
+pub fn quality() -> usize { offered(choice("quality", 1), firmware::current().build == "22H124") }
+/// Only iOS 18 draws right at one pixel a point: iOS 27 lays its screen out for two, too large for the panel. It gets 2x then.
+pub fn offered(q: usize, ios18: bool) -> usize { match q { 3 if !ios18 => 1, 4 if !ios18 => 0, 0..=4 => q, _ => 1 } }
 /// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
 pub fn island() -> usize { if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
@@ -1030,6 +1032,7 @@ mod tests {
         assert_eq!((super::fit(1, 0, (1080, 2400)), super::fit(2, 0, (1080, 2400)), super::fit(2, 0, (1220, 2712))), ((414, 920, 2), (360, 800, 3), (390, 866, 3)));
         assert_eq!((super::fit(0, 320, (1080, 2400)), super::fit(1, 7, (720, 1600))), ((320, 712, 2), (360, 800, 2)));
         assert_eq!(super::fit(3, 0, (1080, 2400)), (414, 920, 1));
+        assert_eq!([(3, true), (3, false), (4, false), (2, false), (9, true)].map(|(q, i)| super::offered(q, i)), [3, 1, 0, 2, 1]);
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
         let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
         let prefs = root.join("private/var/mobile/Library/Preferences");
