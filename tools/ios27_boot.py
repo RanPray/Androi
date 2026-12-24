@@ -69,6 +69,8 @@ if p.poll() is None:
             ui.step(screen, p, "camera-shutter", 207, 722, quiet=8, limit=40)
             lenses.asked("camera-shutter")
         if name == "calendar": ui.step(screen, p, "calendar-no", 130, 531, quiet=5, limit=20)  # no notifications
+    ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
+    ui.step(screen, p, "page2", 350, 450, 60, 450, quiet=8, limit=30)  # the imported app
     watch(end)
 ui.stop(p)
 os._exit(0)

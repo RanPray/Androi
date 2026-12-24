@@ -32,6 +32,7 @@ static id (*cls)(const char *);
 static SEL (*sel)(const char *);
 static void *send;
 static id ws;
+static BOOL forgot; // LaunchServices, the apps in /var/jb: a rebuild does that
 
 static id m0(id o, const char *s) { return ((id (*)(id, SEL))send)(o, sel(s)); }
 static id m1(id o, const char *s, id a) { return ((id (*)(id, SEL, id))send)(o, sel(s), a); }
@@ -76,6 +77,19 @@ static BOOL place(id record, const char *data, id bundle) {
     return 1;
 }
 
+static BOOL rebuild(void) {
+    BOOL ok = ((BOOL (*)(id, SEL, BOOL, BOOL, BOOL))send)(ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), 1, 0, 0);
+    forgot |= ok;
+    return ok;
+}
+
+/// Whether LaunchServices has the app, and at this path.
+static BOOL known(id ident, id path) {
+    if (!ask(ws, "applicationIsInstalled:", ident)) return 0;
+    id at = m0(m0(m1(cls("LSApplicationProxy"), "applicationProxyForIdentifier:", ident), "bundleURL"), "path");
+    return at && ask(m0(at, "stringByResolvingSymlinksInPath"), "isEqualToString:", m0(path, "stringByResolvingSymlinksInPath"));
+}
+
 static const char *install(id work, id fm) {
     id data = m1(cls("NSData"), "dataWithContentsOfFile:", join(work, str("record.plist")));
     // 1: containers that can be changed, as the paths go in.
@@ -95,7 +109,10 @@ static const char *install(id work, id fm) {
     if (!place(record, "MCMAppDataContainer", bundle)) return "iOS has no data container for it";
     id plugins = m0(get(record, "_LSBundlePlugins"), "allValues");
     for (unsigned long i = 0; i < count(plugins); i++) place(at(plugins, i), "MCMPluginKitPluginDataContainer", bundle);
-    return ask(ws, "registerApplicationDictionary:", record) ? "ok" : "iOS did not register it";
+    if (ask(ws, "registerApplicationDictionary:", record)) return "ok";
+    // iOS 27 takes an app from installd only. A rebuild asks installd what is in its containers, this app too (as iDroid does).
+    say("lsrebuild: registering by a rebuild\n");
+    return rebuild() && known(ident, join(bundle, name)) ? "ok" : "iOS did not register it";
 }
 
 /// Installs what is in the inbox. One at a time, under a name of its own: an app that ends this
@@ -160,7 +177,6 @@ static void auto_lock(void) {
 
 int main(int argc, char **argv, char **envp) {
     environment = envp;
-    BOOL forgot = 0; // LaunchServices, the apps in /var/jb
     void *objc = dlopen("/usr/lib/libobjc.A.dylib", 2);
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", 2);
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", 2);
@@ -177,9 +193,8 @@ int main(int argc, char **argv, char **envp) {
     if (access(DONE, 0) == 0 && ask(ws, "applicationIsInstalled:", str("com.apple.Preferences"))) {
         say("lsrebuild: apps known from an earlier boot\n");
     } else {
-        BOOL ok = ((BOOL (*)(id, SEL, BOOL, BOOL, BOOL))send)(ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), 1, 0, 0);
+        BOOL ok = rebuild();
         say(ok ? "lsrebuild: system apps registered\n" : "lsrebuild: rebuild failed\n");
-        forgot = ok;
         if (ok) { int fd = open(DONE, 0x200 | 1, 0644); if (fd >= 0) close(fd); } // O_CREAT | O_WRONLY
     }
     take(fm);
@@ -187,12 +202,12 @@ int main(int argc, char **argv, char **envp) {
     daemons();
     pop(pool);
     for (;; sleep(1)) {
-        int ipa = !unlink(INBOX "/.new"), jb = !unlink(INBOX "/.sileo") || forgot;
-        forgot = 0;
-        if (!ipa && !jb) continue;
+        int ipa = !unlink(INBOX "/.new"), jb = !unlink(INBOX "/.sileo");
+        if (!ipa && !jb && !forgot) continue;
         pool = push();
         if (ipa) take(fm);
-        if (jb) sileo(fm);
+        if (jb || forgot) sileo(fm);
+        forgot = 0;
         pop(pool);
     }
 }

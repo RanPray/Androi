@@ -1,6 +1,6 @@
 #!/bin/bash
 # A push that changes this file starts a job with a fresh system; see .github/workflows/ios27.yml.
-# Last round: the cameras.
+# Last round: the cameras, an imported app.
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   old=$(git rev-parse HEAD)
@@ -12,7 +12,7 @@ if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   [ "$new" = "$old" ] && exit 0
   echo again=1 >> "$GITHUB_OUTPUT"
   git checkout -q --force "$new" && git log --oneline -1
-  (cd androk && cargo build --release) && (cd rust && cargo build --release --bin androi-ci) || exit 1
+  (cd androk && cargo build --release) && (cd rust && cargo build --release --bin androi-ci --bin androi-ipa) || exit 1
   exec bash tools/ios27.sh
 fi
 pkill -KILL androk; rm -rf logs27
@@ -43,6 +43,9 @@ for f in ("AVCaptureSession.apple.plist", "AVCaptureSession.plist"):
         print(f, d.get("uniqueName"), d.get("deviceType"), d.get("position"), "presets", len(m.get("AVCaptureSessionPresets", {})), "streams", list(m.get("FigCaptureStreamFormats", {}))[:3])
 EOF
 ls -la iosroot/System/Library/MediaCapture
+# An app of an open source project: iOS registers it when it starts ("lsrebuild: org.videolan.vlc-ios: ok" in the log).
+[ -f vlc.ipa ] || curl -fsSL --retry 3 -m 600 -o vlc.ipa https://download.videolan.org/pub/videolan/vlc-iOS/3.6.4/VLC-iOS.ipa
+rust/target/release/androi-ipa vlc.ipa iosroot
 # The app database remembers what an earlier round's kernel could run: iOS makes it anew.
 find iosroot/private/var -name '*.csstore*' -print -delete | head
 ls -la iosroot/System/Library/PrivateFrameworks/EmailDaemon.framework | grep -i 'mom\|plist'

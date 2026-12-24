@@ -23,7 +23,7 @@ jobs:
       - name: Build
         run: |
           (cd androk && cargo build --release) & a=$!
-          (cd rust && cargo build --release --bin androi-desktop --bin androi-ci) && wait $a
+          (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa) && wait $a
           sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers > /dev/null
       # build.yml makes it.
       - uses: actions/cache/restore@v4

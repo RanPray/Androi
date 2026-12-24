@@ -48,7 +48,7 @@ fn install(file: &File, fw: &Firmware) -> Result<String, String> {
     if !crate::ios::running() || fw.build != crate::firmware::current().build { return Ok(format!("{name} will be there at the next start of iOS")); }
     tell(format!("Installing {name}…"));
     let said = root.join(INBOX).join(format!("{id}.said"));
-    for _ in 0..240 {
+    for _ in 0..600 { // iOS 27 looks through all its apps for it
         std::thread::sleep(std::time::Duration::from_millis(500));
         let Some(s) = std::fs::read_to_string(&said).ok().filter(|s| !s.is_empty()) else { continue };
         return if s == "ok" { Ok(format!("{name} is on the Home Screen")) } else { Err(format!("{name}: {s}")) };
