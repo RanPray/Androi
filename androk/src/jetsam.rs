@@ -68,10 +68,10 @@ fn own(pid: i32) -> (u64, u64) {
     let mb = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
     (mb("RssAnon:") / 1024, mb("VmSwap:") / 1024)
 }
-/// A process's name, the CPU time it used, in hundredths of a second, how much of that in the host's kernel, how often
+/// The name of a process or a thread (its folder in /proc), the CPU time it used, in hundredths of a second, how much of that in the host's kernel, how often
 /// it waited for a page from swap or a file, and how often it got one without a wait.
-fn ticks(pid: i32) -> Option<(String, [u64; 4])> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+fn ticks(of: &std::path::Path) -> Option<(String, [u64; 4])> {
+    let s = std::fs::read_to_string(of.join("stat")).ok()?;
     let (head, tail) = s.rsplit_once(')')?;
     let f: Vec<&str> = tail.split_whitespace().collect();
     let n = |i: usize| f.get(i)?.parse::<u64>().ok();
@@ -142,20 +142,26 @@ pub fn run() {
     }
 }
 
-/// How long each thread of `pid` ran and waited for a CPU although it had work, in ms, and how often it ran.
-fn queued(pid: i32) -> HashMap<i32, [u64; 3]> {
+/// How long each thread of `pid` ran and waited for a CPU although it had work, in ms, how often it ran, and how many pages it
+/// had to wait for that were in swap or a file.
+fn queued(pid: i32) -> HashMap<i32, [u64; 4]> {
     std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten().filter_map(|t| {
         let s = std::fs::read_to_string(t.path().join("schedstat")).ok()?;
         let mut n = s.split_whitespace().filter_map(|n| n.parse::<u64>().ok());
-        Some((t.file_name().to_str()?.parse().ok()?, [n.next()? / 1_000_000, n.next()? / 1_000_000, n.next()?]))
+        let read = ticks(&t.path())?.1[2];
+        Some((t.file_name().to_str()?.parse().ok()?, [n.next()? / 1_000_000, n.next()? / 1_000_000, n.next()?, read]))
     }).collect()
 }
-/// What the threads did in `secs` seconds: how long all of them waited, and the three that waited most.
-fn waits_told(was: &HashMap<i32, [u64; 3]>, now: &HashMap<i32, [u64; 3]>, secs: u64) -> String {
-    let mut v: Vec<(i32, [u64; 3])> = now.iter().map(|(&t, n)| { let w = was.get(&t).copied().unwrap_or_default(); (t, [0, 1, 2].map(|i| n[i].saturating_sub(w[i]) / secs.max(1))) }).collect();
-    v.sort_by_key(|t| std::cmp::Reverse(t.1[1]));
-    let most: Vec<String> = v.iter().take(3).map(|(t, [ran, waited, times])| format!("{t} ran {ran} ms, waited {waited} ms, {times} times, nice {}", unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect();
-    format!("{} ms a second, all its threads together; {}", v.iter().map(|t| t.1[1]).sum::<u64>(), most.join("; "))
+/// What the threads did in `secs` seconds: how long all of them waited, the three that waited most and the three that read most.
+fn waits_told(was: &HashMap<i32, [u64; 4]>, now: &HashMap<i32, [u64; 4]>, secs: u64) -> String {
+    let mut v: Vec<(i32, [u64; 4])> = now.iter().map(|(&t, n)| { let w = was.get(&t).copied().unwrap_or_default(); (t, [0, 1, 2, 3].map(|i| n[i].saturating_sub(w[i]) / secs.max(1))) }).collect();
+    let mut most = |by: usize| {
+        v.sort_by_key(|t| std::cmp::Reverse(t.1[by]));
+        v.iter().take(3).map(|(t, [ran, waited, times, read])| format!("{t} ran {ran} ms, waited {waited} ms, {times} times, read {read} pages, nice {}", unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect::<Vec<_>>().join("; ")
+    };
+    let (waited, read) = (most(1), most(3));
+    let sum = |i: usize| v.iter().map(|t| t.1[i]).sum::<u64>();
+    format!("{} ms a second, all its threads together; {waited}. Pages read back: {} a second; {read}", sum(1), sum(3))
 }
 
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
@@ -163,11 +169,11 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
     let names: HashMap<i32, String> = ipc::tasks().into_iter().map(|t| (t.0, t.3.rsplit('/').next().unwrap_or("").to_string())).collect();
     let mine = unsafe { libc::getuid() };
     let me = std::fs::read_link("/proc/self/exe").ok();
-    let (mut memory, mut cpu, mut now, mut left, mut all) = (vec![], vec![], HashMap::new(), 0, [0u64; 4]);
+    let (mut memory, mut cpu, mut read, mut now, mut left, mut all) = (vec![], vec![], vec![], HashMap::new(), 0, [0u64; 4]);
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
         if !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
-        let Some((name, t)) = ticks(pid) else { continue };
+        let Some((name, t)) = ticks(&e.path()) else { continue };
         if !names.contains_key(&pid) && me.is_some() && std::fs::read_link(e.path().join("exe")).ok() == me { left += 1; }
         let name = names.get(&pid).cloned().unwrap_or(name);
         let (ram, swap) = own(pid);
@@ -175,6 +181,7 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
         let was = used.get(&pid).copied().unwrap_or_default();
         let new = [0, 1, 2, 3].map(|i| t[i].saturating_sub(was[i]));
         for i in 0..4 { all[i] += new[i]; }
+        read.push((new[2], name.clone()));
         cpu.push((new[0], name));
         now.insert(pid, t);
     }
@@ -182,6 +189,7 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
     *used = now;
     memory.sort_by_key(|p| std::cmp::Reverse(p.0 + p.1));
     cpu.sort_by_key(|p| std::cmp::Reverse(p.0));
+    read.sort_by_key(|p| std::cmp::Reverse(p.0));
     let top = |v: Vec<String>| v.into_iter().take(12).collect::<Vec<_>>().join(", ");
     let percent = |t: u64| t / secs.max(1);
     let clocks: Vec<String> = clocks().iter().map(|(c, most)| format!("{:.1} of {:.1}", *c as f32 / 1e6, *most as f32 / 1e6)).collect();
@@ -190,7 +198,8 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
         if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back, {} others)", percent(all[0]), percent(all[1]), percent(all[2]), percent(all[3])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
-    static WAITED: std::sync::Mutex<Vec<(i32, HashMap<i32, [u64; 3]>)>> = std::sync::Mutex::new(vec![]);
+    if !first { ipc::say(&format!("androk: health, pages read back a second: {}", top(read.iter().map(|p| format!("{} {}", p.1, percent(p.0))).collect()))); }
+    static WAITED: std::sync::Mutex<Vec<(i32, HashMap<i32, [u64; 4]>)>> = std::sync::Mutex::new(vec![]);
     let mut waited = WAITED.lock().unwrap();
     waited.resize(2, Default::default());
     for (was, who) in waited.iter_mut().zip(["SpringBoard", "backboardd"]) {
@@ -227,9 +236,10 @@ mod tests {
         let me = queued(unsafe { libc::getpid() });
         assert!(!me.is_empty() && me.values().all(|t| t[1] < 86_400_000));
         assert!(queued(-1).is_empty());
-        let (was, now) = (HashMap::from([(0, [10, 20, 30])]), HashMap::from([(0, [30, 40, 50]), (1, [2, 90, 8])]));
+        let (was, now) = (HashMap::from([(0, [10, 20, 30, 4])]), HashMap::from([(0, [30, 40, 50, 24]), (1, [2, 90, 8, 0])]));
         let told = waits_told(&was, &now, 2);
-        assert!(told.starts_with("55 ms a second, all its threads together; 1 ran 1 ms, waited 45 ms, 4 times, nice "), "{told}");
+        assert!(told.starts_with("55 ms a second, all its threads together; 1 ran 1 ms, waited 45 ms, 4 times, read 0 pages, nice "), "{told}");
+        assert!(told.contains("Pages read back: 10 a second; 0 ran 10 ms, waited 10 ms, 10 times, read 10 pages"), "{told}");
     }
 
     fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }

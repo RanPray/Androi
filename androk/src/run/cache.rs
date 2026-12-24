@@ -140,7 +140,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 24] = [
+const CODE_27: [(u64, u32, u32); 39] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -154,6 +154,23 @@ const CODE_27: [(u64, u32, u32); 24] = [
     (0x1_8048_ad88, 0x5400_0160, 0x9bc2_7c02),
     (0x1_8048_ad8c, 0xf100_0c5f, 0x9b01_0800),
     (0x1_8048_ad90, 0x5400_0200, 0xd65f_03c0),
+    // The two ways to the kernel behind it, which something still takes 30,000 times a second: on to the start of the above.
+    (0x1_8048_adec, 0x1280_0050, 0x17ff_ffdf),
+    (0x1_8048_adf8, 0x1280_0070, 0x17ff_ffdc),
+    // libsystem_kernel's own two are too far for a branch: to the same words, in zeroes that the call thunks (fast.rs) leave free.
+    (0x2_3e2c_deb4, 0x1280_0050, 0x17ff_fbaf),
+    (0x2_3e2c_dec0, 0x1280_0070, 0x17ff_fbac),
+    (0x2_3e2c_cd70, 0, 0xf2e0_0003),
+    (0x2_3e2c_cd74, 0, 0xf2c0_01e3),
+    (0x2_3e2c_cd78, 0, 0xf2bf_ffe3),
+    (0x2_3e2c_cd7c, 0, 0xf298_1103),
+    (0x2_3e2c_cd80, 0, 0xd503_3fdf),
+    (0x2_3e2c_cd84, 0, 0xd53b_e040),
+    (0x2_3e2c_cd88, 0, 0x913b_e063),
+    (0x2_3e2c_cd8c, 0, 0xa940_0861),
+    (0x2_3e2c_cd90, 0, 0x9bc2_7c02),
+    (0x2_3e2c_cd94, 0, 0x9b01_0800),
+    (0x2_3e2c_cd98, 0, 0xd65f_03c0),
     // QuartzCore, AppleDisplay::detachable_layer_impl: as in CODE.
     (0x1_843d_b920, 0x3600_0060, 0xd503_201f),
     // CMCapture, PrewarmThreadSafeSBPs: cameracaptured made the shaders of Apple's image processors at each start, a minute's work for

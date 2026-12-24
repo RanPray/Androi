@@ -73,10 +73,10 @@ struct LinkS { port: u32, set: u32, next: u64, before: u64, after: u64 }
 /// `container`: the data container the sandbox knows it by (NUL-terminated, empty without one);
 /// `once`: the names that are send-once rights, a bit each (mach_port_type tells them apart);
 /// `band`: the jetsam priority runningboardd gave it (memorystatus_control), 0 for idle; `suspended`: since
-/// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run); `dirty`, `clean`: whether it
+/// when it keeps it suspended (pid_suspend; monotonic seconds, 0 while it may run), `held`: 1 meanwhile; `dirty`, `clean`: whether it
 /// has work, and since when it has none (dirty_control).
 #[repr(C)]
-struct TaskS { used: u8, _p: [u8; 3], pid: i32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], dyld: [u64; 2], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
+struct TaskS { used: u8, _p: [u8; 3], pid: i32, held: AtomicU32, uid: u32, gid: u32, persona: u32, exe: [u8; 256], special: [u32; 16], registered: [u32; 3], dyld: [u64; 2], names: [u32; MAXN], urefs: [u16; MAXN], once: [u64; MAXN / 64], springboard_boot_until: u64, band: i32, suspended: u64, dirty: u32, clean: u64, container: [u8; 1024] }
 const NO_PERSONA: u32 = u32::MAX;
 #[repr(C)]
 struct Kernel { events: [AtomicU32; MAXT], lock: shm::Lock, ready: u32, next_port: u32, next_task: u32, since_sweep: u32, swept: u32, next_trace: u32, init_pid: i32, host_special: [u32; 16], entries: [Entry; MAXE], made: Made, ports: [PortS; MAXP], tasks: [TaskS; MAXT], npersona: u32, persona_next: u32, personas: [[u8; 348]; 64], surfaces: crate::iosurface::Table, battery: Battery, watchers: [Watcher; 256], passcode: crate::passcode::State, net: crate::net::Shared, motion: crate::hid::Motion, folders: AtomicU32, gone_events: [u64; 512], costs: [crate::jetsam::Cost; crate::jetsam::COSTS] }
@@ -467,6 +467,7 @@ fn new_task_locked() -> Option<usize> {
     task.springboard_boot_until = 0;
     task.dyld = [0; 2];
     (task.band, task.suspended, task.dirty) = (-1, 0, 0);
+    task.held.store(0, SeqCst);
     task.container[0] = 0;
     (task.uid, task.gid) = (0, 0); // root, as launchd and the boot tasks run
     task.persona = NO_PERSONA;
@@ -572,14 +573,24 @@ pub fn set_band(pid: i32, band: i32) {
 }
 
 /// pid_suspend and pid_resume, which runningboardd calls as nothing or something needs a process again.
-/// False: no such process. shortcut: the process runs on (it seldom has anything to do) until jetsam.rs ends it.
+/// False: no such process. Its threads stand still as they next leave the kernel (`stand_still`).
 pub fn suspend(pid: i32, on: bool) -> bool {
     let _g = lock();
     let Some(t) = k().tasks.iter_mut().find(|t| t.used != 0 && t.pid == pid) else { return false };
     if on == (t.suspended != 0) { return true; }
     t.suspended = if on { monotonic_seconds().max(1) } else { 0 };
+    t.held.store(on as u32, SeqCst);
+    if !on { shm::wake_all(&t.held); }
     if on { log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default())); }
     true
+}
+
+/// Before this thread goes back to guest code: waits while the process is suspended. Widgets and wallpapers that iOS 27 had
+/// suspended drew on and took the CPU from the screen. Nowhere else, so that none stands still with a lock of the kernel's
+/// (after iDroid's wait_task_hold, GPL-3.0).
+pub fn stand_still() {
+    let Some(held) = k().tasks.get(me()).map(|t| &t.held) else { return };
+    while held.load(SeqCst) != 0 { shm::wait(held, 1, None); }
 }
 
 /// proc_info's dirty control (bsd/kern/kern_memorystatus.c): a daemon that tracks says when it has work, so the
@@ -2763,6 +2774,28 @@ pub(crate) mod tests {
 
     /// The IPC tables are one process-wide kernel; the tests share them, so they run one at a time.
     pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_suspended_program_stands_still_until_it_is_resumed() {
+        use std::time::{Duration, Instant};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let task = { let _g = lock(); new_task_locked().unwrap() };
+        let was = ME.swap(task as i32, Relaxed);
+        let pid = i32::MAX - 1; // no process that is there
+        k().tasks[task].pid = pid;
+        stand_still(); // not suspended: at once
+        assert!(suspend(pid, true) && suspend(pid, true));
+        let start = Instant::now();
+        let t = std::thread::spawn(move || { stand_still(); start.elapsed() });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!t.is_finished());
+        assert!(suspend(pid, false)); // once is enough
+        assert!(t.join().unwrap() >= Duration::from_millis(30));
+        ME.store(was, Relaxed);
+        k().tasks[task].used = 0;
+        assert!(!suspend(pid, true));
+    }
 
     #[test]
     fn a_battery_reading_reaches_its_client() {

@@ -54,6 +54,7 @@ pub fn enter_call(r: &mut fast::Regs) {
 }
 /// Back to guest code, once no other thread wants this one to stand still.
 pub fn leave_call(r: &mut fast::Regs) {
+    crate::ipc::stand_still();
     let Some(s) = STOP.with(|s| s.get()) else { return };
     if s.at.swap(GUEST, SeqCst) == HELD || s.count.load(SeqCst) > 0 { s.hold(r); }
     super::signal::leave(s, r);
