@@ -188,8 +188,8 @@ pub fn x1_code(words: &mut [u32], at: u64, rooms: &mut [Room]) -> Result<usize, 
     Ok(n)
 }
 
-/// HWCAP_PACA: the CPU knows the ARMv8.3 instructions.
-pub fn pac() -> bool { unsafe { libc::getauxval(libc::AT_HWCAP) & 1 << 30 != 0 } }
+/// HWCAP_PACA: the CPU knows the ARMv8.3 instructions. ANDROK_NOPAC (the CI's): as a phone whose CPU does not.
+pub fn pac() -> bool { unsafe { libc::getauxval(libc::AT_HWCAP) & 1 << 30 != 0 && std::env::var_os("ANDROK_NOPAC").is_none_or(|v| v.is_empty()) } }
 
 /// Stands in the header's `reserved` word of a program whose code the importer rewrote in its file (the app's
 /// ipa.rs). It is mapped as it lies on the disk then, and only the pages it runs are read, as on an iPhone.

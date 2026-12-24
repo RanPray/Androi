@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- iOS did not start on phones whose chip has no pointer authentication, such as the Snapdragon 6 Gen 1. Did it fail there before? Prepare iOS again.
 - The microphone works.
 - Files shows new folders.
 - Imported apps closed or lost the internet when the Wi-Fi changed.

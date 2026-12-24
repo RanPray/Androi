@@ -232,11 +232,8 @@ fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
         let f = std::fs::File::options().read(true).write(true).open(&p).map_err(|e| err(&p, e))?;
         if let Some((h, m)) = mappings(&f) { parts.push((p, f, h, m)); }
     }
-    let Some((_, f, h, _)) = parts.first() else { return Ok(0) };
-    let mut images = vec![0; le32(h, 0x1C4) as usize * 32];
-    f.read_exact_at(&mut images, le32(h, 0x1C0) as u64).map_err(|e| format!("the list of libraries: {e}"))?;
-    let images: Vec<u64> = images.chunks(32).map(|i| le64(i, 0)).collect();
-    let first = parts[0].3.first().map_or(0, |m| m.addr);
+    let images = libraries(dir)?;
+    let first = parts.first().and_then(|p| p.3.first()).map_or(0, |m| m.addr);
     // Free addresses between the parts.
     let mut taken: Vec<(u64, u64)> = parts.iter().flat_map(|p| p.3.iter().map(|m| (m.addr, m.addr + m.size))).collect();
     taken.sort();
@@ -247,12 +244,7 @@ fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
             let mut b = vec![0u32; m.size as usize / 4];
             let bytes = unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr() as *mut u8, b.len() * 4) };
             f.read_exact_at(bytes, m.off).map_err(|e| err(p, e))?;
-            let mut code = vec![];
-            for &i in images.iter().filter(|&&i| i >= m.addr && i < m.addr + m.size) { code.extend(instructions(bytes, (i - m.addr) as usize).ok_or(format!("the library at {i:#x}"))?); }
-            // No library: a part with stubs, after a page for its header. The first part has the lists of all libraries and no code; the
-            // address of one, 0x2_91c4_f000, reads like an instruction of the A20.
-            if code.is_empty() && m.addr != first { code.push((m.addr + vm::PAGE, m.size.saturating_sub(vm::PAGE))); }
-            for (at, size) in code {
+            for (at, size) in code_of(bytes, m.addr, &images, m.addr == first)? {
                 let from = at.checked_sub(m.addr).filter(|o| o + size <= m.size).ok_or(format!("code at {at:#x} is not in its part"))? as usize / 4;
                 let words = &mut b[from..from + size as usize / 4];
                 n += x1_code(words, at, &mut rooms)?;
@@ -272,6 +264,27 @@ fn x1_prepare(dir: &Path, pac: bool) -> Result<usize, String> {
     }
     std::fs::write(dir.join(ROOMS), out).map_err(|e| format!("{ROOMS}: {e}"))?;
     Ok(n)
+}
+
+/// The addresses of all libraries, from the first file's list.
+fn libraries(dir: &Path) -> Result<Vec<u64>, String> {
+    let err = |e: std::io::Error| format!("the list of libraries: {e}");
+    let f = std::fs::File::open(dir.join(main(dir))).map_err(err)?;
+    let mut h = [0; 0x200];
+    f.read_exact_at(&mut h, 0).map_err(err)?;
+    let mut images = vec![0; le32(&h, 0x1C4) as usize * 32];
+    f.read_exact_at(&mut images, le32(&h, 0x1C0) as u64).map_err(err)?;
+    Ok(images.chunks(32).map(|i| le64(i, 0)).collect())
+}
+
+/// Where the instructions of a part of the cache at `addr` are: address and size. The rest is constants, which can look like them.
+fn code_of(b: &[u8], addr: u64, libraries: &[u64], first: bool) -> Result<Vec<(u64, u64)>, String> {
+    let (size, mut code) = (b.len() as u64, vec![]);
+    for &i in libraries.iter().filter(|&&i| i >= addr && i < addr + size) { code.extend(instructions(b, (i - addr) as usize).ok_or(format!("the library at {i:#x}"))?); }
+    // No library: a part with stubs, after a page for its header. The first part has the lists of all libraries and no code; the
+    // address of one, 0x2_91c4_f000, reads like an instruction of the A20.
+    if code.is_empty() && !first { code.push((addr + vm::PAGE, size.saturating_sub(vm::PAGE))); }
+    Ok(code)
 }
 
 /// The sections with instructions of the library whose header is at `o`: address and size.
@@ -316,9 +329,15 @@ fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Until 0.2 the code for CPUs without pointer authentication was written over constants too, and what they were is lost.
+/// The app offers to prepare such an iOS again (rust/src/firmware.rs).
+const SPOILT: &str = ".androk-prepared-nopac";
+
 fn prepare(dir: &Path, pac: bool, x1: bool) -> Result<(), String> {
-    let marker = |pac| dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "nopac" }));
+    let marker = |pac| dir.join(format!(".androk-prepared-{}", if pac { "pac" } else { "plain" }));
+    if dir.join(SPOILT).exists() { return Err("an older Androi spoilt this iOS: prepare it again".into()); }
     if marker(pac).exists() { return Ok(()); }
+    let libraries = libraries(dir)?;
     let rebased = marker(!pac).exists(); // on another CPU: only its code words are missing
     let t = std::time::Instant::now();
     let (mut words, mut rebases) = (0, 0);
@@ -329,7 +348,7 @@ fn prepare(dir: &Path, pac: bool, x1: bool) -> Result<(), String> {
         let r = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&f), 0) };
         if r == libc::MAP_FAILED { return Err(format!("{}: {}", p.display(), std::io::Error::last_os_error())); }
         let b = unsafe { std::slice::from_raw_parts_mut(r as *mut u8, len) };
-        let res = prepare_file(b, pac, rebased);
+        let res = prepare_file(b, pac, rebased, &libraries);
         unsafe { libc::msync(r, len, libc::MS_SYNC); libc::munmap(r, len); }
         let (w, n) = res.map_err(|e| format!("{}: {e}", p.display()))?;
         words += w;
@@ -340,7 +359,7 @@ fn prepare(dir: &Path, pac: bool, x1: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize), String> {
+fn prepare_file(b: &mut [u8], pac: bool, rebased: bool, libraries: &[u64]) -> Result<(usize, usize), String> {
     if b.len() < 0x200 || &b[..7] != b"dyld_v1" { return Ok((0, 0)); }
     let get = |b: &[u8], o: u64, n: u64| -> Result<(), String> { if o.checked_add(n).is_some_and(|e| e <= b.len() as u64) { Ok(()) } else { Err(format!("out of range at {o:#x}")) } };
     let mut rebases = 0;
@@ -380,11 +399,19 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool) -> Result<(usize, usize)
     let mut words = 0;
     for i in 0..mc {
         let e = (mo + i * 32) as usize;
-        let (size, foff, prot) = (le64(b, e + 8), le64(b, e + 16), le32(b, e + 28));
+        let (addr, size, foff, prot) = (le64(b, e), le64(b, e + 8), le64(b, e + 16), le32(b, e + 28));
         if prot & 4 == 0 || size == 0 { continue; }
         get(b, foff, size)?;
-        let code = &mut b[foff as usize..(foff + size) as usize];
-        words += crate::rewrite::code(unsafe { std::slice::from_raw_parts_mut(code.as_mut_ptr() as *mut u32, code.len() / 4) }, pac);
+        let part = &mut b[foff as usize..(foff + size) as usize];
+        // The thread pointer's reads are one word each, which no constant is; an LDRAA is one in a thousand of all words.
+        let plain = if pac { vec![] } else { code_of(part, addr, libraries, addr == 0x1_8000_0000)? };
+        let mut code = |at: u64, len: u64, pac| -> Result<(), String> {
+            let at = at.checked_sub(addr).filter(|o| o + len <= size && o % 4 == 0).ok_or(format!("code at {at:#x} is not in its part"))?;
+            words += crate::rewrite::code(unsafe { std::slice::from_raw_parts_mut(part[at as usize..].as_mut_ptr() as *mut u32, len as usize / 4) }, pac);
+            Ok(())
+        };
+        code(addr, size, true)?;
+        for (at, len) in plain { code(at, len, false)?; }
     }
     Ok((words, rebases))
 }
@@ -475,6 +502,20 @@ mod tests {
         assert_eq!(word("dyld_shared_cache_arm64e_x1.02", 0x400), SMIN);
         assert_ne!(word("dyld_shared_cache_arm64e_x1.02", vm::PAGE as usize), SMIN);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without pointer authentication `retab` becomes `ret` in a library's code, and a constant beside it stays, though it reads as LDRAA.
+    #[test]
+    fn constants_are_no_code() {
+        let (at, retab, ldraa) = (0x1_8004_0000u64, 0xD65F_0FFFu32, 0xF820_0420u32);
+        let mut b = vec![0u8; vm::PAGE as usize];
+        let mut put = |o: usize, v: &[u8]| b[o..o + v.len()].copy_from_slice(v);
+        put(0, b"dyld_v1  arm64e");
+        for (o, v) in [(0x10, 0x200u32), (0x14, 1), (0x21C, 5), (0x1000, 0xFEED_FACF), (0x1010, 1), (0x1020, 0x19), (0x1024, 72 + 2 * 80), (0x1020 + 64, 2),
+            (0x1020 + 72 + 64, 0x8000_0400), (0x2000, retab), (0x2004, ldraa)] { put(o, &v.to_le_bytes()); }
+        for (o, v) in [(0x200, at), (0x208, vm::PAGE), (0x1020 + 72 + 32, at + 0x2000), (0x1020 + 72 + 40, 4), (0x1020 + 152 + 32, at + 0x2004), (0x1020 + 152 + 40, 4)] { put(o, &v.to_le_bytes()); }
+        assert_eq!(prepare_file(&mut b, false, false, &[at + 0x1000]), Ok((1, 0)));
+        assert_eq!((le32(&b, 0x2000), le32(&b, 0x2004)), (0xD65F_03C0, ldraa));
     }
 
     /// ANDROK_CACHE_27: a folder with a copy of iOS 27's cache, or of its first parts, which this changes.

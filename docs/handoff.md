@@ -246,6 +246,12 @@ switch in Settings is on. Procursus's bootstrap has `libkrw0` without the plugin
 apt refuses every package that needs another ("Depends preferenceloader" in Sileo). `sileo.rs` installs both, and
 `sileo::complete` adds them to a set-up by 0.1.
 
+**CPUs without pointer authentication** (`LSE true, PAC false` in the log; Snapdragon 6 Gen 1): `cache.rs::prepare` writes plain
+instructions over the authenticating ones, in the libraries' code sections alone. Until 0.2 it went over whole mappings, and
+one constant in a thousand reads as LDRAA: ECDSA failed, and with it `cc_fips_test`, which ends the boot. That test is left
+out there, as its sum is of Apple's own code. `ANDROK_FIPS=1` runs it anyway: only `fipspost_post_integrity` may fail.
+`ANDROK_NOPAC=1` makes any CPU such a one; the CI's ui-ram runs with it.
+
 **Changing code**: Android refuses an app to make a changed page of a file executable again (SELinux, `execmod`). `vm::mprotect`
 puts memory of the process's own in the place of such a page; every hook of a C function by a tweak needs that. The CI's
 machines do not refuse it by themselves: `ANDROK_SELINUX` makes them, as in the UI test. A build of 0.2 stopped on a phone
