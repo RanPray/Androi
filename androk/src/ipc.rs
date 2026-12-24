@@ -1504,14 +1504,33 @@ pub fn unanswered() -> Vec<String> {
         let p = &k().ports[id as usize];
         if p.used == 0 || p.count == 0 || p.kobj != Kobj::None { continue; }
         let (mut at, mut from_me, mut left) = (p.head, 0, 10_000);
+        let mut kinds: std::collections::BTreeMap<(i32, u32), (u32, String)> = Default::default(); // by sender and id
         while at != 0 && left > 0 {
             let m = unsafe { &*(at as *const MsgS) };
             let reply = unsafe { *((at + MSG_HEADER as u64 + 8) as *const u32) };
             if waits(reply) && has.len() < 10_000 { has.insert(reply, format!("{} has not read it", whose(id))); }
             from_me += (m.sender == mine) as u32;
+            let msg = unsafe { std::slice::from_raw_parts((at + MSG_HEADER as u64) as *const u8, m.len as usize) };
+            let kind = kinds.entry((m.sender, u32::from_le_bytes(msg[20..24].try_into().unwrap()))).or_default();
+            if kind.0 == 0 && !whose(id).contains("securityd") { kind.1 = names_in(&msg[24..msg.len().min(4096)]); }
+            kind.0 += 1;
             (at, left) = (m.next, left - 1);
         }
-        if from_me > 0 || p.recv_task == mine { unread.push(format!("port {id} of {}: {} unread, {from_me} from here", whose(id), p.count)); }
+        if from_me > 0 || p.recv_task == mine {
+            let mut l = format!("port {id} of {}: {} unread, {from_me} from here", whose(id), p.count);
+            if p.recv_task == mine {
+                let name = |id: u32| k().tasks[me()].names.iter().position(|&n| n == id).map_or(0, name_of);
+                let mut sets = vec![];
+                let mut link = p.links;
+                while link != 0 { let s = unsafe { &*(link as *const LinkS) }; sets.push(name(s.set)); link = s.next; }
+                l += &format!("; name {:#x}, limit {}, in sets {sets:x?}, watched {}", name(id), p.limit, p.watched);
+            }
+            for ((sender, msgh_id), (n, words)) in kinds.iter().take(4) {
+                let who = usize::try_from(*sender).ok().and_then(|t| exe(&k().tasks[t])).unwrap_or_else(|| "the kernel".into());
+                l += &format!("; {n} of id {msgh_id:#x} by {}:{words}", who.rsplit('/').next().unwrap_or_default());
+            }
+            unread.push(l);
+        }
     }
     let mut out: Vec<String> = asks.iter().flatten().filter_map(|a| Some(format!("{:.1} s ago to {}, id {:#x}: {};{}", now - a.at, a.to, a.id, has.get(&a.reply)?, a.words))).collect();
     out.extend(unread);
@@ -3091,6 +3110,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn persona_0_is_the_callers_own() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (mut info, id) = ([0u8; 348], 0u32);
+        let ask = |info: &mut [u8; 348]| persona(&[5, 0, info.as_mut_ptr() as u64, &id as *const u32 as u64, 0, 0]);
+        assert_eq!(ask(&mut info), Err(3), "in no persona");
+        k().tasks[me()].persona = 1001;
+        assert_eq!(ask(&mut info), Ok(0));
+        assert_eq!(info[4..8], 1001u32.to_le_bytes());
+        k().tasks[me()].persona = NO_PERSONA;
+    }
+
+    #[test]
     fn a_request_without_an_answer_is_told() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         init(None);
@@ -3100,9 +3132,11 @@ pub(crate) mod tests {
         for (i, v) in [19 | 21 << 8, 64, server, reply, 0, 0x5151].iter().enumerate() { put32(&mut msg, i * 4, *v); }
         msg[24..55].copy_from_slice(b"getThing:reply\0/varia/a x@y.com");
         assert_eq!(mach_msg([msg.as_mut_ptr() as u64, 1, 64, 0, 0, 0, 0, 0]), 0);
-        let told = || unanswered().into_iter().filter(|l| l.contains("id 0x5151")).collect::<Vec<_>>();
+        let told = || unanswered().into_iter().filter(|l| l.contains(", id 0x5151")).collect::<Vec<_>>();
         let l = told();
         assert!(l.len() == 1 && l[0].contains("has not read it") && l[0].ends_with("; getThing:reply"), "{l:?}");
+        let unread = format!("; name {server:#x}, limit 0, in sets [], watched false; 1 of id 0x5151 by ");
+        assert!(unanswered().iter().any(|l| l.contains(": 1 unread, 1 from here") && l.contains(&unread) && l.ends_with(": getThing:reply")), "{:?}", unanswered());
         let mut out = [0u32; 32];
         assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, server as u64, 0, 0, 0]), 0);
         let to = out[2];
@@ -3633,8 +3667,9 @@ pub fn persona(a: &[u64]) -> Result<u64, i32> {
             else if a[2] != 0 { unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[2] as *mut u8, 348) } }
             Ok(0)
         }
-        5 => { // INFO by id
+        5 => { // INFO by id; 0 is the caller's own (after iDroid's bsd_misc.cpp), which YouTube asks for all the time
             let id = if a[3] != 0 { rd32(a[3]) } else { 0 };
+            let id = if id == 0 { k.tasks[me()].persona } else { id };
             let p = k.personas[..n].iter().find(|p| id_of(p) == id).ok_or(3)?;
             if a[2] != 0 { unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), a[2] as *mut u8, 348) } }
             Ok(0)

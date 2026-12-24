@@ -872,7 +872,7 @@ pub fn dump_ownership() {
     let Some(s) = g.as_ref() else { return };
     log(&format!("androk: workloop owners {:x?}, servicers {:x?}", s.owners, s.serving));
     let now = Instant::now();
-    for (kq, k) in s.kqs.iter().flat_map(|(q, l)| l.iter().map(move |k| (q, k))).filter(|(_, k)| matches!(k.ev.filter, TIMER | USER)) {
+    for (kq, k) in s.kqs.iter().flat_map(|(q, l)| l.iter().map(move |k| (q, k))).filter(|(_, k)| matches!(k.ev.filter, TIMER | USER) || k.ev.filter == MACHPORT && crate::ipc::pending(k.ev.ident as u32)) {
         let due = k.deadline.map(|d| d.saturating_duration_since(now).as_millis() as i64 - now.saturating_duration_since(d).as_millis() as i64);
         log(&format!("androk:   kq {kq:#x} filter {} ident {:#x} flags {:#x} qos {:#x} due in {due:?} ms, enabled {} out {} triggered {}", k.ev.filter, k.ev.ident, k.ev.flags, k.ev.qos, k.enabled, k.inflight, k.triggered));
     }
