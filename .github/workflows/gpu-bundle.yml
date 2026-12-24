@@ -1,0 +1,33 @@
+# iOS's GPU driver (reims-graphics.bundle) on a Mac, by itself: no APK waits for it. The result is an
+# artifact; it goes into rust/ios-drivers by hand, and from there into every APK (rust/build.rs).
+# Runs when this file changes (the line "Built for" below) or by hand.
+# Built for: TikTok's black videos, shader libraries without a size tag (iDroid #2768)
+name: GPU bundle for iOS
+
+on:
+  push:
+    paths: ['.github/workflows/gpu-bundle.yml']
+  workflow_dispatch:
+
+concurrency: gpu-bundle
+
+jobs:
+  bundle:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build reims-graphics.bundle
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+          xcrun --sdk iphoneos --show-sdk-version
+          git config --global user.name ci; git config --global user.email ci@localhost
+          androgpu/reims/scripts/gpu-sources.sh reims-vgpu
+          IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle
+          cd androgpu/reims/build/gpu/bundle && ls -laR reims-graphics.bundle && tar cf "$GITHUB_WORKSPACE/bundle.tar" reims-graphics.bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reims-graphics-bundle
+          path: bundle.tar
+          if-no-files-found: error
