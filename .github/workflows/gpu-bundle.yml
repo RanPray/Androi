@@ -17,7 +17,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # Kept by its sources: the same ones are not built twice.
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: bundle.tar
+          key: reims-bundle-${{ hashFiles('androgpu/reims/gpu/bundle/**', 'androgpu/reims/gpu/patches/reims-vgpu/**', 'androgpu/reims/gpu/sources.lock', 'androgpu/reims/gpu/env.sh', 'androgpu/reims/scripts/*') }}
       - name: Build reims-graphics.bundle
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           ls -d /Applications/Xcode*.app
           X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"
