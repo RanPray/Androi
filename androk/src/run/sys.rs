@@ -1369,10 +1369,12 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         3 | 396 => host(unsafe { libc::read(fd, a[1] as _, a[2] as usize) } as i64),
         4 | 397 if crate::net::is_route(fd) => ok(crate::net::route_write(fd, bytes(a[1], a[2]))?),
         4 | 397 => {
-            // Logged, and not also written: a chatty daemon would fill the app's pipe and wait on it.
-            if unsafe { super::OSLOG } && fd == 2 {
+            // Logged, and not also written: a chatty daemon would fill the app's pipe and wait on it. Always what Androi's own
+            // job says of an imported app (rust/guest/lsrebuild.c).
+            let ours = fd == 2 && (11..600).contains(&a[2]) && bytes(a[1], 11) == b"lsrebuild: ";
+            if (unsafe { super::OSLOG } || ours) && fd == 2 {
                 let text = String::from_utf8_lossy(bytes(a[1], a[2].min(600)));
-                if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
+                if ours || super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(a[2]);
             }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)

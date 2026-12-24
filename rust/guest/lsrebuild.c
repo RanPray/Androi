@@ -112,7 +112,8 @@ static const char *install(id work, id fm) {
     if (ask(ws, "registerApplicationDictionary:", record)) return "ok";
     // iOS 27 takes an app from installd only. A rebuild asks installd what is in its containers, this app too (as iDroid does).
     say("lsrebuild: registering by a rebuild\n");
-    return rebuild() && known(ident, join(bundle, name)) ? "ok" : "iOS did not register it";
+    // place() put the full path in the place of `name`, which is gone.
+    return rebuild() && known(ident, get(record, "Path")) ? "ok" : "iOS did not register it";
 }
 
 /// Installs what is in the inbox. One at a time, under a name of its own: an app that ends this
@@ -126,7 +127,9 @@ static void take(id fm) {
         if (ask(name, "hasPrefix:", str(".")) || ask(name, "hasSuffix:", str(".said")) || !move(join(inbox, name), work)) continue;
         const char *said = install(work, fm);
         m2(fm, "removeItemAtPath:error:", work, 0);
-        say("lsrebuild: "); say((const char *)m0(name, "UTF8String")); say(": "); say(said); say("\n");
+        // One write, one line of androk's log.
+        id line = m1(m1(m1(str("lsrebuild: "), "stringByAppendingString:", name), "stringByAppendingString:", str(": ")), "stringByAppendingString:", str(said));
+        say((const char *)m0(m1(line, "stringByAppendingString:", str("\n")), "UTF8String"));
         int fd = open((const char *)m0(join(inbox, m1(name, "stringByAppendingString:", str(".said"))), "fileSystemRepresentation"), 0x600 | 1, 0644); // O_CREAT | O_TRUNC | O_WRONLY
         unsigned long n = 0;
         while (said[n]) n++;
