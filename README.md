@@ -10,82 +10,113 @@
 </p>
 
 <p align="center">
+  <a href="#what-androi-is">What it is</a> ·
+  <a href="#two-versions-of-ios">iOS 27 and 18</a> ·
+  <a href="#what-works">What works</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#progress">Progress</a> ·
   <a href="#requirements">Requirements</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="docs/faq.md">FAQ</a> ·
-  <a href="#building">Building</a> ·
   <a href="#licenses">Licenses</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/ios-screens.webp" alt="iOS 18.7.2 on a Poco F7: the Lock Screen and the Home Screen with a photo as wallpaper" width="62%">
+  <img src="docs/images/ios27-screens.webp" alt="iOS 27.3 on a Poco F7: the Lock Screen with a glass clock, and the Home Screen with the Dynamic Island" width="62%">
 </p>
-<p align="center"><sub>iOS 18.7.2 on a Poco F7. Both pictures are screenshots from the phone.</sub></p>
+<p align="center"><sub>iOS 27.3 on a Poco F7. Both pictures are screenshots from the phone.</sub></p>
+
+## What Androi is
+
+Androi is an Android app that runs iOS. You install the APK, give it Apple's firmware file, and iOS
+starts in a window: the Lock Screen, the Home Screen, Settings, Safari, the camera, and apps you import.
+Android stays as it is, and you can go back to it at any time.
+
+Android phones and iPhones share the same CPU family (arm64), so iOS's programs can run directly on
+your phone's CPU. What they lack there is Apple's kernel. Androi puts its own in that place, **androk**,
+written in Rust. Each iOS process is an ordinary Linux process inside the app, and androk answers what
+it asks of the system. So there is no emulator and no virtual machine.
+
+Androi contains no Apple software. The firmware comes from Apple's servers, or from your own copy.
+
+It is an experiment, free and open source. It is not a replacement for an iPhone: there is no App
+Store, no iCloud and no calls.
+
+## Two versions of iOS
+
+| | iOS 27.3 | iOS 18.7.2 |
+| --- | --- | --- |
+| iPhone that iOS sees | iPhone 18 Pro (`iPhone19,2`) | iPhone XR (`iPhone11,8`) |
+| Build | `24C69` | `22H124` |
+| Firmware file | 14.1 GB, with **Import IPSW** | 8.68 GB, **Download** in the app or **Import IPSW** |
+| Look | Liquid Glass, Dynamic Island | the classic look; a Dynamic Island if you switch it on |
+| On the Poco F7 | smooth at 2× without Liquid Glass | about 120 fps |
+| Sileo and tweaks | no | yes |
+| Good for | fast phones | every phone that fits, and slower ones |
+
+You can have both. Each keeps its own apps, data and settings, and **Change** on the start page picks
+the one that starts.
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/ios27-about.webp" alt="Settings, General, About on iOS 27.3: iPhone 18 Pro"><br><sub>iOS 27.3 on the Poco F7: Settings › General › About</sub></td>
+    <td width="50%" align="center"><img src="docs/images/ios-screens.webp" alt="iOS 18.7.2 on a Poco F7: the Lock Screen and the Home Screen with a photo as wallpaper"><br><sub>iOS 18.7.2 on the Poco F7, with a photo as wallpaper</sub></td>
+  </tr>
+</table>
+
+## What works
+
+Tested on a Poco F7 (Snapdragon 8s Gen 4). Other phones can differ.
+
+| | Part | Notes |
+| --- | --- | --- |
+| ✅ | **Screen and GPU** | Drawn by the phone's GPU through Vulkan, at 30, 60 or 120 Hz |
+| ✅ | **Touch, keyboard, sound, volume keys, battery** | |
+| ✅ | **Internet** | Over the phone's own connection, Wi-Fi or mobile |
+| ✅ | **Camera and flashlight** | Photos on both versions, without the flash |
+| ✅ | **Video recording and microphone** | iOS 18. On iOS 27 they have problems, planned for 0.4 |
+| ✅ | **Your photo as wallpaper** | Lock Screen and Home Screen |
+| ✅ | **Import IPA** | Apps that are not encrypted, such as open source ones |
+| ✅ | **Sileo and tweaks** | iOS 18, with the rootless bootstrap and ElleKit |
+| ✅ | **Files** | With new folders |
+| ✅ | **Languages** | Androi in 15, iOS in 39. Both follow the phone's, or your choice in Settings |
+| 🟡 | **Videos in imported apps** | Most play. The YouTube app loads forever, its website in Safari plays |
+| 🟡 | **Vibration, motion sensors, turning the screen** | New, little tested on phones |
+| 🟡 | **The power button** as iOS's side button | New |
+| ⬜ | **Bluetooth, calls, SMS** | Missing |
+| ⬜ | **iPadOS on tablets** | Planned for 0.4 |
+| ❌ | **App Store, Apple Account, iCloud, iMessage, FaceTime** | They ask for the chip of a real device |
+
+Known issues are in the [release notes](RELEASE.md), every part in the [Roadmap](docs/roadmap.md).
+
+## Quick start
+
+1. Download `Androi.apk` from the [latest release](../../releases/latest) and open it.
+2. Follow the setup. The app checks your phone and asks to allow background processes.
+3. Get a firmware. For iOS 18.7.2 tap **Download**: it comes from Apple, with Stop and Resume. For
+   iOS 27.3 download [the file](docs/firmware.md#ios-273) in a browser, then tap **Import IPSW**.
+4. Tap **Prepare iOS**. The firmware is decrypted and unpacked on the phone. This is needed once.
+5. Tap **Start iOS**, and swipe up to unlock. If the first swipe does nothing, swipe again.
 
 <p align="center">
   <img src="docs/images/androi-app.webp" alt="The Androi app: the check of the phone, Home, Settings" width="100%">
 </p>
 <p align="center"><sub>The Androi app: the check of the phone, Home and Settings.</sub></p>
 
-## What Androi is
+The first start takes longer than later ones, and iOS works in the background for some minutes after it.
 
-Android phones and iPhones share the same CPU family (arm64). Androi runs **unmodified iOS** directly
-on your phone's CPU and replaces only Apple's kernel with its own, **androk**, written in Rust. Each
-iOS process is an ordinary Linux process inside the app; androk answers its system calls.
+### Make it smoother
 
-It runs **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`) and, since 0.3, **iOS 27.3 for the
-iPhone 18 Pro** (`iPhone19,2`, `24C69`), one beside the other. The app downloads iOS 18.7.2
-from Apple's servers, or you import your own copy. Androi contains no Apple software.
+These are in Androi's **Settings**:
 
-> **Version 0.3: iOS 27 joins iOS 18.** iOS boots to its Home Screen and uses the phone's hardware. On a
-> Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
-> touch, the keyboard, sound, the battery, the volume keys, the internet, the camera with photos and videos, and
-> your own wallpaper. It imports IPA files, and runs Sileo and tweaks. What works and what does not is under
-> [Progress](#progress); fixes and known issues are in the [release notes](RELEASE.md).
+- **Rendering quality.** 3× is the sharpest, 2× is lighter. On iOS 27 choose **2× · no liquid glass** if
+  frames drop. On iOS 18 there is also 1×, blurry but the lightest for the GPU.
+- **Refresh rate.** 60 Hz asks less of the phone than 120 Hz.
+- **Root** (rooted phones only): higher clocks and no process limit. Androi does not need root.
 
-## Quick start
+### Something does not work?
 
-1. Download `Androi.apk` from the [latest release](../../releases/latest).
-2. Follow the setup: the app checks your phone and asks to allow background processes.
-3. Get the firmware: **Download** from Apple (8.68 GB, Stop and Resume) or **Import IPSW**.
-4. Tap **Prepare iOS**: the firmware is decrypted and unpacked on the phone (about 20 GB).
-5. Tap **Start iOS**.
-
-Then open **Settings › Share logs** and send the ZIP: it shows how far iOS got on your phone.
-Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting.md).
-
-## Progress
-
-| | Part | State |
-| --- | --- | --- |
-| ✅ | **App**: setup, device check, firmware download (Stop, Resume) and import, settings, Share logs | done |
-| ✅ | **Firmware preparation** on the phone: IPSW, AEA decryption, APFS, cryptexes | done |
-| ✅ | **androk**: Mach-O and dyld, system calls, Mach IPC between processes, `kevent`, `posix_spawn`, XPC | done |
-| ✅ | **The system**: launchd, about 360 programs, SpringBoard, backboardd | done |
-| ✅ | **Display and GPU**: IOSurface, the framebuffer, Metal on the phone's Vulkan, 30, 60 or 120 Hz | done (Poco F7) |
-| ✅ | **Touch, keyboard, sound, volume, battery** | done (Poco F7) |
-| ✅ | **Your photo as wallpaper**, on the Lock Screen and the Home Screen | done (Poco F7) |
-| ✅ | **Internet** over the phone's connection | done (Poco F7) |
-| ✅ | **Camera**: photos; the **flashlight** | done (Poco F7) |
-| ✅ | **Video recording** | done, with sound (Poco F7) |
-| ✅ | **Import IPA**: apps that are not encrypted, such as open source ones | done (Poco F7) |
-| ✅ | **Sileo**, the rootless bootstrap, tweaks with ElleKit | done (Poco F7) |
-| ✅ | **Microphone** | done (Poco F7) |
-| 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
-| ✅ | **Files**, with new folders | done (Poco F7) |
-| 🟡 | **The power button** as iOS's side button | new |
-| ✅ | **Languages**: Androi in 15, iOS in 39, by itself the phone's; Settings › Language | done (Poco F7) |
-| 🟡 | **Videos in imported apps** | most play (Poco F7); the YouTube app loads forever, its site in Safari plays |
-| 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
-| ⬜ | Bluetooth, telephony | planned |
-| ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
-| ✅ | **iOS 27.3** of the iPhone 18 Pro, next to iOS 18.7.2 | done (Poco F7); smoothest without Liquid Glass |
-| ⬜ | Other iOS versions and iPadOS | planned |
-
-"CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
-The full list is in the [Roadmap](docs/roadmap.md).
+Open **Settings › Share logs** and send the ZIP in an [issue](../../issues). It shows how far iOS got on
+your phone. More in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting.md).
 
 ## Requirements
 
@@ -103,7 +134,7 @@ The **Device** screen checks all of this. Which phones fit: [Phones](docs/phones
 ## How it works
 
 ```
- Android app (Rust)                           androk (Rust)                   iOS 18.7.2, unmodified
+ Android app (Rust)                           androk (Rust)                   iOS, unmodified
  ┌───────────────────────┐   starts    ┌───────────────────────────┐  seccomp  ┌──────────────────────┐
  │ setup, firmware,      │ ──────────▶ │ answers every system call │ ◀──────── │ launchd, daemons,     │
  │ display, gpu-host     │             │ Mach IPC, kevent, IOKit,  │  traps    │ SpringBoard,          │
@@ -115,7 +146,10 @@ The **Device** screen checks all of this. Which phones fit: [Phones](docs/phones
   emulation and no virtual machine.
 - **androk** stands in for XNU: a seccomp filter traps each BSD call, Mach trap and IOKit call, and
   androk answers it. Mach ports and their queues live in memory every iOS process shares.
-- **iPhone XR identity.** androk shows iOS the device tree and IOKit registry of an iPhone XR (A12).
+- **An iPhone's identity.** androk shows iOS the device tree and IOKit registry of the iPhone its firmware
+  is for: an iPhone XR for 18.7.2, an iPhone 18 Pro for 27.3.
+- **Newer instructions.** iOS 27.3 is built for the newest iPhone CPU. Androi replaces the instructions a
+  phone's CPU does not have as it prepares and loads the programs ([iOS 27](docs/ios27.md)).
 - **Graphics.** iOS's Metal loads a driver bundle for the accelerator androk shows. Its commands go
   through androk to `gpu-host`, a process of the app, which carries them out on the phone's Vulkan
   driver. A finished frame is an Android hardware buffer and goes to the screen without a copy. The
@@ -135,6 +169,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS IPSW files: download, check, decryption, unpacking |
+| [iOS 27](docs/ios27.md) | What iOS 27.3 needed: CPU, screen, camera, frame rate |
 | [androk](docs/androk.md) | The kernel: system calls, memory, IPC, what works |
 | [FAQ](docs/faq.md) | Emulator or not, root, App Store, iCloud, speed, battery, safety |
 | [Troubleshooting](docs/troubleshooting.md) | Share logs, a stopped download, failed preparation |

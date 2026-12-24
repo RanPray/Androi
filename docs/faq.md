@@ -9,7 +9,7 @@ own CPU and replaces only the kernel, with its own kernel, androk.
 
 Yes, to its Home Screen. On a Poco F7 it unlocks, opens its own apps and follows the finger at up to
 120 Hz. Phones other than that one are untested. The first start after "Prepare iOS" takes longer
-than the later ones. What is missing is in the [README](../README.md#progress).
+than the later ones. What is missing is in the [README](../README.md#what-works).
 
 ### Is it an emulator?
 
