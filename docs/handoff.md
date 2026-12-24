@@ -82,6 +82,11 @@ Shared-cache code patches go in the `CODE` table in `androk/src/run/cache.rs`.
 
 ## CI
 
+- iOS's GPU driver (`reims-graphics.bundle`) is built on a Mac by `.github/workflows/gpu-bundle.yml` alone; `build.yml` never
+  builds it. After a change in `androgpu/reims/gpu/bundle`, its patches or `sources.lock`: run that workflow, take the artifact and
+  copy it to `rust/ios-drivers/System/Library/Extensions/`. A forgotten copy is silent: until Dec 24 the APKs held a driver older
+  than its sources. GitHub drops a job that found no Mac after 15 minutes; the Intel labels have the shortest queue.
+
 Commits carry `[skip ci]`; start the workflow by hand on `androk-dev`: without inputs it builds the APK and runs every
 test. With `only=1` (or `2`: two boots) just the UI jobs run, about ten minutes: `jobs` picks them (JSON), `do` gives your
 own steps after unlocking (`name x,y[>x,y] [hold=] [quiet=] [limit=] [key=] [turn=] [boot=]; ...`), `oslog=a,+b` logs a
