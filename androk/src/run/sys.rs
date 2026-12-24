@@ -1406,7 +1406,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             let p = at(a[0], a[1], a[2] & 0x100 == 0)?;
             as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[2]), a[3] as u32) } as i64)
         }
-        6 | 399 => { super::kevent::closed(fd); host(unsafe { libc::close(fd) } as i64) }
+        6 | 399 => { if is_app() { crate::net::cut_short(fd); } super::kevent::closed(fd); host(unsafe { libc::close(fd) } as i64) }
         20 => ok(pid() as u64),
         39 => ok(ppid() as u64),
         // The number of the file with a document id, as APFS answers {id, 1, the number}: the same one here (attrlist.rs).

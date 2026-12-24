@@ -929,6 +929,27 @@ pub fn datagram(fd: i32, n: u64, out: bool) {
     if let Ok(mut all) = DATAGRAMS.try_lock() { all.entry(fd).or_default()[out as usize] += n; }
 }
 
+/// A connection about to be closed that the server answered with next to nothing: the network or the server cut it. The first
+/// 8 of an app go into the log.
+pub fn cut_short(fd: i32) {
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    if TOLD.load(Relaxed) >= 8 || known(fd, |_| ()).is_none() || !is_stream(fd) { return; }
+    let (mut a, mut n, mut t, mut l) = ([0u8; 28], 28u32, [0u8; 256], 256u32);
+    // The peer's address is gone from a connection that ended: only one the server closed (8, CLOSE_WAIT) still has it.
+    if unsafe { libc::getpeername(fd, a.as_mut_ptr() as _, &mut n) } != 0
+        || unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_INFO, t.as_mut_ptr() as _, &mut l) } != 0 { return; }
+    let q = |at: usize| u64::from_le_bytes(t[at..at + 8].try_into().unwrap());
+    if t[0] != 8 || q(128) > 100 || q(200) == 0 { return; }
+    let ip: std::net::IpAddr = match a[0] as i32 {
+        libc::AF_INET => <[u8; 4]>::try_from(&a[4..8]).unwrap().into(),
+        libc::AF_INET6 => <[u8; 16]>::try_from(&a[8..24]).unwrap().into(),
+        _ => return,
+    };
+    if ip.is_loopback() { return; }
+    TOLD.fetch_add(1, Relaxed);
+    crate::ipc::log(&format!("androk: {ip}:{} ended the connection after {} bytes, sent {}", u16::from_be_bytes([a[2], a[3]]), q(128), q(200)));
+}
+
 /// The program's connections to the Internet, for the log: where to, bytes in and out, and Linux's state if it is not open (1).
 pub fn connections() -> String {
     let mut all: Vec<(u64, String)> = Vec::new();

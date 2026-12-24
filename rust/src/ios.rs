@@ -353,10 +353,13 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// Rewrites launchd's job cache so that a boot starts the core daemons only: the disabled jobs go,
 /// and the rest lose what starts them early (about 300 of 628 jobs), keeping their Mach services,
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
-/// firmware's file, which stays as launchd.plist.orig; bump `pruned` when the rules or lists change.
+/// firmware's file, which stays as launchd.plist.orig, again whenever a list changed; bump the number in `pruned` when a rule did.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let ios18 = build(root) == "22H124";
-    let pruned = if ios18 { "7" } else { "27-6" };
+    let lists = [include_str!("disabled-daemons.txt"), include_str!("kept-daemons.txt"), &OFF_27.concat()].concat();
+    // FNV-1a
+    let sum = lists.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let pruned = format!("{} {sum:016x}", if ios18 { "8" } else { "27-7" });
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
@@ -374,7 +377,7 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let tmp = dir.join("launchd.plist.tmp");
     doc.to_file_binary(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &cache).map_err(e)?;
-    std::fs::write(&stamp, pruned).map_err(e)?;
+    std::fs::write(&stamp, &pruned).map_err(e)?;
     prep_log(&format!("launchd jobs: {left} of {all} kept, {on_demand} now start on demand"));
     Ok(())
 }
