@@ -10,7 +10,7 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import subprocess
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras

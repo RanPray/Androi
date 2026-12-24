@@ -593,6 +593,7 @@ pub fn run(o: Options) -> Result<(), String> {
     // Androi's (androcam/, installed by rust/src/ios.rs) in a folder of its own first.
     if o.argv.first().is_some_and(|p| p.ends_with("/cameracaptured")) && o.root.join("System/Library/Androi/ISP.mediacapture").exists() {
         env.push("DYLD_LIBRARY_PATH=/System/Library/Androi".into());
+        if unsafe { OSLOG_DEBUG } { env.push("DYLD_PRINT_SEARCHING=1".into()); }
     }
     // Drawn on the CPU, Core Animation's asynchronous layers can stall or abort backboardd (iDroid's Kernel.java).
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
