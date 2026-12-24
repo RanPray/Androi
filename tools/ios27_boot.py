@@ -23,6 +23,12 @@ os.makedirs(ui.OUT, exist_ok=True)
 # As the app does for another screen (rust/src/ios.rs, screen_changed): iOS keeps the size of the last round's.
 kept = sys.argv[2] + "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
 if os.path.exists(kept): os.remove(kept)
+# This round: "no liquid glass", as the app writes it.
+import plistlib
+less = sys.argv[2] + "/private/var/mobile/Library/Preferences/com.apple.Accessibility.plist"
+d = plistlib.load(open(less, "rb")) if os.path.exists(less) else {}
+d["EnhancedBackgroundContrastEnabled"] = True
+plistlib.dump(d, open(less, "wb"), fmt=plistlib.FMT_BINARY)
 
 
 host, gpu = ui.gpu_host(1)
