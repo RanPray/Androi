@@ -293,7 +293,7 @@ impl Pick {
         let q = crate::ios::quality();
         match self {
             Pick::Size => crate::ios::POINTS.iter().map(|&p| (p, if p == 0 { format!("{} · {} pt", tr("Auto"), crate::ios::sizes(q, 0).0) } else { format!("{p} pt wide") }, pixels(q, p))).collect(),
-            Pick::Quality => crate::ios::SHARPEST.iter().map(|&i| {
+            Pick::Quality => crate::ios::SHARPEST.iter().filter(|&&i| crate::ios::QUALITY[i].0 != 3 || firmware::current().build == "22H124").map(|&i| {
                 let (half, plain) = crate::ios::QUALITY[i];
                 // Reduce Transparency: iOS 18 has blurs to lose, the later ones their glass (those with an island of their own).
                 let less = if !plain { String::new() } else { format!(" · {}", tr(if firmware::current().island { "no liquid glass" } else { "no blur" })) };

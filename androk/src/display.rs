@@ -43,7 +43,7 @@ fn parse(s: &str) -> Option<Screen> {
     let (size, island) = s.strip_suffix(" island").map_or((s, false), |s| (s, true));
     let (px, scale) = size.split_once('@')?;
     let (w, h) = px.split_once('x')?;
-    let half = match scale { "0.5" => 1, "1" => 2, "1.5" => 3, "2" => 4, "3" => 6, _ => return None };
+    let half = match scale { "1" => 2, "1.5" => 3, "2" => 4, "3" => 6, _ => return None };
     let s = Screen { w: w.parse().ok()?, h: h.parse().ok()?, half, island };
     let (w, h) = (2 * s.w / half, 2 * s.h / half); // points
     ((320..=800).contains(&w) && (568..=1850).contains(&h)).then_some(s)
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!((parse("828x1792@2"), xr.product(), xr.ppi()), (Some(xr), vec![], 326));
         assert_eq!(parse("828x1840@2").unwrap().product(), vec![]);
         assert_eq!(parse("1080x2340@3").unwrap().product(), [("artwork-scale-factor", vec![3]), ("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![165, 3])]);
-        assert_eq!((parse("621x1380@1.5"), parse("207x460@0.5").unwrap().half), (Some(Screen { w: 621, h: 1380, half: 3, island: false }), 1));
+        assert_eq!(parse("621x1380@1.5"), Some(Screen { w: 621, h: 1380, half: 3, island: false }));
         assert_eq!(parse("414x920@1").unwrap().product(), vec![]);
         assert!(["", "0x0@2", "828x1792", "828x1792@9"].iter().all(|s| parse(s).is_none()));
     }

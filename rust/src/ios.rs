@@ -522,10 +522,12 @@ pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth"
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
 
 /// How sharp iOS draws (Settings, file data/quality, a place in this list): half pixels a point, and whether without blurs. New ones go last.
-pub const QUALITY: [(u32, bool); 8] = [(4, true), (4, false), (6, false), (3, false), (3, true), (2, false), (2, true), (1, false)];
+pub const QUALITY: [(u32, bool); 7] = [(4, true), (4, false), (6, false), (3, false), (3, true), (2, false), (2, true)];
 /// The same from the sharpest to the lightest, for Settings.
-pub const SHARPEST: [usize; 8] = [2, 1, 0, 3, 4, 5, 6, 7];
-pub fn quality() -> usize { Some(choice("quality", 1)).filter(|q| *q < QUALITY.len()).unwrap_or(1) }
+pub const SHARPEST: [usize; 7] = [2, 1, 0, 3, 4, 5, 6];
+pub fn quality() -> usize { offered(choice("quality", 1), firmware::current().build == "22H124") }
+/// Only iOS 18 takes 1.5 (androk/src/run/cache.rs, HALF_SCALE): the others draw at 2 then.
+fn offered(q: usize, ios18: bool) -> usize { match q { 3 if !ios18 => 1, 4 if !ios18 => 0, 0..=6 => q, _ => 1 } }
 /// A scale from its half pixels: "1.5".
 pub fn scale_name(half: u32) -> String { (half as f32 / 2.0).to_string() }
 /// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
@@ -1030,7 +1032,8 @@ mod tests {
         assert_eq!((super::fit(1, 0, (0, 0)), super::fit(1, 0, (1600, 2560))), ((414, 896, 4), (414, 896, 4))); // the XR's own
         assert_eq!((super::fit(1, 0, (1080, 2400)), super::fit(2, 0, (1080, 2400)), super::fit(2, 0, (1220, 2712))), ((414, 920, 4), (360, 800, 6), (390, 866, 6)));
         assert_eq!((super::fit(0, 320, (1080, 2400)), super::fit(1, 7, (720, 1600))), ((320, 712, 4), (360, 800, 4)));
-        assert_eq!((super::fit(3, 0, (1080, 2400)), super::fit(7, 0, (1080, 2400)), super::scale_name(3), super::scale_name(4)), ((414, 920, 3), (414, 920, 1), "1.5".into(), "2".into()));
+        assert_eq!([(3, true), (3, false), (4, false), (9, true)].map(|(q, i)| super::offered(q, i)), [3, 1, 0, 1]);
+        assert_eq!((super::fit(3, 0, (1080, 2400)), super::fit(5, 0, (1080, 2400)), super::scale_name(3), super::scale_name(4)), ((414, 920, 3), (414, 920, 2), "1.5".into(), "2".into()));
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
         let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
         let prefs = root.join("private/var/mobile/Library/Preferences");
