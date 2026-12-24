@@ -158,7 +158,7 @@ pub fn boot(androk: PathBuf) {
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
-                .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
+                .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if build(&root) == "22H124" { "" } else { ENV_27 }].join(";"))
                 .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     mine = Some(c.id() as i32);
@@ -451,6 +451,10 @@ pub fn take_cpu_notice() -> bool { CPU_NOTICE.swap(false, std::sync::atomic::Ord
 /// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
 /// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
 const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1";
+
+/// iOS 27 as well. CoreAnimation draws what asks for no rate of its own at 60 a second on an iPhone with ProMotion
+/// (CAPrefers60HzAPT), so a frame that is late costs two refreshes; 2 turns that off, as on the iPhone XR that iOS 18 is.
+const ENV_27: &str = "CA_FRAME_RATE_POLICY=2";
 
 static GPU: Mutex<Option<std::process::Child>> = Mutex::new(None);
 

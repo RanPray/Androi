@@ -205,12 +205,16 @@ def gpu_host(n):
     return None, ""
 
 
-def boot(n, gpu):
-    # What the app tells iOS's daemons with a GPU (rust/src/ios.rs).
+def app_const(name):
+    """What the app tells iOS's daemons (rust/src/ios.rs)."""
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../rust/src/ios.rs")).read()
-    gpu_env = re.search(r'const GPU_ENV: &str = "([^"]*)"', src).group(1)
+    return re.search(r'const %s: &str = "([^"]*)"' % name, src).group(1)
+
+
+def boot(n, gpu):
+    gpu_env = app_const("GPU_ENV")
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
-    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROK_SELINUX="1", ANDROI_CAMERA=CAMERA, ANDROI_MIC=MIC, ANDROI_HAPTIC=HAPTIC, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1", ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
+    env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROK_SELINUX="1", ANDROI_CAMERA=CAMERA, ANDROI_MIC=MIC, ANDROI_HAPTIC=HAPTIC, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1;" + os.environ.get("ANDROI_SYSTEM_ENV", ""), ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")

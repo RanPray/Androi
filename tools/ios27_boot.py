@@ -9,12 +9,15 @@ import sys
 import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
+os.environ.setdefault("ANDROI_HZ", "120")  # as a phone that can
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import subprocess
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras
 import ui_test as ui
+# What the app tells iOS 27, and CoreAnimation's own word on the rates it chooses.
+os.environ["ANDROI_SYSTEM_ENV"] = ui.app_const("ENV_27") + ";CA_PRINT_FRAME_RATE_ARBITRATION=1"
 
 os.makedirs(ui.OUT, exist_ok=True)
 host, gpu = ui.gpu_host(1)

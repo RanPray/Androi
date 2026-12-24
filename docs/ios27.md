@@ -135,3 +135,12 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-in-03)): the app's part is
    written, the Home Screen, Settings, Safari, Photos, Camera, Notes, Mail, Messages, Music, Calendar, Health and the App Store
    open in the CI. Not yet tried on a phone.
+
+## Frame rate
+
+Core Animation gives what asks for no rate of its own (`CAFrameRateRangeToFrameIntervalRange` with
+an empty range) the display's full rate on an iPhone XR, and 60 a second on an iPhone with ProMotion
+(`CAPrefers60HzAPT`). On a phone's 120 Hz screen the log then shows pictures 2 or 4 refreshes apart
+and hardly ever 1 or 3 (`androk: 240 swaps at …, refreshes after the last [1, 2, 3, 4, more]`).
+`CA_FRAME_RATE_POLICY=2` turns that off (1 turns it on, on any device); the app sets it for iOS 27
+(`ENV_27` in `rust/src/ios.rs`). `CA_PRINT_FRAME_RATE_ARBITRATION=1` prints the rates asked for.
