@@ -279,8 +279,11 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
             ("ExternalConnected", V::Bool(false)), ("IsCharging", V::Bool(false)), ("FullyCharged", V::Bool(false)), ("CurrentCapacity", num(0)),
             ("MaxCapacity", num(100)), ("DesignCapacity", num(3279)), ("CycleCount", num(0)), ("Serial", st("ANDROIBATTERY001"))]), Some(pf));
     // The camera's image processor, the first class CMCapture looks for: it then loads
-    // H16ISP.mediacapture (androcam/) for the lenses.
-    if crate::camera::on() { b.service("AppleH16CamIn", "AppleH16CamIn", &[("FirmwareLoaded", V::Bool(true))], pf); }
+    // H16ISP.mediacapture (androcam/) for the lenses. iOS 27 has one class for all, and ISP.mediacapture (after iDroid).
+    if crate::camera::on() {
+        let class = if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) { "AppleCamera" } else { "AppleH16CamIn" };
+        b.service(class, class, &[("FirmwareLoaded", V::Bool(true))], pf);
+    }
     // The Wi-Fi card (wifi.rs). libMobileGestalt waits without end for an IONetworkController when it wants
     // the MAC address, which it reads off a parent of it, and /chosen has none.
     let bus = b.add("wlan", "AppleARMIODevice", &["AppleARMIODevice", "IOService", "IORegistryEntry", "OSObject"], 1,

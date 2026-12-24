@@ -10,13 +10,14 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,cameracaptured,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import ui_test as ui
 
 os.makedirs(ui.OUT, exist_ok=True)
 host, gpu = ui.gpu_host(1)
 screen, t0, seen = ui.Screen(), time.monotonic(), 0
+lenses = ui.Lenses()
 p = ui.boot(1, gpu)
 def watch(until):
     global seen
@@ -62,6 +63,11 @@ if p.poll() is None:
                        ("mail", 64, 425), ("messages", 252, 830), ("music", 351, 830), ("calendar", 159, 320), ("maps", 351, 425), ("health", 64, 640)):
         ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
         ui.step(screen, p, name, x, y, quiet=8, limit=40)
+        if name == "camera":
+            lenses.asked("camera")
+            ui.step(screen, p, "camera-not-now", 199, 523, quiet=8, limit=40)  # Photographic Styles
+            ui.step(screen, p, "camera-shutter", 207, 722, quiet=8, limit=40)
+            lenses.asked("camera-shutter")
         if name == "calendar": ui.step(screen, p, "calendar-no", 130, 531, quiet=5, limit=20)  # no notifications
     watch(end)
 ui.stop(p)

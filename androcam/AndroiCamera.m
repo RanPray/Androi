@@ -30,6 +30,8 @@ struct Base {
 struct Table { const void* reserved; const struct Base* base; const void* methods; };
 
 enum { kBadArgument = -12780, kNoProperty = -12784, kMinRate = 15, kMaxRate = 30 };
+// The iPhone 18 Pro's (iOS 27), else the iPhone XR's.
+#define PROFILE_V63 @"/System/Library/PrivateFrameworks/CMCapture.framework/V63/AVCaptureSession.plist"
 #define PROFILE @"/System/Library/PrivateFrameworks/CMCapture.framework/N841/AVCaptureSession.plist"
 
 static os_log_t gLog;
@@ -475,7 +477,8 @@ static const struct Table device_table = {NULL, &device_base, &device_methods};
 __attribute__((visibility("default"))) int H16ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID, CFTypeRef* out) {
   loaded();
   // The app rewrites the profile for the phone's lenses (rust/src/camera.rs) and names each stream.
-  NSDictionary* profile = [NSDictionary dictionaryWithContentsOfFile:PROFILE];
+  NSDictionary* profile = [NSDictionary dictionaryWithContentsOfFile:PROFILE_V63];
+  if (!profile) profile = [NSDictionary dictionaryWithContentsOfFile:PROFILE];
   NSMutableArray* streams = [NSMutableArray array];
   for (NSDictionary* device in (NSArray*)profile[@"AVCaptureDevices"]) {
     NSString *name = device[@"uniqueName"], *port = device[@"AndroiPortType"];
@@ -505,6 +508,11 @@ __attribute__((visibility("default"))) int H16ISPCaptureDeviceCreate(CFAllocator
   if (!err) *(CFArrayRef*)CMBaseObjectGetDerivedStorage(*out) = CFArrayCreateCopy(alloc, (CFArrayRef)streams);
   LOG("camera with %lu lenses: %d", [streams count], err);
   return err;
+}
+
+// iOS 27 asks ISP.mediacapture, beside the IOKit class AppleCamera, for this name.
+__attribute__((visibility("default"))) int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID, CFTypeRef* out) {
+  return H16ISPCaptureDeviceCreate(alloc, deviceID, out);
 }
 
 // ---- The viewfinder ----

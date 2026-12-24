@@ -379,18 +379,22 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Off in iOS 27 as well (iDroid's list, GPL-3.0): cloudd ends without a volume that has data protection, fileindexerd without
+/// Off in iOS 27 as well (iDroid's list, GPL-3.0), though kept-daemons.txt may name them: PerfPowerServices took a whole CPU on
+/// the Poco F7 all the time; cloudd ends without a volume that has data protection, fileindexerd without
 /// APFS's own calls, each again and again; promotedcontentd, for advertisements, has an instruction that only Apple's CPUs know; the others serve Apple Intelligence, the watch and the cellular network.
-const OFF_27: [&str; 26] = ["ap.promotedcontentd", "cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
+const OFF_27: [&str; 27] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
     "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
     "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
     "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
 
 /// How many jobs start on demand now and did not before.
 fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
-    let (mut off, kept) = (labels(include_str!("disabled-daemons.txt")), labels(include_str!("kept-daemons.txt")));
+    let (mut off, mut kept) = (labels(include_str!("disabled-daemons.txt")), labels(include_str!("kept-daemons.txt")));
     let more = OFF_27.map(|l| format!("com.apple.{l}"));
-    if !ios18 { off.extend(more.iter().map(|l| l.as_str())); }
+    if !ios18 {
+        off.extend(more.iter().map(|l| l.as_str()));
+        kept.retain(|l| !more.iter().any(|m| m == l));
+    }
     let label = |j: &plist::Value| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()).unwrap_or("").to_owned();
     jobs.retain(|_, j| { let l = label(j); kept.contains(&*l) || !off.contains(&*l) });
     let mut n = 0;
@@ -426,7 +430,9 @@ fn install_drivers(root: &std::path::Path) {
     let ios18 = build(root) == "22H124";
     for (rel, bytes) in DRIVERS.iter().chain([&LSREBUILD]) {
         if !ios18 && rel.ends_with("ShutterLiquid.metallib") { continue; } // in place of 18.7.2's own shaders
-        let p = root.join(rel);
+        // The same plug-in, under the name iOS 27 looks for.
+        let rel = if ios18 { rel.to_string() } else { rel.replace("H16ISP.mediacapture", "ISP.mediacapture") };
+        let p = root.join(&rel);
         if std::fs::read(&p).is_ok_and(|b| b == *bytes) { continue; }
         let ok = p.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&p, bytes).is_ok();
         prep_log(&format!("driver {rel}: {}", if ok { "installed" } else { "not written" }));

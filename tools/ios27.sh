@@ -1,6 +1,6 @@
 #!/bin/bash
 # A push that changes this file starts a job with a fresh system; see .github/workflows/ios27.yml.
-# Last round: the first of 0.3.
+# Last round: the cameras.
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   old=$(git rev-parse HEAD)
@@ -33,6 +33,16 @@ if [ ! -e iosroot/Applications/PosterBoard.app/PosterBoard ]; then
   rm -f os.aea os.dmg; ls iosroot/Applications | wc -l; df -h / | tail -1
 fi
 rust/target/release/androi-ci ready iosroot
+python3 - iosroot/System/Library/PrivateFrameworks/CMCapture.framework/V63 <<'EOF'
+import os, plistlib, sys
+for f in ("AVCaptureSession.apple.plist", "AVCaptureSession.plist"):
+    p = os.path.join(sys.argv[1], f)
+    if not os.path.exists(p): print(f, "is not there"); continue
+    for d in plistlib.load(open(p, "rb")).get("AVCaptureDevices", []):
+        m = d.get("MultiStream", {})
+        print(f, d.get("uniqueName"), d.get("deviceType"), d.get("position"), "presets", len(m.get("AVCaptureSessionPresets", {})), "streams", list(m.get("FigCaptureStreamFormats", {}))[:3])
+EOF
+ls -la iosroot/System/Library/MediaCapture
 # The app database remembers what an earlier round's kernel could run: iOS makes it anew.
 find iosroot/private/var -name '*.csstore*' -print -delete | head
 ls -la iosroot/System/Library/PrivateFrameworks/EmailDaemon.framework | grep -i 'mom\|plist'

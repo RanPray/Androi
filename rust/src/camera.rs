@@ -20,14 +20,19 @@ pub struct Lens {
     pub flash: bool,
 }
 
-const FOLDER: &str = "System/Library/PrivateFrameworks/CMCapture.framework/N841";
+/// The iPhone 18 Pro's, else the iPhone XR's.
+fn folder(root: &Path) -> std::path::PathBuf {
+    let all = root.join("System/Library/PrivateFrameworks/CMCapture.framework");
+    let v63 = all.join("V63");
+    if v63.join("AVCaptureSession.plist").exists() { v63 } else { all.join("N841") }
+}
 
 /// Whether iOS gets the lenses while the switch in Settings was never touched: with more than 4 GB.
 pub fn by_default() -> bool { crate::device::ram_class(crate::device::ram_gib()) > 4 }
 
 /// Writes the capture profile and the Camera app's first settings into iOS's root.
 pub fn configure(root: &Path, lenses: &[Lens]) -> Result<(), String> {
-    let (path, apple) = (root.join(FOLDER).join("AVCaptureSession.plist"), root.join(FOLDER).join("AVCaptureSession.apple.plist"));
+    let (path, apple) = (folder(root).join("AVCaptureSession.plist"), folder(root).join("AVCaptureSession.apple.plist"));
     if !apple.exists() { std::fs::copy(&path, &apple).map_err(|e| e.to_string())?; }
     let source = Value::from_file(&apple).map_err(|e| e.to_string())?;
     let mut made = Vec::new();
