@@ -53,8 +53,8 @@ fn parse(s: &str) -> Option<Screen> {
 const ISLANDS: [(u32, u32, u32, u32); 4] = [(393, 852, 2556, 55), (402, 874, 2622, 62), (430, 932, 2796, 55), (440, 956, 2868, 62)];
 
 impl Screen {
-    /// Pixels an inch, on glass as wide as the XR's.
-    pub fn ppi(self) -> u32 { 326 * self.w / 828 }
+    /// Pixels an inch, on glass as wide as the XR's. Below two pixels a point what it would be with two: no iPhone has fewer.
+    pub fn ppi(self) -> u32 { 326 * self.w * self.half.max(4) / self.half / 828 }
     /// What the device tree's /product says of this screen, where it is not the XR's, by the nearest phone with an island: UIKit takes the shape (the corners, the status
     /// bar around the camera) from it. After iDroid (GPL-3.0). SpringBoard knows an island's place on real iPhones' widths only: any
     /// other width gets the status bar of a phone with a notch (run/cache.rs, CODE), island or not.
@@ -421,7 +421,8 @@ mod tests {
         assert_eq!(parse("828x1840@2").unwrap().product(), vec![]);
         assert_eq!(parse("1080x2340@3").unwrap().product(), [("artwork-scale-factor", vec![3]), ("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![165, 3])]);
         assert_eq!(parse("621x1380@1.5"), Some(Screen { w: 621, h: 1380, half: 3, island: false }));
-        assert_eq!(parse("414x920@1").unwrap().product(), vec![]);
+        let one = parse("414x920@1").unwrap();
+        assert_eq!((one.product(), one.ppi()), (vec![], 326));
         assert!(["", "0x0@2", "828x1792", "828x1792@9"].iter().all(|s| parse(s).is_none()));
     }
 
