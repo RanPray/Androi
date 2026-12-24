@@ -198,20 +198,54 @@ fn drop_camera(dir: &Path) -> Result<(), String> {
     let header = std::fs::File::open(dir.join(main(dir))).ok().and_then(|f| mappings(&f)).ok_or("no cache header")?.0;
     let (addr, size) = (le64(&header, 0x108), le64(&header, 0x110)); // dylibsTrieAddr, dylibsTrieSize
     let Some(words) = words_at(dir, addr, size / 4 * 4) else { log("androk: the shared cache has no index of paths"); return Ok(()) };
-    match camera_word(&words) {
+    match camera_word(&words, b"/System/Library/MediaCapture/ISP.mediacapture") {
         Some((i, new)) => { apply(dir, &[(addr + 4 * i as u64, words[i], new)], true)?; }
-        None => log("androk: no camera plug-in in the shared cache's index"), // each boot after the first
+        // Each boot after the first. The name of a library that is always there tells whether the index was read.
+        None => log(&format!("androk: no camera plug-in in the shared cache's index of {size} bytes; libobjc in it: {}", camera_word(&words, b"/usr/lib/libobjc.A.dylib").is_some())),
     }
     Ok(())
 }
-/// The word of the index that has the last letter of the plug-in's name, and the word to put there.
-fn camera_word(words: &[u32]) -> Option<(usize, u32)> {
-    const NAME: &[u8] = b"/ISP.mediacapture\0";
+/// The word of the index that has the last letter of the plug-in's path, and the word to put there.
+fn camera_word(words: &[u32], path: &[u8]) -> Option<(usize, u32)> {
     let b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let last = b.windows(NAME.len()).position(|w| w == NAME)? + NAME.len() - 2;
+    let last = trie_end(&b, path)?;
     let mut w = words[last / 4].to_le_bytes();
     w[last % 4] = b'_';
     Some((last / 4, u32::from_le_bytes(w)))
+}
+/// Where the last letter of `path` is in a trie of dyld's. A node: the size of its value and the value, then the number of its
+/// children, each with the letters that lead there, a 0 and the place of its node.
+fn trie_end(b: &[u8], mut path: &[u8]) -> Option<usize> {
+    let number = |at: &mut usize| { // ULEB128
+        let (mut v, mut shift) = (0usize, 0);
+        loop {
+            let c = *b.get(*at)?;
+            *at += 1;
+            v |= ((c & 0x7f) as usize).checked_shl(shift)?;
+            shift += 7;
+            if c & 0x80 == 0 { return Some(v); }
+        }
+    };
+    let mut node = 0;
+    loop {
+        let mut at = node;
+        let value = number(&mut at)?;
+        at = at.checked_add(value)?;
+        let children = *b.get(at)?;
+        at += 1;
+        let mut next = None;
+        for _ in 0..children {
+            let n = b.get(at..)?.iter().position(|&c| c == 0)?;
+            let (edge, end) = (&b[at..at + n], at + n);
+            at = end + 1;
+            let place = number(&mut at)?;
+            if n > 0 && path.starts_with(edge) { next = Some((n, end - 1, place)); break; }
+        }
+        let (n, last, place) = next?;
+        path = &path[n..];
+        if path.is_empty() { return Some(last); }
+        node = place;
+    }
 }
 
 /// Puts words into the cache's files, each checked against the one expected there: how many it
@@ -506,16 +540,15 @@ mod tests {
 
     #[test]
     fn the_camera_plug_in_goes_from_the_index() {
-        for pad in 0..4 {
-            let mut b = vec![b'x'; pad];
-            b.extend(b"MediaCapture/ISP.mediacapture\0\xdc\xd2\x02ssages\0\0\0\0");
-            let mut words: Vec<u32> = b.chunks_exact(4).map(|c| le32(c, 0)).collect();
-            let (i, new) = camera_word(&words).unwrap();
-            words[i] = new;
-            let after: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            assert!(after[pad..].starts_with(b"MediaCapture/ISP.mediacaptur_\0"));
-            assert_eq!(camera_word(&words), None);
-        }
+        // "/M" leads to 6; there "C/I" to 21 and "x" to 21; there "SP.m" is the end, a node with a value.
+        let b = b"\0\x01/M\0\x06\0\x02C/I\0\x15x\0\x15\0\0\0\0\0\0\x01SP.m\0\x1d\x01\x07\0\0\0\0\0";
+        let mut words: Vec<u32> = b.chunks_exact(4).map(|c| le32(c, 0)).collect();
+        assert_eq!(trie_end(b, b"/MC/ISP.m"), Some(26));
+        assert_eq!((trie_end(b, b"/MC/ISP.q"), trie_end(b, b"/MC/ISP"), trie_end(&b[..12], b"/MC/ISP.m")), (None, None, None));
+        let (i, new) = camera_word(&words, b"/MC/ISP.m").unwrap();
+        words[i] = new;
+        assert_eq!(words[i].to_le_bytes()[26 % 4], b'_');
+        assert_eq!(camera_word(&words, b"/MC/ISP.m"), None);
     }
 
     /// The first part of iOS 27's cache and one with stubs: a list of libraries stays as it is.
