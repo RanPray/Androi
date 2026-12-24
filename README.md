@@ -35,10 +35,11 @@ Android phones and iPhones share the same CPU family (arm64). Androi runs **unmo
 on your phone's CPU and replaces only Apple's kernel with its own, **androk**, written in Rust. Each
 iOS process is an ordinary Linux process inside the app; androk answers its system calls.
 
-The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
+It runs **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`) and, since 0.3, **iOS 27.3 for the
+iPhone 18 Pro** (`iPhone19,2`, `24C69`), one beside the other. The app downloads iOS 18.7.2
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 0.2: iOS boots to its Home Screen and uses the phone's hardware.** On a
+> **Version 0.3: iOS 27 joins iOS 18.** iOS boots to its Home Screen and uses the phone's hardware. On a
 > Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
 > touch, the keyboard, sound, the battery, the volume keys, the internet, the camera with photos and videos, and
 > your own wallpaper. It imports IPA files, and runs Sileo and tweaks. What works and what does not is under
@@ -80,7 +81,7 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
-| 🟡 | **iOS 27.3** of the iPhone 18 Pro, next to iOS 18.7.2 | for 0.3: its apps open in CI, not yet tried on a phone ([roadmap](docs/roadmap.md#more-firmware-in-03)) |
+| ✅ | **iOS 27.3** of the iPhone 18 Pro, next to iOS 18.7.2 | done (Poco F7); smoothest without Liquid Glass |
 | ⬜ | Other iOS versions and iPadOS | planned |
 
 "CI" means tested on arm64 Linux in GitHub Actions, where every build boots iOS, touches it and keeps pictures.
@@ -92,7 +93,7 @@ The full list is in the [Roadmap](docs/roadmap.md).
 | --- | --- | --- |
 | CPU | arm64 with LSE atomics (ARMv8.1+) | The **Device** screen checks it. Not ARMv8.0 chips, such as the Snapdragon 680. |
 | RAM | **4 GB** minimum, **6 to 8 GB** recommended | 4 GB phones run in saver mode. 2 to 3 GB phones cannot run iOS. |
-| Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. |
+| Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. More for iOS 27, whose firmware is 14.1 GB. |
 | GPU | Vulkan | iOS draws only through Metal, which Androi carries out on Vulkan. Adreno phones can use Turnip or an imported driver. Without Vulkan the CPU draws, slowly. |
 | Kernel | Linux 4.19+ | With pointer authentication: 5.13+, or 5.10 GKI with PAC key control. |
 | Android | 9+ (API 28) | Android 12 and 13: lift the phantom process limit with ADB. 14+: *Disable child process restrictions* in Developer options. The app shows both. |
@@ -130,10 +131,10 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
-| [Release notes](RELEASE.md) | Version 0.2: new, fixed, known issues |
+| [Release notes](RELEASE.md) | Version 0.3: new, better, known issues |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
-| [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW: download, check, decryption, unpacking |
+| [Firmware](docs/firmware.md) | The iOS IPSW files: download, check, decryption, unpacking |
 | [androk](docs/androk.md) | The kernel: system calls, memory, IPC, what works |
 | [FAQ](docs/faq.md) | Emulator or not, root, App Store, iCloud, speed, battery, safety |
 | [Troubleshooting](docs/troubleshooting.md) | Share logs, a stopped download, failed preparation |

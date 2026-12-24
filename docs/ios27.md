@@ -1,6 +1,6 @@
 # iOS 27 on Androi: what the firmware needs
 
-Notes for 0.2, read out of Apple's file and seen in CI. Not in a release yet. Compared with iOS 18.7.2 (22H124) for the
+Notes for 0.3, read out of Apple's file, seen in CI and on the Poco F7. Compared with iOS 18.7.2 (22H124) for the
 iPhone XR, which Androi runs now.
 
 | | |
@@ -134,7 +134,7 @@ The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set
 3. New calls and messages as the log asks for them; the lists of services.
 4. The screen, then the two firmwares side by side ([roadmap](roadmap.md#more-firmware-in-03)): the app's part is
    written, the Home Screen, Settings, Safari, Photos, Camera, Notes, Mail, Messages, Music, Calendar, Health and the App Store
-   open in the CI. Not yet tried on a phone.
+   open in the CI. It runs on the Poco F7.
 
 ## Frame rate
 
@@ -144,3 +144,10 @@ an empty range) the display's full rate on an iPhone XR, and 60 a second on an i
 and hardly ever 1 or 3 (`androk: 240 swaps at …, refreshes after the last [1, 2, 3, 4, more]`).
 `CA_FRAME_RATE_POLICY=2` turns that off (1 turns it on, on any device); the app sets it for iOS 27
 (`ENV_27` in `rust/src/ios.rs`). `CA_PRINT_FRAME_RATE_ARBITRATION=1` prints the rates asked for.
+
+## Render quality
+
+- iOS takes whole scales only. 1.5 leaves parts of it at 3 and the interface falls apart; 0.5 becomes 0 and SpringBoard ends.
+- 1x works on iOS 18.7.2. iOS 27 lays its screen out for 2x all the same, too large for the panel, so it is not offered there.
+- "No liquid glass" is iOS's own Reduce Transparency. With it iOS 27 ran smoothly on the Poco F7.
+- `CA_FORCE_TRIPLE_BUFFERED_LATENCY=1` did no harm in the CI, but showed no gain either. It is not set.

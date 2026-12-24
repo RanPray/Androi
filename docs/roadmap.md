@@ -11,15 +11,16 @@
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
 | 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7); the YouTube app loads forever, its site in Safari plays; the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
-| 10 | More firmware: iOS 27 (in 0.3), then other iOS versions and iPadOS | iOS 27.3 opens its apps in CI, new on phones, see [below](#more-firmware-in-03) |
+| 10 | More firmware: iOS 27 (in 0.3), iPadOS (in 0.4), then other iOS versions | iOS 27.3 done (Poco F7), see [below](#more-firmware-in-03) |
+| 11 | For 0.4: iPadOS on tablets; the microphone and video recording on iOS 27 | planned |
 
 ## More firmware (in 0.3)
 
-0.2 refuses iOS 27.3. Import IPSW takes it again since the work on 0.3 began; it has not run on a phone yet.
+iOS 27.3 runs on the Poco F7, smoothly at 2× without Liquid Glass.
 
 iOS 27 comes beside iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
 
-- [ ] **iOS 27.3 (24C69) for the iPhone 18 Pro** (`iPhone19,2`; the same IPSW holds the Pro Max, `iPhone19,3` and
+- [x] **iOS 27.3 (24C69) for the iPhone 18 Pro** (`iPhone19,2`; the same IPSW holds the Pro Max, `iPhone19,3` and
   `iPhone19,7`). Its Dynamic Island is part of the phone's own screen, so Androi needs no switch for it.
   - By name, 99 % of the system volume's files are also in the iPhone 14's 27.3, which iDroid's 27.2.1 is close to; the App
     cryptex is the same file. The rest is mostly carrier, sound, camera and radio files. Names only: contents were not compared.

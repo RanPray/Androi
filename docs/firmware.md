@@ -15,6 +15,18 @@ it from Apple, or you import your own copy.
 Apple no longer signs this build. That only matters for restoring a real iPhone; Androi does not
 need a signature.
 
+## iOS 27.3
+
+| | |
+| --- | --- |
+| Device | iPhone 18 Pro (`iPhone19,2`) |
+| iOS | 27.3, build `24C69` |
+| File | `iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw` |
+| Size | 14,086,689,919 bytes |
+| URL | `https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw` |
+
+Download it in a browser, then tap **Import IPSW**.
+
 ## Why the iPhone XR
 
 - The A12 is arm64e, like every iPhone since. Code built for it runs on arm64 Android CPUs.

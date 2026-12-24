@@ -31,7 +31,7 @@ The setup has four pages.
 
 ## 3. Get the firmware
 
-Androi uses iOS 18.7.2 (`22H124`) for the iPhone XR, 8.68 GB. Androi contains no Apple software.
+Androi uses iOS 18.7.2 (`22H124`) for the iPhone XR, 8.68 GB, or iOS 27.3 (`24C69`) for the iPhone 18 Pro, 14.1 GB. Androi contains no Apple software.
 
 ### Download
 
@@ -47,8 +47,9 @@ Use Wi-Fi. Keep at least 50 GB free.
 
 ### Import
 
-Tap **Import IPSW** and pick `iPhone11,8_18.7.2_22H124_Restore.ipsw`. Androi checks the name and
-the exact size, 8,683,872,901 bytes. If a firmware is already there, Androi asks before it replaces
+Tap **Import IPSW** and pick `iPhone11,8_18.7.2_22H124_Restore.ipsw` for iOS 18.7.2, or the file of iOS 27.3
+([link and size](firmware.md)). Androi checks the name and the exact size. The two stand beside each other: with
+both, the start page has **Change**. If a firmware is already there, Androi asks before it replaces
 it, and only after you picked a file.
 
 ## 4. Prepare iOS
