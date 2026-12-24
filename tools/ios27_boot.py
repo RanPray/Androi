@@ -83,6 +83,11 @@ ui.stop(p)
 # What iOS 27 has for depth in wallpapers: its feature switches, and the models that are on the system image.
 import glob, plistlib, re
 root = sys.argv[2]
+# What the camera profile switches on: only the plain values, for all lenses and for the back camera.
+plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
+for f in glob.glob(root + "/System/Library/PrivateFrameworks/CMCapture.framework/V63/AVCaptureSession*.plist"):
+    d = plistlib.load(open(f, "rb"))
+    print("profile", os.path.basename(f), plain(d.get("AVCaptureDeviceCommonSettings", {})), [plain(x) for x in d["AVCaptureDevices"] if x.get("uniqueName") == "Back Camera"], flush=True)
 for f in sorted(glob.glob(root + "/System/Library/FeatureFlags/**/*.plist", recursive=True)):
     try:
         for name, v in plistlib.load(open(f, "rb")).items():

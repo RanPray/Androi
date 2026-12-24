@@ -56,13 +56,13 @@ pub fn first_settings(prefs: &Path) -> bool {
 }
 
 /// What the chip of an iPhone does for its cameras, where this part of the profile speaks of it: off. After iDroid's camera.go
-/// (GPL-3.0). iOS 27 does not start the camera when it finds no masks of what is in the picture (semantic rendering).
+/// (GPL-3.0). With smart styles iOS 27 wants masks of what is in the picture and does not start the camera without them.
 fn plain(d: &mut Dictionary) {
     for k in ["BackgroundBlurSupported", "BackgroundReplacementSupported", "ReactionEffectsSupported", "StudioLightingSupported", "smartCameraSupported",
         "softISPSupported", "livePhotoVitalityScoringSupported", "objectDetectionSupported", "faceTrackingSupported", "visionDataDeliverySupported", "HEVCPreferred"] {
         if d.contains_key(k) { d.insert(k.into(), false.into()); }
     }
-    for k in ["SemanticRenderingVersion", "SWFRVersion", "DCProcessorVersion"] { if d.contains_key(k) { d.insert(k.into(), 0.into()); } }
+    for k in ["SemanticRenderingVersion", "SmartStyleRenderingVersion", "SWFRVersion", "DCProcessorVersion"] { if d.contains_key(k) { d.insert(k.into(), 0.into()); } }
 }
 
 fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()) }
@@ -217,10 +217,10 @@ mod tests {
             ("AVCaptureDeviceFormats", dict([("12MP", dict([]))]))]))]);
         let microphone = |stereo: bool| dict([("uniqueName", "Microphone".into()), ("mediaType", "soun".into()), ("stereoAudioCaptureSupported", stereo.into())]);
         let apple = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), device("Front Camera"), microphone(true)].into())),
-            ("AVCaptureDeviceCommonSettings", dict([("HEVCPreferred", true.into()), ("SemanticRenderingVersion", 6.into())]))]);
+            ("AVCaptureDeviceCommonSettings", dict([("HEVCPreferred", true.into()), ("SmartStyleRenderingVersion", 2.into())]))]);
         let back = Lens { autofocus: false, ..lenses()[0].clone() };
         let p = profile(apple.clone(), &[back]).unwrap().into_dictionary().unwrap();
-        assert_eq!(p["AVCaptureDeviceCommonSettings"], dict([("HEVCPreferred", false.into()), ("SemanticRenderingVersion", 0.into())]));
+        assert_eq!(p["AVCaptureDeviceCommonSettings"], dict([("HEVCPreferred", false.into()), ("SmartStyleRenderingVersion", 0.into())]));
         let devices = p["AVCaptureDevices"].as_array().unwrap();
         assert_eq!((devices.len(), &devices[1]), (2, &microphone(false)));
         let d = devices[0].as_dictionary().unwrap();
