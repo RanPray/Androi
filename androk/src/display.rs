@@ -114,20 +114,25 @@ pub fn swap_end(id: u32, surface: u32, asked: u64, waits: Vec<(u64, u64)>, signa
 }
 
 /// Every 240 swaps the log tells how fast iOS drew them (pauses left out) and the least step between
-/// the times it drew them for: 8.33 ms at 120 Hz.
+/// the times it drew them for: 8.33 ms at 120 Hz. Then how many came 1, 2, 3, 4 and more refreshes after the one before, by
+/// those times (iOS chose a lower rate) and how many were ready only after theirs (it was too slow).
 fn note_rate(asked: u64, now: u64) {
-    static SEEN: Mutex<[u64; 5]> = Mutex::new([0; 5]);
+    static SEEN: Mutex<([u64; 5], [u32; 5], u32)> = Mutex::new(([0; 5], [0; 5], 0));
     let mut seen = SEEN.lock().unwrap();
-    let [n, moving, last, last_asked, step] = &mut *seen;
+    let ([n, moving, last, last_asked, step], after, late) = &mut *seen;
     let since = now - std::mem::replace(last, now);
     if since < 250_000_000 { *n += 1; *moving += since; }
     if asked != 0 {
         let d = asked.saturating_sub(std::mem::replace(last_asked, asked)) * 125 / 3;
         if d > 1_000_000 && (*step == 0 || d < *step) { *step = d; }
+        if since < 250_000_000 {
+            after[((d + period() / 2) / period()).clamp(1, 5) as usize - 1] += 1;
+            *late += (now > ns_of(asked)) as u32;
+        }
     }
     if *n == 240 {
-        crate::ipc::log(&format!("androk: 240 swaps at {:.1} a second, for times {:.2} ms apart", 240e9 / *moving as f64, *step as f64 / 1e6));
-        (*n, *moving, *step) = (0, 0, 0);
+        crate::ipc::log(&format!("androk: 240 swaps at {:.1} a second, for times {:.2} ms apart, refreshes after the last {after:?}, {late} late", 240e9 / *moving as f64, *step as f64 / 1e6));
+        (*n, *moving, *step, *after, *late) = (0, 0, 0, [0; 5], 0);
     }
 }
 

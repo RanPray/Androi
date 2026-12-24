@@ -142,6 +142,12 @@ pub fn run() {
     }
 }
 
+/// How long the threads of `pid` waited for a CPU although they had work, in ms, since each began.
+fn queued(pid: i32) -> u64 {
+    std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten()
+        .filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').nth(1)?.parse::<u64>().ok()).sum::<u64>() / 1_000_000
+}
+
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
 fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
     let names: HashMap<i32, String> = ipc::tasks().into_iter().map(|t| (t.0, t.3.rsplit('/').next().unwrap_or("").to_string())).collect();
@@ -174,6 +180,15 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
         top(memory.iter().map(|p| format!("{} {}+{}", p.2, p.0, p.1)).collect()),
         if first { "?".into() } else { format!("{} % ({} % in the kernel, {} pages a second read back, {} others)", percent(all[0]), percent(all[1]), percent(all[2]), percent(all[3])) },
         top(cpu.iter().filter(|_| !first).map(|p| format!("{} {}", p.1, percent(p.0))).collect()), clocks.join(", ")));
+    static WAITED: std::sync::Mutex<[(i32, u64); 2]> = std::sync::Mutex::new([(0, 0); 2]);
+    let mut waited = WAITED.lock().unwrap();
+    for (was, who) in waited.iter_mut().zip(["SpringBoard", "backboardd"]) {
+        let Some(&pid) = names.iter().find(|n| n.1 == who).map(|n| n.0) else { continue };
+        let ms = queued(pid);
+        if was.0 == pid { ipc::say(&format!("androk: health, {who} waited for a CPU {} ms a second, all its threads together", ms.saturating_sub(was.1) / secs.max(1))); }
+        *was = (pid, ms);
+    }
+    drop(waited);
     let calls = costs(secs);
     if !first { ipc::say(&format!("androk: health, calls: {calls}")); }
     // Android's group for this process and all it starts, and the CPUs that gives them. Told when it changes.
@@ -195,6 +210,9 @@ fn clocks() -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_tells_how_long_it_waited() { assert!(queued(unsafe { libc::getpid() }) < 86_400_000); assert_eq!(queued(-1), 0); }
 
     fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }
     fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
