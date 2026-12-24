@@ -247,7 +247,7 @@ fn set_nice(n: i32) {
     // Going back up takes RLIMIT_NICE (Android gives every process 40); without it nothing changes.
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*USABLE.get_or_init(|| unsafe { let mut l: libc::rlimit = std::mem::zeroed(); libc::getrlimit(libc::RLIMIT_NICE, &mut l) == 0 && l.rlim_cur >= 27 }) { return; }
-    let n = if FRAME.with(|f| f.get()) { FRAME_NICE } else { n + NICE_BASE.load(Relaxed) };
+    let n = if FRAME.with(|f| f.get()) { FRAME_NICE } else { ranked(n) };
     if NICE.with(|c| c.replace(n)) != n { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, n) }; }
 }
 /// What the GPU host gives its own threads and those that carry the screen's frames.
@@ -298,7 +298,7 @@ pub fn set_policy(id: u32, name: u32, a: [i32; 3]) {
     if let Some(t) = THREADS.lock().unwrap().get_mut(&name) {
         if t.1 == Some(FRAME_NICE) { return; }
         t.1 = Some(n);
-        if t.0 != 0 { unsafe { libc::setpriority(libc::PRIO_PROCESS, t.0 as libc::id_t, n + NICE_BASE.load(Relaxed)) }; }
+        if t.0 != 0 { unsafe { libc::setpriority(libc::PRIO_PROCESS, t.0 as libc::id_t, ranked(n)) }; }
     }
 }
 /// The QoS class (1 to 6) in a pthread priority; 0: none.
@@ -316,10 +316,18 @@ pub fn background(on: bool) { nice(if on { 2 } else { 0 }); }
 /// first start) and a background daemon go after the app on the screen. A web page is an extension too,
 /// but it is what Safari shows.
 static NICE_BASE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// This program shows the screen.
+static SHOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn shows(program: &str) -> bool { program.ends_with("/SpringBoard.app/SpringBoard") || program.ends_with("/usr/libexec/backboardd") }
+fn ranked(n: i32) -> i32 { rank(n, SHOWS.load(Relaxed), NICE_BASE.load(Relaxed)) }
+/// A thread's niceness in its program. A frame also waits for the ordinary threads of the programs that show the screen: at the
+/// apps' own rank those stood in line for 40 to 100 ms of each second on the Poco F7 (iOS 27). Background work keeps its place.
+fn rank(n: i32, shows: bool, base: i32) -> i32 { if shows && (-3..=0).contains(&n) { -4 } else { n + base } }
 /// A process starts at its type's niceness, whatever thread spawned it.
 pub fn nice_reset(program: &str, kind: u32) {
     KIND.store(kind, Relaxed);
     NICE_BASE.store(base_of(program, kind), Relaxed);
+    SHOWS.store(shows(program), Relaxed);
     NICE.with(|c| c.set(i32::MIN));
     nice(main_qos());
     if aside(program) { slow_cores(); }
@@ -666,6 +674,13 @@ mod tests {
         };
         let more: Vec<u64> = (0..8).map(|_| round()).collect();
         assert!(more.iter().any(|&m| m < 20 << 10), "{more:?} KB more a round");
+    }
+    #[test]
+    fn ranks_of_the_screens_programs() {
+        assert!(super::shows("/usr/libexec/backboardd") && super::shows("/System/Library/CoreServices/SpringBoard.app/SpringBoard"));
+        assert!(!super::shows("/usr/libexec/runningboardd"));
+        assert_eq!([-6, -4, -2, 0, 2, 6].map(|n| super::rank(n, true, 0)), [-6, -4, -4, -4, 2, 6]);
+        assert_eq!([-4, 0, 2].map(|n| super::rank(n, false, 6)), [2, 6, 8]);
     }
     #[test]
     fn qos_to_nice() {
