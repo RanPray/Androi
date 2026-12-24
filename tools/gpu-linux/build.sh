@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 G=$PWD/androgpu/reims R=$PWD/androgpu/reims/work/src/reims-vgpu O=$PWD/tools/gpu-linux/out
 $G/scripts/gpu-sources.sh reims-vgpu metal2vulkan
 mkdir -p "$O"
-(cd "$R" && cargo rustc --release -p reims-vgpu-c --lib --crate-type cdylib --no-default-features --features vulkan -- \
+(cd "$R" && cargo rustc --release -p reims-vgpu-c --lib --crate-type cdylib --no-default-features -- \
     -C link-arg=-Wl,-soname,libreims_vgpu.so)
 cp "$R/target/release/libreims_vgpu_c.so" "$O/libreims_vgpu.so"
 strip --strip-debug "$O/libreims_vgpu.so"

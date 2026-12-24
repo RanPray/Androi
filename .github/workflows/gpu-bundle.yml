@@ -1,7 +1,7 @@
 # iOS's GPU driver (reims-graphics.bundle) on a Mac, by itself: no APK waits for it. The result is an
 # artifact; it goes into rust/ios-drivers by hand, and from there into every APK (rust/build.rs).
 # Runs when this file changes (the line "Built for" below) or by hand.
-# Built for: TikTok's black videos, shader libraries without a size tag (iDroid #2768)
+# Built for: the sync with iDroid of 24 December (reims-vgpu 3b899cb)
 name: GPU bundle for iOS
 
 on:
