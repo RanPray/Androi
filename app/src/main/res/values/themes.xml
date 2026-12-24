@@ -5,4 +5,7 @@
         <item name="android:navigationBarColor">@color/androi_bg</item>
         <item name="android:colorAccent">@color/androi_green</item>
     </style>
+    <style name="Theme.Ios" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
 </resources>

@@ -486,7 +486,10 @@ impl Ui {
         match self.screen {
             Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
-            Screen::Boot => { self.act(if crate::ios::running() { Action::Hide } else { Action::CloseBoot }); true }
+            Screen::Boot => {
+                if !crate::ios::running() { self.act(Action::CloseBoot); } else if !crate::ios::home() { self.act(Action::Hide); }
+                true
+            }
             Screen::Panel => { self.act(Action::ClosePanel); true }
             Screen::Root | Screen::Language => { self.nav(self.root_from, self.tab, Nav::Pop); true }
             _ => false,
@@ -579,6 +582,8 @@ impl Ui {
             moving = true;
         }
         if let Some(t) = &mut self.touch { t.t += dt; }
+        #[cfg(target_os = "android")]
+        self.hand_over();
         if crate::ios::busy() || self.screen == Screen::Boot { self.boot_t += dt; moving |= !self.covered(); }
         // A stopped download changes only when the user taps, so it needs no polling or redraws.
         if let State::Downloading { paused: false, .. } = self.fw {
@@ -588,6 +593,17 @@ impl Ui {
             moving = true;
         }
         moving
+    }
+
+    /// At iOS's first picture iOS gets its own window; behind it this one goes from the boot screen to the app's pages. When
+    /// iOS ended by itself, the boot screen comes back and says why.
+    #[cfg(target_os = "android")]
+    fn hand_over(&mut self) {
+        use crate::ios_window as own;
+        if own::take_ended() { self.screen = Screen::Boot; }
+        if self.screen != Screen::Boot || !crate::ios::running() { return; }
+        if own::shown() { crate::android::show_bars(); self.screen = Screen::Main; }
+        else if !own::own() && crate::display::linked() { own::open(self.toggles[0]); }
     }
 
     /// Nothing of this app is to be seen: iOS's layer lies over it, or iOS's display is off.
@@ -940,6 +956,8 @@ impl Ui {
                 self.nav(Screen::Main, self.tab, Nav::Fade);
             }
             Action::ClosePanel => if crate::ios::running() { self.act(Action::Resume) } else { self.nav(Screen::Main, 0, Nav::Fade) },
+            #[cfg(target_os = "android")]
+            Action::Resume if crate::ios_window::own() => crate::ios_window::open(self.toggles[0]),
             Action::Resume => {
                 #[cfg(target_os = "android")]
                 crate::android::immersive(true, self.toggles[0]);

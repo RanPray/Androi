@@ -647,7 +647,7 @@ def safari(scr, p, n):
     for key, x, y in (("h", 248, 681), ("i", 310, 625)):
         step(scr, p, f"b{n}-safari-{key}", x, y, limit=6)
     step(scr, p, f"b{n}-safari-go", 365, 790, quiet=15, limit=60)
-    step(scr, p, f"b{n}-safari-home", 207, 892, 207, 450, 0.2, limit=8)
+    step(scr, p, f"b{n}-safari-home", 0, 0, limit=8, key=0x40)  # Android's Back
 
 
 def settings(scr, p, n):

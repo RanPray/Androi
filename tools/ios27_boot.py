@@ -61,7 +61,7 @@ if p.poll() is None:
     # Where the row "About" stands is a guess: the second tap is for a page whose first one missed.
     ui.step(screen, p, "about", 120, 440, quiet=8, limit=40)
     ui.step(screen, p, "about2", 207, 750, 207, 300, quiet=8, limit=40)
-    ui.step(screen, p, "home", 207, 892, 207, 400, quiet=10, limit=30)
+    ui.step(screen, p, "home-key", 0, 0, quiet=10, limit=30, key=0x40)  # Android's Back
     ui.step(screen, p, "safari", 159, 830, quiet=8, limit=40)
     for name, x, y in (("photos", 252, 320), ("camera", 351, 320), ("notes", 159, 425), ("appstore", 252, 530),
                        ("mail", 64, 425), ("messages", 252, 830), ("music", 351, 830), ("calendar", 159, 320), ("maps", 351, 425), ("health", 64, 640)):

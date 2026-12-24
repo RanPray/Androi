@@ -14,6 +14,8 @@ pub mod gfx;
 pub mod haptics;
 pub mod i18n;
 pub mod ios;
+#[cfg(target_os = "android")]
+pub mod ios_window;
 pub mod ipa;
 pub mod logs;
 pub mod motion;
@@ -140,9 +142,14 @@ impl App {
         if let Some(sc) = crate::ios::take_frame() { r.set_screen(sc.w, sc.h, &sc.px); } else if !crate::ios::busy() { r.clear_screen(); }
         let front = self.ui.screen == ui::Screen::Boot;
         r.hide_screen = !front || !crate::ios::awake();
-        crate::ios::IN_FRONT.store(front, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_os = "android")]
-        display::set_visible(!r.hide_screen && crate::ios::running());
+        if ios_window::own() { display::set_visible(crate::ios::awake() && crate::ios::running()); }
+        else {
+            crate::ios::IN_FRONT.store(front, std::sync::atomic::Ordering::Relaxed);
+            display::set_visible(!r.hide_screen && crate::ios::running());
+        }
+        #[cfg(not(target_os = "android"))]
+        crate::ios::IN_FRONT.store(front, std::sync::atomic::Ordering::Relaxed);
         let view = frame.texture.create_view(&Default::default());
         r.present(&view, g.config.format);
         g.window.pre_present_notify();

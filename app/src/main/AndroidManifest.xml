@@ -50,6 +50,17 @@
             </intent-filter>
         </activity>
 
+        <!-- iOS's own card in Recents, beside Androi's. -->
+        <activity
+            android:name=".IosActivity"
+            android:configChanges="mcc|mnc|locale|layoutDirection|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|density|uiMode|colorMode|fontScale"
+            android:exported="false"
+            android:label="iOS"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:taskAffinity="com.androi.ios"
+            android:theme="@style/Theme.Ios" />
+
         <service
             android:name=".DownloadService"
             android:exported="false"

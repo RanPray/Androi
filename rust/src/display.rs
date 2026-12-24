@@ -251,8 +251,23 @@ fn apply(s: &mut State, frame: Option<Frame>) {
     (a.tx_delete)(t);
 }
 
+/// Androi's own window, where iOS's picture is until iOS has one (null: it is gone).
+pub fn set_window(window: *mut c_void, w: i32, h: i32) { put_on(0, window, w, h); }
+/// iOS's own window (ios_window.rs).
+pub fn own_window(window: *mut c_void, w: i32, h: i32) { put_on(1, window, w, h); }
+
+/// The layer lies over iOS's window while iOS has one, else over Androi's.
+fn put_on(which: usize, window: *mut c_void, w: i32, h: i32) {
+    static WINDOWS: Mutex<([(usize, i32, i32); 2], (usize, i32, i32))> = Mutex::new(([(0, 0, 0); 2], (0, 0, 0)));
+    let mut all = WINDOWS.lock().unwrap();
+    all.0[which] = (window as usize, w, h);
+    let of = all.0[crate::ios_window::own() as usize];
+    // The same address again can be another window.
+    if of != all.1 || of.0 == window as usize && of.0 != 0 { all.1 = of; attach(of.0 as *mut c_void, of.1, of.2); }
+}
+
 /// The window the layer lies over (null: it is gone), and its size in pixels.
-pub fn set_window(window: *mut c_void, w: i32, h: i32) {
+fn attach(window: *mut c_void, w: i32, h: i32) {
     let Some(a) = api() else { return };
     let mut s = ST.lock().unwrap();
     if let Some(l) = s.layer.take() { (a.release)(l.control); (a.release)(l.parent); }

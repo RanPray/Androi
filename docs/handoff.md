@@ -154,6 +154,10 @@ an iPhone; launchd starts them again when somebody asks. `androk: health:` lines
 is in swap, who uses memory and CPU, and what the CPUs are clocked at. CI's `ui-ram` job leaves iOS 1.9 GB
 (`tools/balloon.py`).
 
+**Two windows**: `MainActivity` (winit) has the app's pages and the boot screen; at iOS's first picture `ui.rs::hand_over` opens
+`IosActivity`, a task of its own (`ios_window.rs`: surface, touches, keys), and `display.rs::put_on` moves the layer there.
+Back in it is iOS's Home key (0x0C/0x40). Closing its card in Recents stops iOS. Without the layer (CPU drawing) iOS stays in the app's own window.
+
 **App side of a frame** (`rust/src/display.rs`): the GPU host hands over an AHardwareBuffer, the app puts it on a
 SurfaceControl layer, SurfaceFlinger's present fence gives the glass time, which goes back to iOS as the swap's
 time. CI cannot run this part; only the phone does.

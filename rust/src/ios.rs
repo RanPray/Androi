@@ -157,7 +157,7 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,~libexec/mediaplaybackd,libexec/videocodecd,VoiceMemos.app/VoiceMemos,~YouTube.app/YouTube,~TikTok.app/TikTok,Files.app/Files,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
                 .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
@@ -183,6 +183,8 @@ pub fn boot(androk: PathBuf) {
         end_all(&IOS);
         stop_gpu();
         if busy() { set(Phase::Ended(code)); }
+        #[cfg(target_os = "android")]
+        crate::ios_window::close(true);
     });
 }
 
@@ -719,6 +721,8 @@ pub fn stop() {
         std::thread::spawn(move || { quiesce(c); ENDING.fetch_sub(1, Relaxed); });
     }
     if busy() { set(Phase::Ended(-9)); }
+    #[cfg(target_os = "android")]
+    crate::ios_window::close(false);
     *SCREEN.lock().unwrap() = None;
 }
 
@@ -735,7 +739,7 @@ fn display_power(on: bool) {
     AWAKE.store(on, Relaxed);
     #[cfg(target_os = "android")]
     {
-        crate::display::set_visible(on && IN_FRONT.load(Relaxed) && running());
+        crate::display::set_visible(on && (IN_FRONT.load(Relaxed) || crate::ios_window::own()) && running());
         crate::android::front(None);
     }
 }
@@ -790,6 +794,10 @@ fn send_panel(words: &[u32]) -> bool {
 pub fn volume_key(up: bool, down: bool) -> bool {
     send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0C | if up { 0xE9 } else { 0xEA } << 16, down as u32, 0, 0])
 }
+
+/// The iPhone's Home: the app on the screen goes, the Home Screen comes.
+/// False while iOS is not there to take it.
+pub fn home() -> bool { [1, 0].map(|down| send_panel(&[u32::from_le_bytes(*b"IDKY"), 0x0C | 0x40 << 16, down, 0, 0]))[0] }
 
 /// A sample of a motion sensor for iOS (motion.rs); false while iOS is not there to take it.
 pub fn sensor(kind: u32, v: [f32; 3]) -> bool {

@@ -23,6 +23,9 @@ impl Memory {
     /// that has enough. A Poco F5 never had less than 1 GB and, with 1.2 GB as the limit, ended 200 programs in four
     /// minutes; 122 came back, and each start costs over a second of CPU time.
     fn short(&self) -> bool { self.total != 0 && (self.free < 700 || self.free < 1200 && self.swap_free * 10 < self.swap) }
+    /// Android pushes iOS's pages to swap and SpringBoard waits for them: a Poco F7 with 1.6 of 11.2 GB free and 8 GB in
+    /// swap read 1,800 pages back a second. iDroid's limits (35 % free, a quarter of the RAM in swap).
+    fn crowded(&self) -> bool { self.free * 100 < self.total * 35 && self.swapped() * 100 >= self.total * 25 }
 }
 
 /// When each program was ended last (seconds), and how often in a row it came back within minutes.
@@ -40,14 +43,14 @@ impl Waits {
     }
 }
 
-/// Which idle programs end now. Suspended ones past the 16 (4 while memory is short) used last always do: with none
+/// Which idle programs end now. Suspended ones past the 16 (8 while Android swaps, 4 while memory is short) used last always do: with none
 /// ending, every widget and intents extension of a boot stayed until the task table was full. Daemons without work
 /// only while memory is short, the largest first. None within its first 10 s: it may be wanted again.
 /// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
 /// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
 /// The wallpaper's program goes late too: each look at the Lock Screen wants it, and it is slow to start.
-fn ending(mut idle: Vec<Idle>, now: u64, short: bool, waits: &Waits, size: impl Fn(i32) -> u64) -> Vec<Idle> {
-    let kept = if short { 4 } else { 16 };
+fn ending(mut idle: Vec<Idle>, now: u64, short: bool, crowded: bool, waits: &Waits, size: impl Fn(i32) -> u64) -> Vec<Idle> {
+    let kept = if short { 4 } else if crowded { 8 } else { 16 };
     let extra = idle.iter().filter(|p| p.suspended).count().saturating_sub(kept);
     idle.retain(|p| now.saturating_sub(p.since) >= 10);
     let (mut out, mut daemons): (Vec<_>, Vec<_>) = idle.into_iter().partition(|p| p.suspended);
@@ -127,7 +130,7 @@ pub fn run() {
         let idle = ipc::idle();
         held.retain(|k, _| idle.iter().any(|p| (p.pid, p.since) == *k));
         let mut daemons = 0;
-        for p in ending(idle, now, m.short(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
+        for p in ending(idle, now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
             // One that leaves a message for 10 s never reads it: launchd starts it again for that if it matters.
             let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
             if !ipc::end_idle(&p, force) { held.entry((p.pid, p.since)).or_insert(now); continue; }
@@ -243,7 +246,7 @@ mod tests {
     }
 
     fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }
-    fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
+    fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, false, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
 
     #[test]
     fn the_longest_suspended_extensions_end_first() {
@@ -255,6 +258,15 @@ mod tests {
         let mut idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari", true), p(8, 70, "/W.appex/W", true)];
         idle.extend((0..4).map(|i| p(20 + i, 95, "/N.app/N", true)));
         assert_eq!(pids(&idle, true, &Waits::default()), [8, 7, 6, 5]);
+    }
+
+    #[test]
+    fn fewer_stay_while_android_swaps() {
+        let idle: Vec<Idle> = (0..12).map(|i| p(20 + i, i as u64, "/W.appex/W", true)).collect();
+        let ends = |crowded| ending(idle.clone(), 100, false, crowded, &Waits::default(), |_| 1).len();
+        assert_eq!((ends(false), ends(true)), (0, 4));
+        let f7 = |free| Memory { total: 11_233, free, swap: 16_384, swap_free: 8_000 };
+        assert_eq!((f7(1_600).crowded(), f7(5_000).crowded()), (true, false));
     }
 
     #[test]

@@ -27,6 +27,28 @@ import android.view.WindowManager;
 public class MainActivity extends NativeActivity {
     private static final int PICK_IPSW = 7;
     private volatile String picked;
+    /** This process has the app's own window, and so the Rust side. */
+    static volatile boolean alive;
+    /** Where a question or a line over iOS belongs: iOS's window while it has one. */
+    private android.app.Activity top() { IosActivity i = IosActivity.now; return i != null ? i : this; }
+
+    /** Opens iOS's window or brings it to the front; "nav": the navigation bar stays. */
+    public void openIos(String how) {
+        runOnUiThread(() -> {
+            // This window is the app's own from now on: not before Android's lock, and no longer keeping the screen on.
+            setShowWhenLocked(false);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            startActivity(new Intent(this, IosActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("nav", how.equals("nav")));
+        });
+    }
+
+    /** iOS ended: its window goes. "show": it ended by itself, so this app says why, if iOS was in front. */
+    public void closeIos(String how) {
+        IosActivity i = IosActivity.now;
+        if (i == null) return;
+        if (how.equals("show") && i.hasWindowFocus()) runOnUiThread(() -> i.startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        i.close();
+    }
     /** System bars while iOS starts or runs: "" shown, "all" hidden, "nav" all but the navigation bar. */
     private String bars = "";
     private final Runnable rehide = this::applyBars;
@@ -70,7 +92,7 @@ public class MainActivity extends NativeActivity {
     public void front(String how) {
         boolean over = how.contains("code") || how.contains("open") && !getSystemService(android.app.KeyguardManager.class).isDeviceSecure();
         int stay = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
-        runOnUiThread(() -> { setShowWhenLocked(over); getWindow().setFlags(how.startsWith("on") ? stay : 0, stay); });
+        runOnUiThread(() -> { android.app.Activity a = top(); a.setShowWhenLocked(over); a.getWindow().setFlags(how.startsWith("on") ? stay : 0, stay); });
     }
 
     /** Not null while the screen is off. */
@@ -91,7 +113,7 @@ public class MainActivity extends NativeActivity {
     }
 
     public void askCamera(String unused) {
-        runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.CAMERA }, 9));
+        runOnUiThread(() -> top().requestPermissions(new String[] { Manifest.permission.CAMERA }, 9));
     }
 
     public String screenTurns() {
@@ -107,7 +129,7 @@ public class MainActivity extends NativeActivity {
     }
 
     public void askMic(String unused) {
-        runOnUiThread(() -> requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 10));
+        runOnUiThread(() -> top().requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 10));
     }
 
     /** A newer release's version, "" when there is none, null when GitHub did not answer. */
@@ -243,7 +265,7 @@ public class MainActivity extends NativeActivity {
     }
 
     @Override
-    protected void onCreate(android.os.Bundle b) { super.onCreate(b); takeShortcut(getIntent()); Updates.schedule(this); }
+    protected void onCreate(android.os.Bundle b) { alive = true; super.onCreate(b); takeShortcut(getIntent()); Updates.schedule(this); }
 
     @Override
     protected void onNewIntent(Intent i) { super.onNewIntent(i); takeShortcut(i); }
@@ -409,11 +431,16 @@ public class MainActivity extends NativeActivity {
     }
 
     private android.widget.TextView overlay;
+    private android.app.Activity overlaid;
 
     /** A small line over iOS's screen, beside its home indicator (frame rate, GPU driver); "" takes it away. */
     public void overlay(String text) {
         runOnUiThread(() -> {
-            if (overlay != null && text.isEmpty()) { getWindowManager().removeViewImmediate(overlay); overlay = null; }
+            if (overlay != null && (text.isEmpty() || overlaid != top())) {
+                // Its window can be gone, and the line with it.
+                try { overlaid.getWindowManager().removeViewImmediate(overlay); } catch (IllegalArgumentException e) { }
+                overlay = null;
+            }
             if (text.isEmpty()) return;
             if (overlay == null) {
                 float dp = getResources().getDisplayMetrics().density;
@@ -434,7 +461,8 @@ public class MainActivity extends NativeActivity {
                 p.y = (int) (9 * dp);
                 if (Build.VERSION.SDK_INT >= 30) p.setFitInsetsTypes(0);
                 // The window can be gone by now (the app was left this moment).
-                try { getWindowManager().addView(t, p); } catch (WindowManager.BadTokenException e) { return; }
+                overlaid = top();
+                try { overlaid.getWindowManager().addView(t, p); } catch (WindowManager.BadTokenException e) { return; }
                 overlay = t;
             }
             overlay.setText(text);

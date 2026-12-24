@@ -1,0 +1,78 @@
+//! iOS's own window (IosActivity): its surface, touches and keys. Androi's window has the boot screen and hands over at iOS's
+//! first picture; from then on each is a task of its own in Android's Recents.
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+#[repr(C)]
+struct Pixels { w: i32, h: i32, stride: i32, format: i32, bits: *mut c_void, _reserved: [u32; 6] }
+#[link(name = "android")]
+extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    fn ANativeWindow_release(w: *mut c_void);
+    fn ANativeWindow_lock(w: *mut c_void, out: *mut Pixels, dirty: *mut c_void) -> i32;
+    fn ANativeWindow_unlockAndPost(w: *mut c_void) -> i32;
+}
+
+/// iOS has (or is getting) its own window: the app's own is not iOS's then.
+static OWN: AtomicBool = AtomicBool::new(false);
+pub fn own() -> bool { OWN.load(Relaxed) }
+/// iOS's window came to the front since it was opened: Androi's own can leave the boot screen.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+pub fn shown() -> bool { own() && SHOWN.load(Relaxed) }
+/// iOS ended by itself while it had its window: the boot screen says why.
+static ENDED: AtomicBool = AtomicBool::new(false);
+pub fn take_ended() -> bool { ENDED.swap(false, Relaxed) }
+
+/// iOS's window opens or comes to the front.
+pub fn open(keep_nav: bool) {
+    if !OWN.swap(true, Relaxed) { SHOWN.store(false, Relaxed); }
+    crate::android::open_ios(keep_nav);
+}
+/// iOS ended: by itself (`show`: Androi says why) or because the user stopped it.
+pub fn close(show: bool) {
+    if !OWN.swap(false, Relaxed) { return; }
+    crate::ios::IN_FRONT.store(false, Relaxed);
+    ENDED.store(show, Relaxed);
+    crate::android::front(Some(false));
+    crate::android::close_ios(show);
+    crate::display::own_window(std::ptr::null_mut(), 0, 0);
+}
+
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_window(env: *mut c_void, _: *mut c_void, surface: *mut c_void, w: i32, h: i32) {
+    if surface.is_null() { return crate::display::own_window(std::ptr::null_mut(), 0, 0); }
+    unsafe {
+        let win = ANativeWindow_fromSurface(env, surface);
+        if win.is_null() { return; }
+        // A window without a picture of its own shows none of its layers: black, under iOS's.
+        let mut p: Pixels = std::mem::zeroed();
+        if ANativeWindow_lock(win, &mut p, std::ptr::null_mut()) == 0 {
+            std::ptr::write_bytes(p.bits as *mut u8, 0, p.stride as usize * p.h as usize * 4);
+            ANativeWindow_unlockAndPost(win);
+        }
+        crate::display::own_window(win, w, h);
+        ANativeWindow_release(win); // the layer keeps what it needs
+    }
+}
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_touch(_: *mut c_void, _: *mut c_void, finger: i32, phase: i32, x: f32, y: f32) {
+    crate::ios::touch(finger as u64, phase as u8, x, y);
+}
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_front(_: *mut c_void, _: *mut c_void, on: u8) {
+    if !own() { return; }
+    if on != 0 { crate::ios::IN_FRONT.store(true, Relaxed); }
+    crate::ios::follow_screen();
+    // Behind the phone's dark screen it is still in front: iOS wakes with the phone.
+    if on == 0 && !crate::android::screen_off() { crate::ios::IN_FRONT.store(false, Relaxed); }
+    if on != 0 { SHOWN.store(true, Relaxed); crate::android::front_anew(); }
+}
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_volume(_: *mut c_void, _: *mut c_void, up: u8, down: u8) -> u8 { crate::ios::volume_key(up != 0, down != 0) as u8 }
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_home(_: *mut c_void, _: *mut c_void) { crate::ios::home(); }
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_closed(_: *mut c_void, _: *mut c_void) {
+    log::info!("iOS's window was closed");
+    std::thread::spawn(crate::ios::stop);
+}

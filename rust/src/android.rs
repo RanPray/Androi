@@ -65,6 +65,7 @@ pub fn download_state() -> Option<(i32, u64, u64)> {
 /// process (download, preparation) running, and winit cannot make a second event loop in it.
 /// System bars hidden while iOS starts (`keep_nav`: the navigation bar stays), or shown again.
 pub fn immersive(on: bool, keep_nav: bool) {
+    if !on && crate::ios_window::own() { return show_bars(); }
     call_s(jni_str!("immersive"), if !on { "" } else if keep_nav { "nav" } else { "all" });
     front(Some(on));
 }
@@ -72,8 +73,7 @@ pub fn immersive(on: bool, keep_nav: bool) {
 /// Screen stands before Android's: with a passcode in iOS, or no lock in Android to go around. Never when the phone's
 /// screen went off and iOS did not lock with it, and never for this app's own pages, which can remove the passcode.
 pub fn front(on: Option<bool>) {
-    static NOW: std::sync::Mutex<(bool, &str)> = std::sync::Mutex::new((false, ""));
-    let mut n = NOW.lock().unwrap();
+    let mut n = FRONT.lock().unwrap();
     n.0 = on.unwrap_or(n.0);
     let how = match (n.0 && crate::ios::running(), crate::ios::awake()) {
         (false, _) => "",
@@ -82,6 +82,13 @@ pub fn front(on: Option<bool>) {
     };
     if how != n.1 { n.1 = how; call_s(jni_str!("front"), how); }
 }
+pub fn open_ios(keep_nav: bool) { call_s(jni_str!("openIos"), if keep_nav { "nav" } else { "" }); }
+pub fn close_ios(show: bool) { call_s(jni_str!("closeIos"), if show { "show" } else { "" }); }
+static FRONT: std::sync::Mutex<(bool, &str)> = std::sync::Mutex::new((false, ""));
+/// The same for iOS's own window, which was told nothing yet.
+pub fn front_anew() { FRONT.lock().unwrap().1 = "?"; front(Some(true)); }
+/// The system bars of the app's own window are back; what iOS's own has stays.
+pub fn show_bars() { call_s(jni_str!("immersive"), ""); }
 pub fn screen_off() -> bool { get_s(jni_str!("screenOff")).is_some() }
 pub fn to_back() { call_s(jni_str!("toBack"), ""); }
 /// Opens Androi again in a new process and ends this one.
