@@ -122,8 +122,11 @@ pub fn boot(androk: PathBuf) {
         let panel = crate::data_dir().join("panel.sock");
         let _ = std::fs::remove_file(&panel);
         std::thread::spawn({ let p = panel.clone(); move || watch(p) });
-        let camera = if setting("cameras", crate::camera::by_default()) { crate::data_dir().join("camera.sock") } else { PathBuf::new() };
-        if !camera.as_os_str().is_empty() { crate::camera::serve(&camera); }
+        // Also the way to the video decoders, which apps need with the cameras off too.
+        let camera = crate::data_dir().join("camera.sock");
+        crate::camera::serve(&camera);
+        let lenses = if setting("cameras", crate::camera::by_default()) { "1" } else { "0" };
+        line(&format!("cameras for iOS: {}", if lenses == "1" { "on" } else { "off" }));
         #[cfg(target_os = "android")]
         { std::thread::spawn(phone_link); std::thread::spawn(meter); std::thread::spawn(crate::motion::run); std::thread::spawn(crate::root::keep); }
         #[cfg(target_os = "android")]
@@ -154,9 +157,9 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,~libexec/mediaplaybackd,libexec/videocodecd,VoiceMemos.app/VoiceMemos,~YouTube.app/YouTube,~TikTok.app/TikTok,libexec/securityd,Files.app/Files,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:25").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "SpringBoard.app,Preferences.app/Preferences,MobileNotes.app/MobileNotes,MobileTimer.app/MobileTimer,Camera.app/Camera,InputUI.app/InputUI,TextInput/kbd,MobileSafari.app/MobileSafari,com.apple.WebKit.Networking,~libexec/mediaplaybackd,libexec/videocodecd,VoiceMemos.app/VoiceMemos,~YouTube.app/YouTube,~TikTok.app/TikTok,libexec/securityd,Files.app/Files,libexec/configd,sbin/wifid,libexec/cameracaptured").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", if gpu.is_some() { GPU_ENV } else { "" })
-                .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     mine = Some(c.id() as i32);
                     *CHILD.lock().unwrap() = mine;

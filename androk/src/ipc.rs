@@ -1449,6 +1449,75 @@ fn put32(b: &mut [u8], at: usize, v: u32) { b[at..at + 4].copy_from_slice(&v.to_
 /// --trace: messages and paths are logged too.
 pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A request this process sent that wants an answer: the port the answer comes to, whom it went to, when, and what it says.
+struct Ask { reply: u32, to: String, at: f64, id: u32, words: String }
+/// The last requests, kept only where a dump is wanted (ANDROK_DUMP_FOR).
+static ASKS: std::sync::Mutex<Option<std::collections::VecDeque<Ask>>> = std::sync::Mutex::new(None);
+pub fn keep_asks() { *ASKS.lock().unwrap() = Some(Default::default()); }
+
+/// The names in a message (keys, selectors) without what looks like a path, an address or a mail's name.
+fn names_in(b: &[u8]) -> String {
+    let part = |c: u8| c.is_ascii_alphanumeric() || b"_:.-".contains(&c);
+    let mut s = String::new();
+    let mut i = 0;
+    while i < b.len() && s.len() < 220 {
+        let n = b[i..].iter().take_while(|&&c| part(c)).count();
+        let near = |at: Option<usize>| at.and_then(|at| b.get(at)).is_some_and(|c| b"/@%?=".contains(c));
+        if n >= 5 && !near(i.checked_sub(1)) && !near(Some(i + n)) {
+            s.extend([" ", std::str::from_utf8(&b[i..i + n.min(80)]).unwrap()]);
+        }
+        i += n + 1;
+    }
+    s
+}
+
+fn ask(reply: u32, dest: u32, id: u32, msg: &[u8]) {
+    let mut asks = ASKS.lock().unwrap();
+    let Some(list) = asks.as_mut() else { return };
+    let to = whose(dest);
+    let words = if to.contains("securityd") { String::new() } else { names_in(msg.get(24..msg.len().min(4096)).unwrap_or_default()) };
+    list.retain(|a| a.reply != reply);
+    if list.len() >= 400 { list.pop_front(); }
+    list.push_back(Ask { reply, to, at: monotonic().as_secs_f64(), id, words });
+}
+fn whose(port: u32) -> String {
+    let t = k().ports[port as usize].recv_task;
+    if t < 0 { return "nobody".into(); }
+    let t = &k().tasks[t as usize];
+    format!("{} [{}]", exe(t).unwrap_or_default().rsplit('/').next().unwrap_or_default(), t.pid)
+}
+
+/// For the log: which of this process's requests have no answer yet and who has them, and which messages lie unread.
+pub fn unanswered() -> Vec<String> {
+    let _g = lock();
+    let asks = ASKS.lock().unwrap();
+    let (mine, now) = (me() as i32, monotonic().as_secs_f64());
+    let waits = |id: u32| id != 0 && k().ports[id as usize].recv_task == mine;
+    let mut has: std::collections::HashMap<u32, String> = Default::default();
+    for (i, t) in k().tasks.iter().enumerate().filter(|(i, t)| *i as i32 != mine && t.used != 0) {
+        for (n, &id) in t.names.iter().enumerate().filter(|(_, id)| waits(**id)) {
+            if is_once(i, n) { has.insert(id, format!("{} [{}] has it", exe(t).unwrap_or_default().rsplit('/').next().unwrap_or_default(), t.pid)); }
+        }
+    }
+    let mut unread = vec![];
+    for id in 1..k().next_port.min(MAXP as u32) {
+        let p = &k().ports[id as usize];
+        if p.used == 0 || p.count == 0 || p.kobj != Kobj::None { continue; }
+        let (mut at, mut from_me, mut left) = (p.head, 0, 10_000);
+        while at != 0 && left > 0 {
+            let m = unsafe { &*(at as *const MsgS) };
+            let reply = unsafe { *((at + MSG_HEADER as u64 + 8) as *const u32) };
+            if waits(reply) && has.len() < 10_000 { has.insert(reply, format!("{} has not read it", whose(id))); }
+            from_me += (m.sender == mine) as u32;
+            (at, left) = (m.next, left - 1);
+        }
+        if from_me > 0 || p.recv_task == mine { unread.push(format!("port {id} of {}: {} unread, {from_me} from here", whose(id), p.count)); }
+    }
+    let mut out: Vec<String> = asks.iter().flatten().filter_map(|a| Some(format!("{:.1} s ago to {}, id {:#x}: {};{}", now - a.at, a.to, a.id, has.get(&a.reply)?, a.words))).collect();
+    out.extend(unread);
+    out
+}
+
 fn send(m: &Msg) -> u64 {
     let [bits, _, remote, local, _, id] = m.header;
     if TRACE.load(Relaxed) {
@@ -1501,6 +1570,7 @@ fn send(m: &Msg) -> u64 {
     msg[..24].copy_from_slice(bytemuck(&h));
     let sender = me();
     let reply = id_of(sender, local);
+    if as_rcv(ld) == PORT_SEND_ONCE && reply != 0 { ask(reply, dest, id, &msg); }
     let queued = enqueue_from(dest, globalize(msg), sender as i32);
     if queued && as_rcv(ld) == PORT_SEND_ONCE && reply != 0 {
         let kernel = k();
@@ -3018,6 +3088,28 @@ pub(crate) mod tests {
         let (mut m, from) = ([0u32; 32], std::time::Instant::now());
         assert_eq!(mach_msg2([m.as_mut_ptr() as u64, 0x102, 0, 0, 0, (b as u64) << 32, 128, 30]), RCV_TIMED_OUT);
         assert!(from.elapsed() >= std::time::Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_request_without_an_answer_is_told() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        keep_asks();
+        let (server, reply) = (new_port(), new_port());
+        let mut msg = [0u8; 64];
+        for (i, v) in [19 | 21 << 8, 64, server, reply, 0, 0x5151].iter().enumerate() { put32(&mut msg, i * 4, *v); }
+        msg[24..55].copy_from_slice(b"getThing:reply\0/varia/a x@y.com");
+        assert_eq!(mach_msg([msg.as_mut_ptr() as u64, 1, 64, 0, 0, 0, 0, 0]), 0);
+        let told = || unanswered().into_iter().filter(|l| l.contains("id 0x5151")).collect::<Vec<_>>();
+        let l = told();
+        assert!(l.len() == 1 && l[0].contains("has not read it") && l[0].ends_with("; getThing:reply"), "{l:?}");
+        let mut out = [0u32; 32];
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, server as u64, 0, 0, 0]), 0);
+        let to = out[2];
+        out[..6].copy_from_slice(&[18, 24, to, 0, 0, 1]);
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 1, 24, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(told(), Vec::<String>::new());
+        *ASKS.lock().unwrap() = None;
     }
 
     #[test]

@@ -224,6 +224,8 @@ each lens iOS runs. After a change in `androcam/`: `./build.sh && cp out/H16ISP.
 | An app's own video or photo picture is black, or never comes, and the log has `IOServiceMatching failed for: AppleM2ScalerCSCDriver` | Apps' players copy and convert pictures with the scaler (IOSurfaceAccelerator) | `scaler.rs` does it on the CPU; `androk: the scaler: …` in the log tells sizes, formats, time, and what it refused |
 | A recording has no sound, Camera says -11814 | AVFoundation takes its audio device from `AVCaptureSession.plist`, whose `soun` entry must stay | `rust/src/camera.rs`, `profile` |
 | An app finds no hardware decoder and does not play | `VTIsHardwareDecodeSupported` makes one to see; `VideoDecoders/Slim.videodecoder` is ours (`androvideo/`), its other end `rust/src/decoder.rs` | after a change: `androvideo/build.sh`, copy both files to `rust/ios-drivers/System/Library/Video{En,De}coders/`, `git add -f` |
+| Videos of apps go through the CPU or do not start, and `androi.log` has no `decoder:` line | The decoder was behind the Camera switch: off, `/dev/androi-decoder` did not open. Now ANDROI_LENSES=0 closes the lenses and the LED alone | `camera.rs`, `ios.rs` |
+| An app waits for ever and nothing fails | With `ANDROK_DUMP_FOR=name:secs` the log has "no answer:" lines: its requests nobody answered, and who has them | `ipc.rs`, `unanswered` |
 | Files: a new folder fails, "Couldn't communicate with a helper application" | iOS gives a document an id: `UF_TRACKED` by `FSIOC_CAS_BSDFLAGS`, then `ATTR_CMN_DOCUMENT_ID`; androk had none | `attrlist.rs`, `make_document` |
 | Black screen after a slow start | iOS turns its display off 10 s after the Lock Screen, before the wallpaper came | `ios.rs`, `SBMinimumLockscreenIdleTime` |
 

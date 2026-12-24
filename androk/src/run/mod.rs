@@ -484,6 +484,7 @@ pub fn run(o: Options) -> Result<(), String> {
             let secs = f.next()?.parse::<u64>().ok()?;
             named.then(|| (secs, f.next().and_then(|a| u64::from_str_radix(a, 16).ok())))
         })) {
+            if at.is_none() { crate::ipc::keep_asks(); }
             std::thread::spawn(move || loop {
                 // Again every `secs`: a later dump shows whether the process moved on.
                 std::thread::sleep(std::time::Duration::from_secs(secs));
@@ -492,6 +493,7 @@ pub fn run(o: Options) -> Result<(), String> {
                     continue;
                 }
                 log(&format!("androk: thread dump at {:.2} s", crate::ipc::monotonic().as_secs_f64()));
+                for l in crate::ipc::unanswered() { log(&format!("androk:   no answer: {l}")); }
                 kevent::dump_ownership();
                 dump_threads(libc::getpid());
             });
