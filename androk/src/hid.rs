@@ -3,7 +3,7 @@
 //! goes from empty to not. The app sends each touch over the panel socket. After iDroid's
 //! kernel/iokit.cpp (GPL-3.0): the queue layout, and one hand event with a finger event per contact.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst}};
 use std::sync::Mutex;
 
 const BYTES: usize = 0x10000;
@@ -235,17 +235,120 @@ pub fn now_at(name: &str, kind: u64, like: &[u8]) -> Vec<u8> {
     }
 }
 
+/// What iOS's processes share of the motion sensors: locationd asks, and the process with the panel hears it from the app.
+/// `wanted`: the microseconds between samples of each kind (0: none). `latest`: the last device motion, `at` its time
+/// (CLOCK_MONOTONIC ns); `turn` is odd while it is written.
+#[repr(C)]
+pub struct Motion { word: AtomicU32, wanted: [AtomicU32; 5], turn: AtomicU32, at: AtomicU64, latest: [AtomicU32; MOTION / 4] }
+/// Bytes of a device motion event.
+const MOTION: usize = 116;
+
+fn kind_of(name: &str) -> usize { match name { "accel" => 1, "gyro" => 2, "orientation" => 3, "devicemotion" => 5, _ => 0 } }
+/// What a sensor's ReportInterval was set to, if ever.
+pub fn wanted(name: &str) -> Option<u32> {
+    let kind = kind_of(name);
+    if kind == 0 { return None; }
+    Some(crate::ipc::motion().wanted[kind - 1].load(Relaxed)).filter(|&us| us != 0)
+}
+
+/// Calls `tell` with each change of what iOS wants of the sensors. Does not return.
+pub fn hear(tell: impl Fn(usize, u32)) {
+    let m = crate::ipc::motion();
+    let mut told = [0; 5];
+    loop {
+        let word = m.word.load(Acquire);
+        for (i, t) in told.iter_mut().enumerate() {
+            let us = m.wanted[i].load(Relaxed);
+            if us != *t { *t = us; tell(i + 1, us); }
+        }
+        crate::shm::wait(&m.word, word, None);
+    }
+}
+
+/// CoreMotion's report of version 3 in a vendor event of Apple's motion page, as the phone's motion coprocessor sends it. After
+/// iDroid's HidDeviceMotionEvent. `sample`: the attitude, the rotation rate and the phone's own acceleration, 10 f32.
+fn motion_event(time: u64, sender: u64, sample: &[u8]) -> Vec<u8> {
+    entry(time, sender, |b| {
+        for x in [88u32, 1, ABSOLUTE, 0, 0xFF0C | 5 << 16, 0, 60] { b.extend(x.to_le_bytes()); }
+        b.extend([3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // version; the attitude is known
+        b.extend(sample);
+        b.extend([0; 8]);
+        1
+    })
+}
+
+/// A sample of the phone's device motion: kept for locationd's way to the latest one, and put on this process's queue.
+pub fn device_motion(sample: &[u8]) {
+    let Some(node) = crate::iokit::reg().iter().position(|n| n.name == "devicemotion") else { return };
+    let e = motion_event(now(), crate::iokit::reg()[node].id, sample);
+    let m = crate::ipc::motion();
+    m.turn.fetch_add(1, AcqRel);
+    std::sync::atomic::fence(SeqCst);
+    for (to, w) in m.latest.iter().zip(e.chunks_exact(4)) { to.store(u32::from_le_bytes(w.try_into().unwrap()), Relaxed); }
+    m.at.store(monotonic(), Relaxed);
+    m.turn.fetch_add(1, Release);
+    let mut v = SVC.lock().unwrap();
+    let Some(s) = v.iter_mut().find(|s| s.node == node) else { return };
+    let port = enqueue(s, &e);
+    drop(v);
+    tell(port);
+}
+fn monotonic() -> u64 {
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// The user client of IOHIDLib's FastPath, by which locationd reads the latest device motion.
+pub const FAST: u32 = 2;
+static FAST_PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+/// Its memory: u32 size, then the event.
+pub fn fast_page() -> Option<(u64, u64)> {
+    let at = *FAST_PAGE.get_or_init(|| map_queue(BYTES).inspect(|&at| unsafe { *(at as *mut u32) = 0 }).unwrap_or(0));
+    (at != 0).then_some((at as u64, BYTES as u64))
+}
+/// Method 2: the latest event into the memory, none when the app sent none for a while.
+pub fn fast_copy() {
+    let Some(&at) = FAST_PAGE.get().filter(|&&at| at != 0) else { return };
+    let m = crate::ipc::motion();
+    let size = unsafe { &*(at as *const AtomicU32) };
+    let window = (m.wanted[4].load(Relaxed) as u64 * 2000 + 50_000_000).clamp(250_000_000, 2_000_000_000);
+    for _ in 0..100 {
+        let turn = m.turn.load(Acquire);
+        if turn & 1 != 0 { std::hint::spin_loop(); continue; }
+        let time = m.at.load(Relaxed);
+        if time == 0 || monotonic().saturating_sub(time) > window { break; }
+        for (i, w) in m.latest.iter().enumerate() { unsafe { *((at + 4 + i * 4) as *mut u32) = w.load(Relaxed) } }
+        std::sync::atomic::fence(Acquire);
+        if m.turn.load(Relaxed) == turn { size.store(MOTION as u32, Release); return; }
+    }
+    size.store(0, Release);
+}
+
 /// iOS wants a sample of the sensor every `us` microseconds, or none (0): the app is told, which turns the phone's on or off.
 pub fn rate(name: &str, us: u32) {
-    let kind = match name { "accel" => 1, "gyro" => 2, "orientation" => 3, _ => return };
+    let kind = kind_of(name);
+    if kind == 0 { return; }
     crate::ipc::log(&format!("androk: {name} every {us} us"));
-    crate::panel::rate(kind, us);
+    let m = crate::ipc::motion();
+    m.wanted[kind - 1].store(us, Relaxed);
+    m.word.fetch_add(1, Release);
+    crate::shm::wake_all(&m.word);
     if kind == 3 && us != 0 { send("orientation", way_up); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_motion_is_core_motions_report() {
+        let sample: Vec<u8> = (1..=10).flat_map(|v| (v as f32).to_le_bytes()).collect();
+        let b = motion_event(7, 9, &sample);
+        let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        assert_eq!((b.len(), w(24), w(28), w(32), w(44), w(52)), (MOTION, 1, 88, 1, 0x0005_FF0C, 60));
+        assert_eq!((b[56], b[58], f32::from_le_bytes(b[68..72].try_into().unwrap()), f32::from_le_bytes(b[104..108].try_into().unwrap())), (3, 1, 1.0, 10.0));
+    }
+
     #[test]
     fn a_finger_as_each_ios_reads_it() {
         for (ios27, size) in [(false, 104), (true, 160)] {

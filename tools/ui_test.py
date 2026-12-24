@@ -59,7 +59,7 @@ class Screen:
                     if magic == 0x52534449:  # 'IDSR': a motion sensor, and how often iOS wants it
                         if w == 4:
                             self.awake = h == 1
-                        say(f"sensor {w} every {h} us" if w < 4 else f"iOS's display is {'on' if self.awake else 'off'}")
+                        say(f"sensor {w} every {h} us" if w != 4 else f"iOS's display is {'on' if self.awake else 'off'}")
                         continue
                     assert magic == 0x42464449, hex(magic)  # 'IDFB'
                     px = f.read(w * h * 4)
@@ -107,6 +107,13 @@ class Screen:
     def turn(self, way):
         """Which way up the phone is: 1 portrait, 3 on its left side, 4 on its right side."""
         self.send(struct.pack("<4sI3f", b"IDSN", 3, way, 0, 0))
+
+    def tilt(self, seconds=3):
+        """The phone's device motion as it is tilted to and fro."""
+        for i in range(int(seconds * 50)):
+            a = 0.25 * math.sin(i / 12)
+            self.send(struct.pack("<4s10fI", b"IDDM", 0.6, math.sin(a / 2), 0, 0.8 * math.cos(a / 2), 0, 0.5 * math.cos(i / 12), 0, 0, 0, 0, 0))
+            time.sleep(0.02)
 
     def send(self, record):
         if self.sock:

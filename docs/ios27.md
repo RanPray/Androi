@@ -90,9 +90,12 @@ looked at for the lists in `rust/src/disabled-daemons.txt` and `kept-daemons.txt
 The owner's favourite. Both the iPhone 14's and the iPhone 18 Pro's 27.3 are set up for it. It takes three things:
 
 - The model that gives a photo its depth. It is not in the firmware but a download of its own
-  (`com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive`). Open: whether Apple's server gives it to Androi.
-- Something that runs the model. There is no Neural Engine; open whether Core ML takes the CPU or the GPU instead, and how long it needs.
-- The phone's motion. On 18.7.2 the log is still full of `CLIoHidInterface Could not set all properties`.
+  (`com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive`). On the Poco F7 iOS fetched another asset of this kind from Apple
+  (`UAF.Siri.Understanding`) and unpacked it: a sealed image, for which `cryptexd` started. To mount one takes `graftdmg` (549)
+  and probably `AppleImage4`, which androk lacks. `rust/src/prep/apfs.rs` can unpack such an image.
+- Something that runs the model. There is no Neural Engine. The system asks (`_ANEDeviceInfo hasANE`) before it uses one; open
+  whether this model then takes the CPU or the GPU, and how long it needs.
+- The phone's motion: the service `devicemotion` (Apple's motion page, usage 5) since 24 Dec, after iDroid's. Not yet seen on a phone.
 
 ## Seen in the CI
 

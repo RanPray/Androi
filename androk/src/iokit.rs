@@ -273,6 +273,16 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
                 ("PrimaryUsagePage", num(page)), ("PrimaryUsage", num(usage)), ("DisplayIntegrated", V::Bool(page == 0x0D)),
                 ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(page)), ("DeviceUsage", num(usage))])])), ("ReportInterval", num(8333))]), Some(pf));
     }
+    // What the motion coprocessor makes of the sensors, which iOS 27's wallpapers follow (hid.rs, after iDroid's registry.go).
+    if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) {
+        b.add("devicemotion", "IOHIDEventDriver", &["IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"], 1,
+            dict(&[("IOClass", st("IOHIDEventDriver")), ("IOProviderClass", st("IOHIDInterface")), ("IOUserClientClass", st("IOHIDEventServiceUserClient")),
+                ("HIDServiceSupport", V::Bool(true)), ("Built-In", V::Bool(true)), ("Transport", st("SPI")), ("Product", st("Device Motion")),
+                ("Manufacturer", st("Apple Inc.")), ("VendorID", num(0x05AC)), ("ProductID", num(0)), ("LocationID", num(0)),
+                ("PrimaryUsagePage", num(0xFF0C)), ("PrimaryUsage", num(5)),
+                ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(0xFF0C)), ("DeviceUsage", num(5))])])), ("ReportInterval", num(8333)),
+                ("QueueSize", num(65496)), ("IOCFPlugInTypes", dict(&[("0B842ADD-C395-4352-95F6-6585EB515623", st("IOHIDFamily.kext/PlugIns/IOHIDLib.plugin"))]))]), Some(pf));
+    }
     // The battery: battery.rs puts the phone's reading over these.
     b.add("AppleSmartBattery", "AppleSmartBattery", &["AppleSmartBattery", "IOPMPowerSource", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOClass", st("AppleSmartBattery")), ("IOUserClientClass", st("AppleSmartBatteryManagerUserClient")), ("BatteryInstalled", V::Bool(false)),
@@ -504,6 +514,7 @@ fn props(n: usize) -> std::borrow::Cow<'static, V> {
     if reg()[n].cls == "AppleSmartBattery" {
         if let Some(r) = crate::ipc::battery() { let mut p = reg()[n].props.clone(); crate::battery::overlay(&mut p, &r); return Cow::Owned(p); }
     }
+    if let Some(us) = crate::hid::wanted(&reg()[n].name) { let mut p = reg()[n].props.clone(); p.set("ReportInterval", V::Num(us as u64, 64)); return Cow::Owned(p); }
     Cow::Borrowed(&reg()[n].props)
 }
 
@@ -621,6 +632,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
             let t = data_of_open(d);
             log(&format!("androk: IOKit open {} type {t}", reg()[n].cls));
             if reg()[n].cls.starts_with("IO80211") { return Out::err(UNSUPPORTED); } // the Wi-Fi card has its ioctls (wifi.rs)
+            if t == crate::hid::FAST && conforms(&reg()[n], "IOHIDEventService") && reg()[n].name != "devicemotion" { return Out::err(UNSUPPORTED); }
             if reg()[n].cls == "RgfxAccelerator" && t == crate::gpu::RGSE {
                 let Some(e) = crate::ipc::unlocked(crate::gpu::event_open) else { return Out::err(UNSUPPORTED) };
                 return Out::port(Obj::Event(e)).u32(0);
@@ -632,7 +644,7 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         // io_connect_map_memory_into_task(type, ...): a HID service's event queue, or the display's frame info
         2863 => need(&|n| {
             let mem = if reg()[n].cls == "IOMobileFramebufferShim" { if data_of_open(d) == crate::display::INFO_TYPE { crate::display::info_queue() } else { None } }
-                else if conforms(&reg()[n], "IOHIDEventService") { crate::hid::queue(n) } else { None };
+                else if conforms(&reg()[n], "IOHIDEventService") { if conn_type == crate::hid::FAST { crate::hid::fast_page() } else { crate::hid::queue(n) } } else { None };
             match mem { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }
         }),
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
@@ -747,6 +759,8 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         return o.u64(0);
     }
     match (cls, sel) {
+        // IOHIDLib's FastPath: open, close, the latest event into its memory.
+        ("IOHIDEventDriver", 0..=2) if conn_type == crate::hid::FAST => if sel == 2 { crate::hid::fast_copy() },
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
         // An error without one, as XNU: backboardd takes an empty answer for the last one it got.
         ("IOHIDEventDriver", 2) => {

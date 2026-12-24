@@ -10,7 +10,7 @@ import time
 
 os.environ.setdefault("ANDROI_SCREEN", "1206x2622@3 island")
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,cameracaptured,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import ui_test as ui
 
@@ -51,6 +51,8 @@ if host and host.poll() is None:
     time.sleep(5)
 if p.poll() is None:
     # lavapipe draws a few pictures a second: iOS goes on drawing, so a step ends by its limit.
+    screen.tilt()  # the wallpaper follows it, as far as it can
+    screen.shot("tilted")
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     ui.step(screen, p, "general", 101, 577, quiet=8, limit=40)
@@ -87,5 +89,13 @@ for d, dirs, files in os.walk(root + "/System/Library"):
     for n in dirs + files:
         if re.search(r"\.(mlmodelc|espresso\.net|bnns|e5|mlasset)$", n) or re.search("spatialphoto", n, re.I):
             print("model", os.path.join(d, n)[len(root):])
+# How far iOS came with the models it downloads: a sealed image each, which it has to mount.
+assets = root + "/private/var/MobileAsset/AssetsV2"
+for d, dirs, files in os.walk(assets):
+    if d.count("/") - assets.count("/") < 6:
+        for n in files:
+            p = os.path.join(d, n)
+            if not os.path.islink(p):
+                print("asset", p[len(assets):], os.path.getsize(p), open(p, "rb").read(36).hex() if n.endswith((".dmg", ".im4m", ".root_hash", ".trustcache")) else "")
 sys.stdout.flush()
 os._exit(0)

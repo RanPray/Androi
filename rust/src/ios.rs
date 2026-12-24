@@ -793,6 +793,14 @@ pub fn sensor(kind: u32, v: [f32; 3]) -> bool {
     send_panel(&[u32::from_le_bytes(*b"IDSN"), kind, v[0].to_bits(), v[1].to_bits(), v[2].to_bits()])
 }
 
+/// Which way the phone is turned in space, how fast it turns and how it is moved, for iOS's wallpapers (motion.rs).
+pub fn device_motion(v: [f32; 10]) -> bool {
+    let mut w = [0; 12];
+    w[0] = u32::from_le_bytes(*b"IDDM");
+    for (to, v) in w[1..].iter_mut().zip(v) { *to = v.to_bits(); }
+    send_panel(&w)
+}
+
 /// The words of a network for androk (its net.rs, Link) from Android's line about it.
 #[cfg(any(target_os = "android", test))]
 fn network_words(s: &str) -> Option<Vec<u32>> {

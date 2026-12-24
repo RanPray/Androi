@@ -3,8 +3,10 @@
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-/// How often iOS wants a sample, in microseconds (0: not): the accelerometer, the gyroscope, the way up.
-static WANTED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// How often iOS wants a sample, in microseconds (0: not): the accelerometer, the gyroscope, the way up, (the display), the
+/// device motion.
+static WANTED: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+const MOTION: usize = 4;
 
 pub fn want(sensor: u32, us: u32) {
     if let Some(w) = WANTED.get((sensor as usize).wrapping_sub(1)) { w.store(us, Relaxed); }
@@ -28,6 +30,17 @@ pub fn way_up(x: f32, y: f32, z: f32, was: u32) -> u32 {
 pub fn on_screen(v: [f32; 3], turns: u32) -> [f32; 3] {
     let [x, y, z] = v;
     match turns { 1 => [-y, x, z], 2 => [-x, -y, z], 3 => [y, -x, z], _ => v }
+}
+
+/// The phone's attitude on the screen's axes (a quaternion x, y, z, w; on_screen has the turns).
+pub fn attitude(q: [f32; 4], turns: u32) -> [f32; 4] {
+    let ([x, y, z, w], h) = (q, std::f32::consts::FRAC_1_SQRT_2);
+    match turns {
+        1 => [(x - y) * h, (y + x) * h, (z - w) * h, (w + z) * h],
+        2 => [y, -x, w, -z],
+        3 => [(x + y) * h, (y - x) * h, (z + w) * h, (w - z) * h],
+        _ => q,
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -57,19 +70,24 @@ pub fn run() {
     use ndk::*;
     const ACCEL: i32 = 1;
     const GYRO: i32 = 4;
+    const PUSH: i32 = 10; // TYPE_LINEAR_ACCELERATION
+    const TURN: i32 = 15; // TYPE_GAME_ROTATION_VECTOR
     let turns = crate::android::screen_turns();
     unsafe {
         let m = ASensorManager_getInstanceForPackage(c"com.androi".as_ptr());
         if m.is_null() { return; }
         let q = ASensorManager_createEventQueue(m, ALooper_prepare(0), 1, std::ptr::null(), std::ptr::null_mut());
         if q.is_null() { return; }
-        let phone = [ASensorManager_getDefaultSensor(m, ACCEL), ASensorManager_getDefaultSensor(m, GYRO)];
-        let (mut on, mut up, mut told) = ([0; 2], 1, 0);
+        let phone = [ASensorManager_getDefaultSensor(m, ACCEL), ASensorManager_getDefaultSensor(m, GYRO),
+            ASensorManager_getDefaultSensor(m, PUSH), ASensorManager_getDefaultSensor(m, TURN)];
+        let (mut on, mut up, mut told) = ([0; 4], 1, 0);
+        let (mut spin, mut push) = ([0.0; 3], [0.0; 3]);
         while crate::ios::busy() {
             // 200 a second at most: Android wants a permission for more. The way up needs 5.
-            let ask = |i: usize| match WANTED[i].load(Relaxed) { 0 => if i == 0 { 200_000 } else { 0 }, us => us.clamp(5_000, 200_000) };
+            let us = |i: usize| match WANTED[i].load(Relaxed) { 0 => u32::MAX, us => us.clamp(5_000, 200_000) };
+            let ask = |i: usize| match i { 0 => us(0).min(200_000), 1 => us(1).min(us(MOTION)), _ => us(MOTION) };
             for (i, s) in phone.iter().enumerate().filter(|(_, s)| !s.is_null()) {
-                let us = if crate::ios::IN_FRONT.load(Relaxed) { ask(i) } else { 0 };
+                let us = if crate::ios::IN_FRONT.load(Relaxed) && ask(i) != u32::MAX { ask(i) } else { 0 };
                 if us == on[i] { continue; }
                 if us == 0 { ASensorEventQueue_disableSensor(q, *s); }
                 else { if on[i] == 0 { ASensorEventQueue_enableSensor(q, *s); } ASensorEventQueue_setEventRate(q, *s, us as i32); }
@@ -80,7 +98,18 @@ pub fn run() {
             let n = ASensorEventQueue_getEvents(q, e.as_mut_ptr(), e.len()).max(0) as usize;
             for e in &e[..n] {
                 let v = on_screen([e.data[0], e.data[1], e.data[2]], turns);
-                if e.kind == GYRO { crate::ios::sensor(2, v.map(f32::to_degrees)); continue; }
+                match e.kind {
+                    GYRO => { spin = v; if WANTED[1].load(Relaxed) != 0 { crate::ios::sensor(2, v.map(f32::to_degrees)); } continue; }
+                    PUSH => { push = v.map(|a| -a / 9.80665); continue; }
+                    TURN => {
+                        // Some phones begin with "not turned at all" before they know.
+                        if e.data[..3] == [0.0; 3] { continue; }
+                        let [x, y, z, w] = attitude([e.data[0], e.data[1], e.data[2], e.data[3]], turns);
+                        crate::ios::device_motion([x, y, z, w, spin[0], spin[1], spin[2], push[0], push[1], push[2]]);
+                        continue;
+                    }
+                    _ => {}
+                }
                 // Android tells what holds the phone up, iOS where it is pulled.
                 let v = v.map(|a| -a / 9.80665);
                 if WANTED[0].load(Relaxed) != 0 { crate::ios::sensor(1, v); }
@@ -105,5 +134,15 @@ mod tests {
         assert_eq!(way_up(0.0, -2.0, 0.0, 4), 4); // shaken
         // A tablet whose own upright is landscape: its gravity on the screen's axes.
         assert_eq!(on_screen([1.0, 0.0, 0.0], 1), [0.0, 1.0, 0.0]);
+        // The attitude agrees with it: what an axis of the screen is in the room does not depend on the phone's own axes.
+        let turn = |[x, y, z, w]: [f32; 4], [a, b, c]: [f32; 3]| {
+            let t = [2.0 * (y * c - z * b), 2.0 * (z * a - x * c), 2.0 * (x * b - y * a)];
+            [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]]
+        };
+        let (q, v) = ([0.5, 0.1, 0.7, 0.5f32], [0.3, -0.8, 0.2]);
+        for turns in 0..4 {
+            let (a, b) = (turn(q, v), turn(attitude(q, turns), on_screen(v, turns)));
+            assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{turns}: {a:?} {b:?}");
+        }
     }
 }

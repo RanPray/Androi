@@ -12,7 +12,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 pub const MAGIC: u32 = u32::from_le_bytes(*b"IDFB");
 
 /// The newest frame, and how often iOS wants each sensor's samples; last, the display.
-struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 4])>, ready: Condvar }
+struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 5])>, ready: Condvar }
 
 /// Opens the socket. Touches need it even when the GPU host shows every frame and present never runs.
 pub fn serve() { panel(); }
@@ -24,8 +24,11 @@ fn panel() -> Option<&'static Panel> {
         let path = std::env::var_os("ANDROI_PANEL")?;
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| crate::ipc::log(&format!("androk: panel {path:?}: {e}"))).ok()?;
-        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0, 0, 0, 1])), ready: Condvar::new() }));
+        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0, 0, 0, 1, 0])), ready: Condvar::new() }));
         crate::ipc::log("androk: panel socket open");
+        // locationd is another process than this one: what it wants of the sensors comes through the shared memory.
+        #[cfg(target_arch = "aarch64")]
+        std::thread::spawn(|| crate::hid::hear(|kind, us| rate(kind, us)));
         std::thread::spawn(move || {
             // Each viewer gets the frames from when it connects; one that left ends at its next write.
             for c in l.incoming().flatten() {
@@ -39,7 +42,7 @@ fn panel() -> Option<&'static Panel> {
 
 /// Writes each newest frame; a slow viewer skips frames, never part of one.
 fn send(p: &Panel, mut c: UnixStream) {
-    let mut told = [0; 4];
+    let mut told = [0; 5];
     loop {
         let (mut out, rates) = {
             let mut g = p.news.lock().unwrap();
@@ -60,8 +63,8 @@ pub fn power(on: bool) {
     rate(4, if on { 1 } else { 2 });
 }
 
-/// Tells the app how often iOS wants samples of a sensor (1 to 3, hid.rs).
-pub fn rate(kind: usize, us: u32) {
+/// Tells the app how often iOS wants samples of a sensor (1 to 3 and 5, hid.rs). Only in the process with the panel.
+fn rate(kind: usize, us: u32) {
     let Some(p) = panel() else { return };
     p.news.lock().unwrap().1[kind - 1] = us;
     p.ready.notify_all();
@@ -131,7 +134,8 @@ fn watch(swaps: u32) {
 }
 
 /// Input from the viewer, 5 words each: 'IDTC', finger, phase (0 down, 1 move, 2 up, 3 cancel), f32 x, y
-/// (0..1); 'IDKY', usage page | usage << 16, down, 0, 0; 'IDSN', sensor, f32 x, y, z (hid.rs); 'IDBT' and the 9 words
+/// (0..1); 'IDKY', usage page | usage << 16, down, 0, 0; 'IDSN', sensor, f32 x, y, z (hid.rs); 'IDDM', the
+/// phone's attitude (a quaternion x, y, z, w), rotation rate and own acceleration as 10 f32, and 0; 'IDBT' and the 9 words
 /// of a battery reading; or 'IDNT' and the network (net::Link).
 fn touches(mut c: UnixStream) {
     use std::io::Read;
@@ -144,6 +148,12 @@ fn touches(mut c: UnixStream) {
             b"IDTC" => {}
             b"IDKY" => { crate::hid::button(v(1), v(2) != 0); continue; }
             b"IDSN" => { crate::hid::sensor(v(1), f32::from_bits(v(2)), f32::from_bits(v(3)), f32::from_bits(v(4))); continue; }
+            b"IDDM" => {
+                let mut rest = [0u8; 28];
+                if c.read_exact(&mut rest).is_err() { return; }
+                crate::hid::device_motion(&[&b[4..], &rest[..24]].concat());
+                continue;
+            }
             b"IDBT" => {
                 let mut rest = [0u8; 20];
                 if c.read_exact(&mut rest).is_err() { return; }
