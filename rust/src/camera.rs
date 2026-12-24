@@ -55,6 +55,16 @@ pub fn first_settings(prefs: &Path) -> bool {
         && seed("com.apple.act.plist", "robustPano.enable", false.into())
 }
 
+/// What the chip of an iPhone does for its cameras, where this part of the profile speaks of it: off. After iDroid's camera.go
+/// (GPL-3.0). iOS 27 does not start the camera when it finds no masks of what is in the picture (semantic rendering).
+fn plain(d: &mut Dictionary) {
+    for k in ["BackgroundBlurSupported", "BackgroundReplacementSupported", "ReactionEffectsSupported", "StudioLightingSupported", "smartCameraSupported",
+        "softISPSupported", "livePhotoVitalityScoringSupported", "objectDetectionSupported", "faceTrackingSupported", "visionDataDeliverySupported", "HEVCPreferred"] {
+        if d.contains_key(k) { d.insert(k.into(), false.into()); }
+    }
+    for k in ["SemanticRenderingVersion", "SWFRVersion", "DCProcessorVersion"] { if d.contains_key(k) { d.insert(k.into(), 0.into()); } }
+}
+
 fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()) }
 
 /// Apple's profile for the iPhone XR with its microphone and only these lenses, each with one stream of its size, 15 to
@@ -76,10 +86,11 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
         let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
         d.insert("MultiStream".into(), stream(lens, presets));
         // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
-        for (k, v) in [("visionDataDeliverySupported", false), ("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
+        for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
         if d.contains_key("hasAutoFocus") {
             for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
         }
+        plain(&mut d);
         d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
         d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else { "PortTypeBack" }.into());
         d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
@@ -88,11 +99,7 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
     }
     if !seen { return None; }
     all.insert("AVCaptureDevices".into(), Value::Array(devices));
-    if let Some(common) = all.get_mut("AVCaptureDeviceCommonSettings").and_then(Value::as_dictionary_mut) {
-        for k in ["BackgroundBlurSupported", "smartCameraSupported", "faceTrackingSupported", "HEVCPreferred"] {
-            if common.contains_key(k) { common.insert(k.into(), false.into()); }
-        }
-    }
+    if let Some(common) = all.get_mut("AVCaptureDeviceCommonSettings").and_then(Value::as_dictionary_mut) { plain(common); }
     Some(Value::Dictionary(all))
 }
 
@@ -210,10 +217,10 @@ mod tests {
             ("AVCaptureDeviceFormats", dict([("12MP", dict([]))]))]))]);
         let microphone = |stereo: bool| dict([("uniqueName", "Microphone".into()), ("mediaType", "soun".into()), ("stereoAudioCaptureSupported", stereo.into())]);
         let apple = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), device("Front Camera"), microphone(true)].into())),
-            ("AVCaptureDeviceCommonSettings", dict([("HEVCPreferred", true.into())]))]);
+            ("AVCaptureDeviceCommonSettings", dict([("HEVCPreferred", true.into()), ("SemanticRenderingVersion", 6.into())]))]);
         let back = Lens { autofocus: false, ..lenses()[0].clone() };
         let p = profile(apple.clone(), &[back]).unwrap().into_dictionary().unwrap();
-        assert_eq!(p["AVCaptureDeviceCommonSettings"], dict([("HEVCPreferred", false.into())]));
+        assert_eq!(p["AVCaptureDeviceCommonSettings"], dict([("HEVCPreferred", false.into()), ("SemanticRenderingVersion", 0.into())]));
         let devices = p["AVCaptureDevices"].as_array().unwrap();
         assert_eq!((devices.len(), &devices[1]), (2, &microphone(false)));
         let d = devices[0].as_dictionary().unwrap();

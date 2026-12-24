@@ -1,6 +1,6 @@
 #!/bin/bash
 # A push that changes this file starts a job with a fresh system; see .github/workflows/ios27.yml.
-# Last round: the cameras, an imported app.
+# Last round: the camera without semantic rendering.
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
   old=$(git rev-parse HEAD)
@@ -38,8 +38,11 @@ import os, plistlib, sys
 for f in ("AVCaptureSession.apple.plist", "AVCaptureSession.plist"):
     p = os.path.join(sys.argv[1], f)
     if not os.path.exists(p): print(f, "is not there"); continue
+    plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
+    print(f, "for all:", plain(plistlib.load(open(p, "rb")).get("AVCaptureDeviceCommonSettings", {})))
     for d in plistlib.load(open(p, "rb")).get("AVCaptureDevices", []):
         m = d.get("MultiStream", {})
+        if d.get("uniqueName") == "Back Camera": print(f, "back:", plain(d))
         print(f, d.get("uniqueName"), d.get("deviceType"), d.get("position"), "presets", len(m.get("AVCaptureSessionPresets", {})), "streams", list(m.get("FigCaptureStreamFormats", {}))[:3])
 EOF
 ls -la iosroot/System/Library/MediaCapture
