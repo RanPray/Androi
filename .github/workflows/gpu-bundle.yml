@@ -9,11 +9,14 @@ on:
     paths: ['.github/workflows/gpu-bundle.yml']
   workflow_dispatch:
 
-concurrency: gpu-bundle
-
 jobs:
   bundle:
-    runs-on: macos-latest
+    # Several kinds of Mac, because one kind can have a queue of hours; the first to finish is enough.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15-intel, macos-26-intel, macos-15, macos-14]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +38,6 @@ jobs:
           cd androgpu/reims/build/gpu/bundle && ls -laR reims-graphics.bundle && tar cf "$GITHUB_WORKSPACE/bundle.tar" reims-graphics.bundle
       - uses: actions/upload-artifact@v4
         with:
-          name: reims-graphics-bundle
+          name: reims-graphics-bundle-${{ matrix.mac }}
           path: bundle.tar
           if-no-files-found: error
