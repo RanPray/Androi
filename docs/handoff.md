@@ -154,6 +154,10 @@ an iPhone; launchd starts them again when somebody asks. `androk: health:` lines
 is in swap, who uses memory and CPU, and what the CPUs are clocked at. CI's `ui-ram` job leaves iOS 1.9 GB
 (`tools/balloon.py`).
 
+**Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
+needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
+a workloop that is being served wakes nobody. `the_cost_of_a_look` (ignored) measures it.
+
 **Two windows**: `MainActivity` (winit) has the app's pages and the boot screen; at iOS's first picture `ui.rs::hand_over` opens
 `IosActivity`, a task of its own (`ios_window.rs`: surface, touches, keys), and `display.rs::put_on` moves the layer there.
 Back in it is iOS's Home key (0x0C/0x40). Closing its card in Recents stops iOS. Without the layer (CPU drawing) iOS stays in the app's own window.

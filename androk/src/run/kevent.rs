@@ -130,7 +130,7 @@ fn nest(s: &mut State, kq: i64) {
 /// Makes a nested kqueue's descriptor readable or not, as its events are. Whether that changed.
 fn tell(s: &mut State, kq: i64) -> bool {
     let Some(&was) = s.nested.get(&kq) else { return false };
-    refresh(s, kq);
+    refresh(s, &[kq]);
     let now = Instant::now();
     let is = s.kqs.get(&kq).is_some_and(|l| l.iter().any(|k| ready(k, now).is_some()));
     if is == was { return false; }
@@ -306,17 +306,23 @@ fn news(s: &mut State) {
         wake();
     }
 }
-/// Asks once for all of a queue's descriptors.
-fn refresh(s: &mut State, kq: i64) {
-    let Some(list) = s.kqs.get_mut(&kq) else { return };
-    let (at, mut fds): (Vec<usize>, Vec<libc::pollfd>) = list.iter().enumerate().filter(|(_, k)| k.enabled && !k.inflight).filter_map(|(i, k)| Some((i, pollfd(k)?))).unzip();
+/// Asks once for all descriptors of these queues.
+fn refresh(s: &mut State, kqs: &[i64]) {
+    let (mut at, mut fds) = (Vec::new(), Vec::new());
+    for kq in kqs {
+        let Some(list) = s.kqs.get(kq) else { continue };
+        for (i, k) in list.iter().enumerate().filter(|(_, k)| k.enabled && !k.inflight) {
+            if let Some(p) = pollfd(k) { at.push((*kq, i)); fds.push(p); }
+        }
+    }
     if fds.is_empty() { return; }
     unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
     let mut told = false;
-    for (i, p) in at.into_iter().zip(fds) {
-        list[i].revents = p.revents;
-        if list[i].ev.filter == SOCK { list[i].sock.0 |= come_to(p.revents); }
-        told |= list[i].ev.filter == VNODE && p.revents != 0;
+    for ((kq, i), p) in at.into_iter().zip(fds) {
+        let Some(k) = s.kqs.get_mut(&kq).map(|l| &mut l[i]) else { continue };
+        k.revents = p.revents;
+        if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents); }
+        told |= k.ev.filter == VNODE && p.revents != 0;
     }
     if told { news(s); }
 }
@@ -634,6 +640,7 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
         }
         return None;
     }
+    if k.ev.filter == MACHPORT && !crate::ipc::pending(k.ev.ident as u32) { return None; }
     let mut e = k.ev;
     e.flags &= !(EV_ADD | EV_ENABLE | EV_RECEIPT | EV_VANISHED);
     match e.filter {
@@ -665,7 +672,7 @@ fn ready(k: &Knote, now: Instant) -> Option<Ev> {
             // 32 bits of dq_state); libdispatch traps "Invalid wlh state" on one. Wait for the owner.
             if k.ev.ext[1] != 0 && unsafe { *(k.ev.ext[1] as *const u64) } & 0xffff_fffc != 0 { return None; }
         }
-        MACHPORT => { if !crate::ipc::pending(e.ident as u32) { return None; } }
+        MACHPORT => {}
         PROC => {
             let mut fired = 0;
             if k.ev.fflags & NOTE_EXIT != 0 && exited(k) { fired |= NOTE_EXIT; e.flags |= EV_EOF | EV_ONESHOT; }
@@ -718,7 +725,7 @@ fn collect(s: &mut State, kq: i64, max: usize, buf: &mut u64, left: &mut u64, wo
     // MGR: the workqueue's event manager knotes (qos with the manager flag), for the manager thread only.
     let lane = match kq { MGR => Some(true), -1 if workq => Some(false), _ => None };
     let kq = home(kq);
-    refresh(s, kq);
+    refresh(s, &[kq]);
     let Some(list) = s.kqs.get_mut(&kq) else { return out };
     let mut i = 0;
     while i < list.len() && out.len() < max {
@@ -819,8 +826,10 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
         }
     }
     let told = tell(g.as_mut().unwrap(), kq);
+    // The poller leaves out a workloop that a thread serves, and `returned` has it look then.
+    let served = n == 375 && g.as_ref().unwrap().serving.contains_key(&kq);
     drop(g);
-    if look || told { wake(); }
+    if look && !served || told { wake(); }
     if n == 375 {
         // As XNU's kevent_internal: with KEVENT_FLAG_ERROR_EVENTS (libdispatch's flush, 0x403) only
         // change errors come back; without it and with events and room asked for (the workloop's
@@ -865,6 +874,32 @@ pub fn kevent(n: u64, a: [u64; 8]) -> Result<u64, i32> {
     }
 }
 
+/// The queues the poller may serve now.
+fn free(s: &State) -> Vec<i64> {
+    let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains_key(k) && !s.owners.contains_key(k)).collect();
+    kqs.push(-1);
+    if !s.serving.contains_key(&MGR) { kqs.push(MGR); }
+    kqs
+}
+/// Those of them with something ready. A workloop that waits for nothing any more is forgotten until it is named again:
+/// each wake looks at all of them, and libdispatch makes a new one for every connection.
+fn look(s: &mut State) -> Vec<i64> {
+    let (kqs, serving, owners) = (&mut s.kqs, &s.serving, &s.owners);
+    s.loops.retain(|kq| {
+        let used = serving.contains_key(kq) || owners.contains_key(kq) || kqs.get(kq).is_some_and(|l| !l.is_empty());
+        if !used { kqs.remove(kq); }
+        used
+    });
+    let mut kqs = free(s);
+    refresh(s, &kqs[..kqs.iter().position(|k| *k == MGR).unwrap_or(kqs.len())]);
+    let now = Instant::now();
+    kqs.retain(|&kq| {
+        let lane = match kq { MGR => Some(true), -1 => Some(false), _ => None };
+        s.kqs.get(&home(kq)).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some()))
+    });
+    kqs
+}
+
 /// The workqueue's queue and the workloops: ready events (or a workloop's thread request) start
 /// kevent threads.
 fn poller() {
@@ -874,17 +909,11 @@ fn poller() {
         let seen = crate::ipc::events().load(Acquire);
         let mut g = state();
         let s = g.as_mut().unwrap();
-        let now = Instant::now();
-        let mut kqs: Vec<i64> = s.loops.iter().copied().filter(|k| !s.serving.contains_key(k) && !s.owners.contains_key(k)).collect();
-        kqs.push(-1);
-        if !s.serving.contains_key(&MGR) { kqs.push(MGR); }
+        let kqs = look(s);
         // Every queue with something ready gets its turn: one whose events vanish before they are
         // collected must not keep the others (the workqueue's among them) waiting.
         let mut started = false;
         for &kq in &kqs {
-            let (real, lane) = match kq { MGR => (-1, Some(true)), -1 => (-1, Some(false)), k => (k, None) };
-            refresh(s, real);
-            if !s.kqs.get(&real).is_some_and(|l| l.iter().any(|k| lane.is_none_or(|m| is_manager(k) == m) && ready(k, now).is_some())) { continue; }
             let Some((stack, list, data)) = thread::kevent_stack() else { break };
             let (mut buf, mut left) = (data, list - 16 - data);
             let got = collect(s, kq, 16, &mut buf, &mut left, true);
@@ -921,7 +950,7 @@ fn poller() {
             (quiet, untold) = (0, false);
             continue;
         }
-        let wait = wait_on(kqs.iter().filter(|k| **k != MGR).filter_map(|k| s.kqs.get(k)), s.serving.contains_key(&MGR), quiet);
+        let wait = wait_on(free(s).iter().filter(|k| **k != MGR).filter_map(|k| s.kqs.get(k)), s.serving.contains_key(&MGR), quiet);
         drop(g);
         let (most, whole) = (wait.1, Instant::now());
         sleep(seen, wait);
@@ -1273,5 +1302,66 @@ mod machport_tests {
         let n = kevent(375, [kq, 0, 0, out.as_mut_ptr() as u64, 16, 0, 0, 0x20401]).expect("0x20401 poll again");
         assert_eq!(n, 0);
         state().as_mut().unwrap().serving.remove(&(kq as i64));
+    }
+
+    #[test]
+    fn a_workloop_with_nothing_to_wait_for_is_forgotten() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut s = State::default();
+        for kq in [0x1000, 0x2000, 0x3000, 0x4000] { s.loops.insert(kq); s.kqs.entry(kq).or_default(); }
+        change(&mut s, 0x1000, Ev { ident: 1, filter: USER, flags: EV_ADD | EV_ENABLE, fflags: 0x0100_0000, ..Ev::default() });
+        s.serving.insert(0x2000, 0);
+        s.owners.insert(0x3000, 7);
+        assert_eq!(look(&mut s), [0x1000]);
+        assert!(s.loops == [0x1000, 0x2000, 0x3000].into() && !s.kqs.contains_key(&0x4000));
+    }
+
+    #[test]
+    fn a_change_to_a_served_workloop_wakes_nobody() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let timer = Ev { ident: 5, filter: TIMER, flags: EV_ADD | EV_ENABLE | EV_DISPATCH, data: 60_000, qos: 0x10ff, ..Ev::default() };
+        let mut at = [0u64; 9];
+        write(375, at.as_mut_ptr() as u64, &timer);
+        let kq = 0x5000i64;
+        let put = || {
+            let was = crate::ipc::events().load(Acquire);
+            kevent(375, [kq as u64, at.as_ptr() as u64, 1, 0, 0, 0, 0, 0x403]).unwrap();
+            crate::ipc::events().load(Acquire) - was
+        };
+        state().get_or_insert_with(State::default).poller = true; // none of its own
+        assert_eq!(put(), 1);
+        state().as_mut().unwrap().serving.insert(kq, 0);
+        assert_eq!(put(), 0);
+        // Its thread returns: now the poller has to see the timer.
+        LOOP.with(|l| l.set(kq));
+        let was = crate::ipc::events().load(Acquire);
+        returned(0, 0);
+        assert_eq!(crate::ipc::events().load(Acquire) - was, 1);
+        *state() = None;
+    }
+
+    /// What one wake of the poller costs a program like SpringBoard: hundreds of workloops, most of them empty.
+    #[test]
+    #[ignore]
+    fn the_cost_of_a_look() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut s = State::default();
+        for q in 0..600i64 {
+            let kq = 0x1000 * (q + 1);
+            s.loops.insert(kq);
+            s.kqs.entry(kq).or_default();
+            if q % 2 == 0 { change(&mut s, kq, Ev { ident: crate::ipc::new_port() as u64, filter: MACHPORT, flags: EV_ADD | EV_ENABLE | EV_DISPATCH, ..Ev::default() }); }
+            if q % 30 == 0 { change(&mut s, kq, Ev { ident: std::process::id() as u64, filter: PROC, flags: EV_ADD | EV_ENABLE, fflags: NOTE_EXIT, ..Ev::default() }); }
+        }
+        let t = Instant::now();
+        for _ in 0..200 { std::hint::black_box(look(&mut s)); }
+        println!("a look {:?}", t.elapsed() / 200);
+        let kqs: Vec<i64> = s.loops.iter().copied().collect();
+        let t = Instant::now();
+        for _ in 0..200 { std::hint::black_box(wait_on(kqs.iter().filter_map(|k| s.kqs.get(k)), false, 0)); }
+        println!("its wait {:?}", t.elapsed() / 200);
     }
 }

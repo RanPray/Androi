@@ -319,8 +319,8 @@ struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Optio
 pub const TOGGLES: [(&str, &str, &str); 6] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
-    // Not "camera": older versions saved that as off while the switch did nothing.
-    ("cameras", "Camera", "iOS uses the phone's lenses. Off saves memory"),
+    // Not "camera" or "cameras": older versions saved those as off with any other switch, and iOS then had no camera at all.
+    ("lenses", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
     ("fast_cores", "All CPU cores for iOS", "Also when Android wants iOS on the slow ones"),

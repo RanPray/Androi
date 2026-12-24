@@ -9,6 +9,7 @@ struct Pixels { w: i32, h: i32, stride: i32, format: i32, bits: *mut c_void, _re
 extern "C" {
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
     fn ANativeWindow_release(w: *mut c_void);
+    fn ANativeWindow_setBuffersGeometry(w: *mut c_void, width: i32, height: i32, format: i32) -> i32;
     fn ANativeWindow_lock(w: *mut c_void, out: *mut Pixels, dirty: *mut c_void) -> i32;
     fn ANativeWindow_unlockAndPost(w: *mut c_void) -> i32;
 }
@@ -45,6 +46,7 @@ extern "system" fn Java_com_androi_IosActivity_window(env: *mut c_void, _: *mut 
         let win = ANativeWindow_fromSurface(env, surface);
         if win.is_null() { return; }
         // A window without a picture of its own shows none of its layers: black, under iOS's.
+        ANativeWindow_setBuffersGeometry(win, 0, 0, 1); // RGBA_8888: four bytes each, as cleared here
         let mut p: Pixels = std::mem::zeroed();
         if ANativeWindow_lock(win, &mut p, std::ptr::null_mut()) == 0 {
             std::ptr::write_bytes(p.bits as *mut u8, 0, p.stride as usize * p.h as usize * 4);

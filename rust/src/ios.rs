@@ -125,7 +125,7 @@ pub fn boot(androk: PathBuf) {
         // Also the way to the video decoders, which apps need with the cameras off too.
         let camera = crate::data_dir().join("camera.sock");
         crate::camera::serve(&camera);
-        let lenses = if setting("cameras", crate::camera::by_default()) { "1" } else { "0" };
+        let lenses = if setting("lenses", crate::camera::by_default()) { "1" } else { "0" };
         line(&format!("cameras for iOS: {}", if lenses == "1" { "on" } else { "off" }));
         #[cfg(target_os = "android")]
         { std::thread::spawn(phone_link); std::thread::spawn(meter); std::thread::spawn(crate::motion::run); std::thread::spawn(crate::root::keep); }

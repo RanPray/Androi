@@ -350,6 +350,9 @@ fn slowest(speeds: &[Option<u32>]) -> Vec<usize> {
 }
 fn base_of(program: &str, kind: u32) -> i32 {
     // iOS 27 reads every app's actions again after a start: up to a whole CPU for 4 minutes on the Poco F7.
+    // A wallpaper has 10 seconds to appear. Last in the line on the Poco F7, CollectionsPoster needed more, was ended and
+    // began again, six times in two minutes; just behind the apps it is over at once.
+    if program.contains(".appex/") && program.rsplit('/').next().is_some_and(|n| n.contains("Poster")) { return 1; }
     if kind == 0x500 || program.ends_with("/BackgroundShortcutRunner") || program.contains(".appex/") && !program.contains("/com.apple.WebKit.") { 6 } else { 0 }
 }
 
@@ -679,6 +682,7 @@ mod tests {
     #[test]
     fn who_goes_last() {
         for (p, kind, n) in [("/System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/BackgroundShortcutRunner.xpc/BackgroundShortcutRunner", 0x600, 6), ("/usr/libexec/lsd", 0x600, 0), ("/usr/libexec/x", 0x500, 6), ("/A.app/PlugIns/B.appex/B", 0x100, 6),
+            ("/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster", 0x100, 1), ("/x/Stocks.app/PlugIns/StocksWidget.appex/StocksWidget", 0x100, 6),
             ("/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent", 0x100, 0)] {
             assert_eq!(super::base_of(p, kind), n, "{p}");
         }
