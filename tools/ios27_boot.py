@@ -73,4 +73,19 @@ if p.poll() is None:
     ui.step(screen, p, "page2", 350, 450, 60, 450, quiet=8, limit=30)  # the imported app
     watch(end)
 ui.stop(p)
+# What iOS 27 has for depth in wallpapers: its feature switches, and the models that are on the system image.
+import glob, plistlib, re
+root = sys.argv[2]
+for f in sorted(glob.glob(root + "/System/Library/FeatureFlags/**/*.plist", recursive=True)):
+    try:
+        for name, v in plistlib.load(open(f, "rb")).items():
+            if re.search("spatial|parallax|depth|glass|poster|wallpaper|segment", name + os.path.basename(f), re.I):
+                print("flag", os.path.basename(f), name, v)
+    except Exception as e:
+        print("flag", f, repr(e)[:80])
+for d, dirs, files in os.walk(root + "/System/Library"):
+    for n in dirs + files:
+        if re.search(r"\.(mlmodelc|espresso\.net|bnns|e5|mlasset)$", n) or re.search("spatialphoto", n, re.I):
+            print("model", os.path.join(d, n)[len(root):])
+sys.stdout.flush()
 os._exit(0)

@@ -267,7 +267,7 @@ fn first_boot_done(root: &std::path::Path) {
     ok &= std::fs::create_dir_all(&managed).is_ok();
     // An iPhone's display itself blackens the island while it is empty: for "always" iOS draws it.
     let island = if screen().ends_with("island") && island() != 1 { "<key>SBAlwaysRenderSystemApertureFillOnGPU</key><true/>" } else { "" };
-    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist(&format!("<key>SBDisallowGlassTime</key><true/><key>SBMinimumLockscreenIdleTime</key><real>30</real>{island}"))).is_ok();
+    ok &= std::fs::write(managed.join("com.apple.springboard.plist"), plist(&format!("<key>SBMinimumLockscreenIdleTime</key><real>30</real>{island}"))).is_ok();
     ok &= std::fs::write(managed.join(".GlobalPreferences.plist"), plist("<key>CAEnableDeepFramebuffer</key><false/>")).is_ok();
     // iOS keeps its list of cameras and microphones here while the camera's firmware stays loaded. That is always so with
     // androcam: the list of an older Androi, without a microphone, stayed for good.

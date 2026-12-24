@@ -229,7 +229,7 @@ pub fn data(root: &Path) -> Result<()> {
 <key>setupMigratorVersion</key><integer>13</integer><key>Language</key><string>en-US</string><key>Locale</key><string>en_US</string>")?;
     // No lock screen (Android has its own), plain clock; an 8-bit framebuffer (BGRA).
     let managed = v.join("Managed Preferences/mobile");
-    plist(&managed.join("com.apple.springboard.plist"), "<key>SBDontLockEver</key><true/><key>SBDisallowGlassTime</key><true/>")?;
+    plist(&managed.join("com.apple.springboard.plist"), "<key>SBDontLockEver</key><true/>")?;
     plist(&managed.join(".GlobalPreferences.plist"), "<key>CAEnableDeepFramebuffer</key><false/>")
 }
 
