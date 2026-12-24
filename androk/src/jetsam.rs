@@ -105,7 +105,7 @@ fn costs(secs: u64) -> String {
         let (n, t) = (c.n.swap(0, Relaxed) as u64, c.ns.swap(0, Relaxed));
         if n == 0 { continue; }
         (calls, ns) = (calls + n, ns + t);
-        let name = match i { 0..640 => crate::names::bsd(i as u64).to_string(), 640..768 => crate::names::mach(i as u64 - 640).to_string(), _ => { let id = c.id.load(Relaxed); format!("message {id:#x} {}", crate::names::mig(id)) } };
+        let name = match i { 767 => "the clock".into(), 0..640 => crate::names::bsd(i as u64).to_string(), 640..768 => crate::names::mach(i as u64 - 640).to_string(), _ => { let id = c.id.load(Relaxed); format!("message {id:#x} {}", crate::names::mig(id)) } };
         all.push((t, n, name));
     }
     all.sort_by_key(|c| std::cmp::Reverse(c.0));

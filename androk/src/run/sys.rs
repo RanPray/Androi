@@ -492,7 +492,11 @@ pub fn call(m: &mut super::fast::Regs) {
     let given = [m.regs[16], m.regs[0], m.regs[1], m.regs[2], m.regs[3], m.regs[4]];
     dispatch(m);
     LATEST.with(|l| { let Ok(mut l) = l.try_borrow_mut() else { return }; let n = l.0; l.1[n % LATE] = (given, m.regs[0]); l.0 = n + 1; });
-    if let Some((kind, was)) = measured { jetsam::cost(kind, cpu_ns() - was); }
+    if let Some((kind, was)) = measured {
+        // Reading this clock is a call itself, dearer than many of the measured ones.
+        let now = cpu_ns();
+        jetsam::cost(kind, (now - was).saturating_sub(cpu_ns() - now));
+    }
     if let Some(was) = hook.filter(|_| m.pc == pc) { super::fast::past_hook(m, was); }
     super::thread::leave_call(m);
 }
