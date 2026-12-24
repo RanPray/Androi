@@ -90,7 +90,7 @@ The full list is in the [Roadmap](docs/roadmap.md).
 
 | | Needed | Notes |
 | --- | --- | --- |
-| CPU | arm64 with LSE atomics (ARMv8.1+) | ARMv8.0 chips (Snapdragon 680, 665, 460, Helio G35, G37) **cannot run iOS yet**. |
+| CPU | arm64 with LSE atomics (ARMv8.1+) | The **Device** screen checks it. Not ARMv8.0 chips, such as the Snapdragon 680. |
 | RAM | **4 GB** minimum, **6 to 8 GB** recommended | 4 GB phones run in saver mode. 2 to 3 GB phones cannot run iOS. |
 | Storage | **50 GB** free | Firmware 8.68 GB, the unpacked system about 20 GB, room for iOS. |
 | GPU | Vulkan | iOS draws only through Metal, which Androi carries out on Vulkan. Adreno phones can use Turnip or an imported driver. Without Vulkan the CPU draws, slowly. |
