@@ -192,7 +192,9 @@ impl Builder {
         // Hardware no one drives here: without the node launchd loads no baseband jobs that would wait
         // forever (iDroid's reason).
         // (and xART: without it there is no gigalocker to make, which needs the SEP).
-        let skip = name == "baseband" || name == "xART";
+        // And the pipe of an external display (iPhone 18 Pro, not the XR): iOS 27 counts it, and every program that asks for the
+        // screen's size waited up to 30 s for its framebuffer. iDroid leaves it out of its Mac and Apple TV as well.
+        let skip = matches!(name.as_str(), "baseband" | "xART" | "dispext0");
         match name.as_str() {
             "sep" => props.set("sepfw-loaded", u32d(1)),
             "chosen" => {
@@ -896,6 +898,26 @@ mod tests {
         let names = serve(1, Some(found[0]), 0, &mut (vec![], 0), 2879, &ask, &|_| ()).ool.unwrap();
         let V::Dict(d) = &reg()[found[0]].props else { panic!("no table") };
         assert_eq!(unserialize(&names), Some(V::Arr(d.iter().map(|(k, _)| st(k)).collect())));
+    }
+
+    #[test]
+    fn only_displays_that_are_there_are_in_the_devicetree() {
+        fn node(name: &str, children: &[Vec<u8>]) -> Vec<u8> {
+            let mut b = [1u32.to_le_bytes(), (children.len() as u32).to_le_bytes()].concat();
+            let mut key = [0u8; 32];
+            key[..4].copy_from_slice(b"name");
+            let mut value = name.as_bytes().to_vec();
+            value.push(0);
+            b.extend(key);
+            b.extend((value.len() as u32).to_le_bytes());
+            value.resize(value.len().next_multiple_of(4), 0);
+            b.extend(value);
+            children.iter().for_each(|c| b.extend(c));
+            b
+        }
+        let r = build(&node("device-tree", &[node("arm-io", &[node("disp0", &[]), node("dispext0", &[node("inside", &[])]), node("after", &[])])]));
+        let has = |n: &str| r.iter().any(|x| x.planes & 2 != 0 && x.name == n);
+        assert!(has("disp0") && has("after") && !has("dispext0") && !has("inside"));
     }
 
     #[test]
