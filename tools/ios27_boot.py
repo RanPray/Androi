@@ -69,6 +69,7 @@ if p.poll() is None:
         ui.step(screen, p, name, x, y, quiet=8, limit=40)
         if name == "camera":
             lenses.asked("camera")
+            ui.step(screen, p, "camera-no-place", 275, 498, quiet=8, limit=40)  # Location Services: Cancel
             ui.step(screen, p, "camera-not-now", 199, 523, quiet=8, limit=40)  # Photographic Styles
             ui.step(screen, p, "camera-shutter", 207, 722, quiet=8, limit=40)
             lenses.asked("camera-shutter")
