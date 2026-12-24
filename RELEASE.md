@@ -3,7 +3,7 @@
 
 ### New
 
-- **iOS 27.3** of the iPhone 18 Pro, with Liquid Glass, the Dynamic Island and the camera. It stands beside iOS 18.7.2, does not replace it, and has its own apps and data. Get its firmware with **Import IPSW** (14.1 GB, [link](https://github.com/RanPray/Androi/blob/main/docs/firmware.md)).
+- **iOS 27.3** of the iPhone 18 Pro, with Liquid Glass, the Dynamic Island and the camera. It stands beside iOS 18.7.2, does not replace it, and has its own apps and data. Tap **Download** on its card on the start page (14.1 GB, from Apple), or **Import IPSW**. Once both are installed, **Change** picks the one that starts.
 - Rendering quality for slower phones: 1×, and 1× without blur, on iOS 18. On iOS 27: 2× without Liquid Glass.
 - iOS has a window of its own, so Androi's settings can be open beside it. The Back gesture goes to the Home Screen.
 

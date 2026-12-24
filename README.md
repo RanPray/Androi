@@ -47,13 +47,13 @@ Store, no iCloud and no calls.
 | --- | --- | --- |
 | iPhone that iOS sees | iPhone 18 Pro (`iPhone19,2`) | iPhone XR (`iPhone11,8`) |
 | Build | `24C69` | `22H124` |
-| Firmware file | 14.1 GB, with **Import IPSW** | 8.68 GB, **Download** in the app or **Import IPSW** |
+| Firmware file | 14.1 GB | 8.68 GB |
 | Look | Liquid Glass, Dynamic Island | the classic look; a Dynamic Island if you switch it on |
 | On the Poco F7 | smooth at 2× without Liquid Glass | about 120 fps |
 | Sileo and tweaks | no | yes |
 | Good for | fast phones | every phone that fits, and slower ones |
 
-You can have both. Each keeps its own apps, data and settings, and **Change** on the start page picks
+You can have both: the one you do not have yet waits in a card under the other. Each keeps its own apps, data and settings, and **Change** on the start page picks
 the one that starts.
 
 <table>
@@ -92,8 +92,8 @@ Known issues are in the [release notes](RELEASE.md), every part in the [Roadmap]
 
 1. Download `Androi.apk` from the [latest release](../../releases/latest) and open it.
 2. Follow the setup. The app checks your phone and asks to allow background processes.
-3. Get a firmware. For iOS 18.7.2 tap **Download**: it comes from Apple, with Stop and Resume. For
-   iOS 27.3 download [the file](docs/firmware.md#ios-273) in a browser, then tap **Import IPSW**.
+3. Get a firmware. iOS 18.7.2 and iOS 27.3 each have a card on the start page: tap **Download** (from
+   Apple, with Stop and Resume), or **Import IPSW** if you have [the file](docs/firmware.md).
 4. Tap **Prepare iOS**. The firmware is decrypted and unpacked on the phone. This is needed once.
 5. Tap **Start iOS**, and swipe up to unlock. If the first swipe does nothing, swipe again.
 

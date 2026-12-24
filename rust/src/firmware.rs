@@ -73,6 +73,9 @@ pub fn choose(f: &'static Firmware) {
 /// The firmwares there is something of on this phone: a file, or a prepared iOS.
 pub fn present() -> Vec<&'static Firmware> { ALL.iter().filter(|f| f.prepared() || State::load(f) != State::None).collect() }
 
+/// The others whose iOS is not on this phone yet, as places in ALL: the start page offers each under the current one.
+pub fn others() -> Vec<usize> { (0..ALL.len()).filter(|&i| ALL[i].build != current().build && !ALL[i].prepared()).collect() }
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     None,

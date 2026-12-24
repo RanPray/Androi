@@ -25,7 +25,7 @@ need a signature.
 | Size | 14,086,689,919 bytes |
 | URL | `https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw` |
 
-Download it in a browser, then tap **Import IPSW**.
+Tap **Download** on its card on the start page, or import your own copy. **Change** picks the iOS that starts.
 
 ## Why the iPhone XR
 

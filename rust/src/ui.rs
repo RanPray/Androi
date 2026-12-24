@@ -271,7 +271,7 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
+pub enum Action { Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, Get(usize), PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -744,6 +744,10 @@ impl Ui {
                 crate::android::cancel_download();
                 self.fw = State::None;
                 self.fw.save(firmware::current());
+                // Nothing is left of this one: back to the iOS that is there.
+                if !firmware::current().prepared() {
+                    if let Some(&f) = firmware::present().first() { self.switch(f); }
+                }
                 self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
             Confirm::RemoveDriver => {
@@ -805,6 +809,17 @@ impl Ui {
                 #[cfg(not(target_os = "android"))]
                 { self.fw = State::Downloading { done: firmware::current().size * 42 / 100, paused: false, waiting: false }; }
                 log::info!("firmware download from {}", firmware::current().url);
+            }
+            // Another iOS beside the current one: it becomes the current one, and its file comes or is unpacked.
+            Action::Get(n) => {
+                let f = &firmware::ALL[n];
+                if crate::ios::running() || crate::ios::busy() { return self.toast("Stop iOS first"); }
+                if State::load(f) == State::None && self.device.free_gib > 0.0 && (self.device.free_gib as f64) * 1.073741824e9 < f.size as f64 {
+                    return self.toast("Needs 50 GB free. Free some space first.");
+                }
+                self.switch(f);
+                let next = if self.fw.ready() { Action::Prepare } else { Action::Download };
+                self.act(next);
             }
             // Stop needs no question: nothing is lost, Play goes on from the same byte.
             Action::PauseDownload => {
@@ -1296,7 +1311,7 @@ impl Ui {
         self.card(d, x, y, w, h);
         d.logo(Layer::Over, x + 18.0, y + 18.0, 52.0);
         d.text(Layer::Over, x + 84.0, y + 18.0, 22.0, FontW::Black, rgba(INK, 1.0), &fw.name());
-        if firmware::present().len() > 1 {
+        if firmware::present().iter().any(|f| f.build != fw.build) {
             let a = Action::Pick(Pick::Firmware);
             let bw = d.measure(14.0, FontW::Bold, &tr("Change")) + 28.0;
             pill(d, x + w - 18.0 - bw, y + 18.0, bw, 34.0, 17.0, 0x2C2C2E, self.pressed(a));
@@ -1401,10 +1416,39 @@ impl Ui {
         d.labelled(x + w / 2.0, y + 12.0, w, 15.0, icon, 18.0, rgba(INK, 1.0), label);
     }
 
+    /// The iOS versions that are not installed, each with its own way in, under the current one's card. Returns the bottom.
+    fn other_firmwares(&mut self, d: &mut Draw, mut y: f32, x: f32, w: f32) -> f32 {
+        for n in firmware::others() {
+            let fw = &firmware::ALL[n];
+            y += 12.0;
+            let h = 158.0;
+            self.card(d, x, y, w, h);
+            d.logo(Layer::Over, x + 18.0, y + 16.0, 40.0);
+            d.text(Layer::Over, x + 72.0, y + 14.0, 19.0, FontW::Black, rgba(INK, 1.0), &fw.name());
+            d.text(Layer::Over, x + 72.0, y + 39.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), &format!("{} · {}", fw.device, firmware::gb(fw.size)));
+            d.fit(Layer::Over, x + 18.0, y + 70.0, 13.0, FontW::Medium, rgba(MUTED, 1.0), "Each iOS keeps its own apps and settings.", w - 36.0);
+            let (icon, label) = match State::load(fw) {
+                State::Downloading { .. } => ("play", "Resume"),
+                s if s.ready() => ("package", "Prepare iOS"),
+                _ => ("download", "Download"),
+            };
+            let half = (w - 48.0) / 2.0;
+            let (get, by) = (Action::Get(n), y + 98.0);
+            let p = self.pressed(get);
+            pill(d, x + 18.0, by, half, 42.0, 21.0, GREEN, p);
+            d.labelled(x + 18.0 + half / 2.0, by + 12.0, half, 15.0, icon, 18.0, rgba(0x06140C, 1.0), label);
+            self.hit(x + 18.0, by, half, 42.0, get);
+            self.small_button(d, x + 30.0 + half, by, half, "Import IPSW", "file-up", Action::Import);
+            y += h;
+        }
+        y
+    }
+
     fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
         let y = self.title(d, y, "iOS firmware", if firmware::current().build == "22H124" { "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi." }
             else { "Androi runs the iOS 27.3 system of the iPhone 18 Pro. It is about 14.1 GB, so use Wi-Fi." });
         let end = self.firmware_card(d, y, x, w);
+        let end = self.other_firmwares(d, end, x, w);
         let nh = d.para(Layer::Scene, x + 8.0, end + 14.0, 12.5, FontW::Medium, rgba(MUTED, 0.9),
             "Leaving the app is fine: Android keeps downloading in the background and shows its progress in the notifications.", w - 16.0);
         end + 14.0 + nh
@@ -1537,7 +1581,8 @@ impl Ui {
         }
         y += h + 26.0;
         d.text(Layer::Scene, 28.0, y, 13.0, FontW::Bold, rgba(MUTED, 1.0), "FIRMWARE");
-        y = self.firmware_card(d, y + 24.0, x, w) + 26.0;
+        y = self.firmware_card(d, y + 24.0, x, w);
+        y = self.other_firmwares(d, y, x, w) + 26.0;
         self.end_page(0, y + sy);
     }
 

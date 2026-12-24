@@ -122,6 +122,7 @@ public class DownloadService extends Service {
             }
         }
         if (worker == Thread.currentThread()) worker = null;
+        if (worker != null) return; // another firmware's download has begun: the service is its now
         stopForeground(true);
         stopSelf();
     }

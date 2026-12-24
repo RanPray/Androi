@@ -35,7 +35,7 @@ Androi uses iOS 18.7.2 (`22H124`) for the iPhone XR, 8.68 GB, or iOS 27.3 (`24C6
 
 ### Download
 
-Tap **Download**. The file comes straight from Apple (`updates.cdn-apple.com`).
+Tap **Download** on the card of the iOS you want. The file comes straight from Apple (`updates.cdn-apple.com`).
 
 - It keeps going in the background, with a notification.
 - **Stop** pauses it and keeps every byte. No question is asked.
