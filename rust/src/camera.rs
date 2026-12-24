@@ -56,13 +56,15 @@ pub fn first_settings(prefs: &Path) -> bool {
 }
 
 /// What the chip of an iPhone does for its cameras, where this part of the profile speaks of it: off. After iDroid's camera.go
-/// (GPL-3.0). With smart styles iOS 27 wants masks of what is in the picture and does not start the camera without them.
+/// (GPL-3.0). With smart styles or the relighting of who is in it iOS 27 wants masks of what is in the picture and does not start the camera without them.
 fn plain(d: &mut Dictionary) {
     for k in ["BackgroundBlurSupported", "BackgroundReplacementSupported", "ReactionEffectsSupported", "StudioLightingSupported", "smartCameraSupported",
-        "softISPSupported", "livePhotoVitalityScoringSupported", "objectDetectionSupported", "faceTrackingSupported", "visionDataDeliverySupported", "HEVCPreferred"] {
+        "softISPSupported", "livePhotoVitalityScoringSupported", "objectDetectionSupported", "faceTrackingSupported", "visionDataDeliverySupported", "HEVCPreferred",
+        "LensSmudgeDetectionSupported", "singleFrameHighlightRecoverySupported", "lowlightSingleFrameHighlightRecoverySupported",
+        "CinematicVideoWithoutEmbeddedDepthSupported", "ProResSupported"] {
         if d.contains_key(k) { d.insert(k.into(), false.into()); }
     }
-    for k in ["SemanticRenderingVersion", "SmartStyleRenderingVersion", "SWFRVersion", "DCProcessorVersion"] { if d.contains_key(k) { d.insert(k.into(), 0.into()); } }
+    for k in ["SemanticRenderingVersion", "SmartStyleRenderingVersion", "TextureStyleRenderingVersion", "SubjectRelightingPreviewVersion", "SWFRVersion", "DCProcessorVersion"] { if d.contains_key(k) { d.insert(k.into(), 0.into()); } }
 }
 
 fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()) }
