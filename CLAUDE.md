@@ -5,7 +5,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 ## Rules from the owner
 
 - Do not commit or push until the owner approves the change in chat. Finish and test first, then ask.
-- Version is **0.1** (versionCode 1; Cargo writes it `0.1.0`), set by the owner. Only the owner decides a new version.
+- Version is **0.2** (versionCode 2; Cargo writes it `0.2.0`), set by the owner. Only the owner decides a new version.
 - Do not create GitHub Releases or push `v*` tags.
 - Motion follows Glasmio (Apache-2.0, iOS 27 recreation): springs from damping ratio + response, alert curve, push/pop, tab lens. Keep its constants; credit in README.
 - iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota (MIT): the owner allows copying too, with the same credit. Keep reading Bergamota's docs (`NOTES.md`, `docs/IOS18_PORT.md`) for this firmware.
@@ -26,7 +26,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 - `androk/`: separate Rust binary (GPL-3.0, iDroid ikernel design), shipped as `jniLibs/arm64-v8a/libandrok.so`. Runs only on arm64 Linux; CI job `androk` on `ubuntu-24.04-arm` tests it with the real ramdisk (logs only, never upload Apple files). Check: `cd androk && cargo test --release && cargo check --release --target aarch64-linux-android`.
 - User docs: `README.md` + `docs/*.md` (install, phones, firmware, androk, faq, troubleshooting, building, roadmap). Keep them honest about what works.
 - UI test: CI boots iOS to the Home Screen on lavapipe, touches it and keeps pictures and delays (`tools/ui_test.py`, jobs `ui` and `ui-120`; read `steps.txt`). What it found and how to read it: `docs/handoff.md`, "Dec 22".
-- Release notes: `RELEASE.md` (the text of the GitHub release; the owner publishes it, tag `v0.1`).
+- Release notes: `RELEASE.md` (the text of the GitHub release; the owner publishes it, tag `v0.2`).
   Short, as iDroid's: New, Fixed, Known issues, Install. What Androi is belongs in the README. One line per bullet:
   GitHub breaks wrapped lines in a release.
 - Not yet: Bluetooth, telephony, photo flash. Out of reach: the App Store and Apple Account (FairPlay).

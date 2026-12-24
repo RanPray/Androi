@@ -38,10 +38,10 @@ iOS process is an ordinary Linux process inside the app; androk answers its syst
 The first firmware is **iOS 18.7.2 for the iPhone XR** (`iPhone11,8`, `22H124`). The app downloads it
 from Apple's servers, or you import your own copy. Androi contains no Apple software.
 
-> **Version 0.1, the first release: iOS boots to its Home Screen and uses the phone's hardware.** On a
+> **Version 0.2: iOS boots to its Home Screen and uses the phone's hardware.** On a
 > Poco F7 iOS starts, unlocks and runs its own apps, drawn by the phone's GPU at up to 120 Hz, with
-> touch, the keyboard, sound, the battery, the volume keys, the internet, photos from the camera and your
-> own wallpaper. It imports IPA files, and runs Sileo and tweaks. What works and what does not is under
+> touch, the keyboard, sound, the battery, the volume keys, the internet, the camera with photos and videos, and
+> your own wallpaper. It imports IPA files, and runs Sileo and tweaks. What works and what does not is under
 > [Progress](#progress); fixes and known issues are in the [release notes](RELEASE.md).
 
 ## Quick start
@@ -73,9 +73,10 @@ Details in [Install](docs/install.md) and [Troubleshooting](docs/troubleshooting
 | ✅ | **Sileo**, the rootless bootstrap, tweaks with ElleKit | done (Poco F7) |
 | ✅ | **Microphone** | done (Poco F7) |
 | 🟡 | **Vibration, motion sensors**, turning the screen with the phone | works in CI, new on phones |
-| 🟡 | **Files** opens | works in CI, a new folder too; new on phones |
+| ✅ | **Files**, with new folders | done (Poco F7) |
 | 🟡 | **The power button** as iOS's side button | new |
-| 🟡 | **Languages**: Androi in 15, iOS in 39, by itself the phone's; Settings › Language | new |
+| ✅ | **Languages**: Androi in 15, iOS in 39, by itself the phone's; Settings › Language | done (Poco F7) |
+| 🟡 | **Videos in imported apps** | most play (Poco F7); the YouTube app loads forever, its site in Safari plays |
 | 🟡 | **Updates**: a look for a newer release once a day, with a notification, and in Settings | new |
 | ⬜ | Bluetooth, telephony | planned |
 | ❌ | The App Store's pages and apps, Apple Account, iCloud: they ask for the chip of a real device | cannot work |
@@ -129,7 +130,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
-| [Release notes](RELEASE.md) | Version 0.1: new, fixed, known issues |
+| [Release notes](RELEASE.md) | Version 0.2: new, fixed, known issues |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS 18.7.2 IPSW: download, check, decryption, unpacking |

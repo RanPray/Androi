@@ -9,13 +9,13 @@
 | 5 | Display: IOSurface, IOMobileFramebuffer, the window server | done (Poco F7) |
 | 6 | GPU: iOS's Metal on the phone's Vulkan | done (Poco F7) with reims-vgpu and metal2vulkan; androgpu's own driver is a skeleton |
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
-| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7), the rest done in CI and new on phones; Bluetooth is missing |
+| 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7); the YouTube app loads forever, its site in Safari plays; the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
 | 10 | More firmware: iOS 27 (in 0.3), then other iOS versions and iPadOS | iOS 27.3 opens its apps in CI, new on phones, see [below](#more-firmware-in-03) |
 
 ## More firmware (in 0.3)
 
-0.2 is for fixes alone. Before its release: take iOS 27.3 out of the choices in Import IPSW (`rust/src/firmware.rs`); it comes back for 0.3.
+0.2 is for fixes alone: Import IPSW refuses iOS 27.3 there (`matching` in `rust/src/firmware.rs`, which 0.3 opens again).
 
 iOS 27 comes beside iOS 18.7.2, it does not replace it: the older system may suit slower phones better.
 

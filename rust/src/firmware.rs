@@ -111,8 +111,9 @@ impl State {
 
 /// The firmware an imported file is, when its name and exact size match.
 /// shortcut: name + size only; unpacking checks each member's own sums.
+/// The first of ALL alone: iOS 27.3 is not tried on a phone yet and comes in 0.3.
 pub fn matching(name: &str, size: u64) -> Option<&'static Firmware> {
-    ALL.iter().find(|f| size == f.size && name.contains(f.identifier) && name.contains(&format!("_{}_{}", f.version, f.build)))
+    ALL[..1].iter().find(|f| size == f.size && name.contains(f.identifier) && name.contains(&format!("_{}_{}", f.version, f.build)))
 }
 
 pub fn gb(bytes: u64) -> String { format!("{:.2} GB", bytes as f64 / 1e9) }
@@ -123,11 +124,12 @@ mod tests {
 
     #[test]
     fn import_match() {
-        for f in &ALL {
+        for f in &ALL[..1] {
             let name = f.url.rsplit('/').next().unwrap();
             assert_eq!(matching(name, f.size).map(|m| m.build), Some(f.build));
             assert!(matching(name, f.size - 1).is_none());
         }
+        assert!(matching(ALL[1].url.rsplit('/').next().unwrap(), ALL[1].size).is_none());
         assert!(matching("iPhone11,8_18.7.8_22H352_Restore.ipsw", ALL[0].size).is_none());
         assert_eq!(gb(ALL[0].size), "8.68 GB");
     }
