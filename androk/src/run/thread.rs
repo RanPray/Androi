@@ -315,7 +315,8 @@ pub fn nice_reset(program: &str, kind: u32) {
     nice(main_qos());
 }
 fn base_of(program: &str, kind: u32) -> i32 {
-    if kind == 0x500 || program.contains(".appex/") && !program.contains("/com.apple.WebKit.") { 6 } else { 0 }
+    // iOS 27 reads every app's actions again after a start: up to a whole CPU for 4 minutes on the Poco F7.
+    if kind == 0x500 || program.ends_with("/BackgroundShortcutRunner") || program.contains(".appex/") && !program.contains("/com.apple.WebKit.") { 6 } else { 0 }
 }
 
 /// bsdthread_create(func, arg, stack, pthread, flags): libpthread always brings its own stack.
@@ -641,7 +642,7 @@ mod tests {
     }
     #[test]
     fn who_goes_last() {
-        for (p, kind, n) in [("/usr/libexec/lsd", 0x600, 0), ("/usr/libexec/x", 0x500, 6), ("/A.app/PlugIns/B.appex/B", 0x100, 6),
+        for (p, kind, n) in [("/System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/BackgroundShortcutRunner.xpc/BackgroundShortcutRunner", 0x600, 6), ("/usr/libexec/lsd", 0x600, 0), ("/usr/libexec/x", 0x500, 6), ("/A.app/PlugIns/B.appex/B", 0x100, 6),
             ("/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent", 0x100, 0)] {
             assert_eq!(super::base_of(p, kind), n, "{p}");
         }
