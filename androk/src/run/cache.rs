@@ -51,10 +51,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 30] = [
-    // libMobileGestalt, the main screen's numbers: the scale is half of the device tree's display-scale (scvtf s0, w19 with one
-    // bit behind the point), for scales such as 1.5 (iokit.rs).
-    (0x1_9e0c_b7b4, 0x1e22_0260, 0x1e02_fe60),
+const CODE: [(u64, u32, u32); 29] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -142,12 +139,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
     WORDS.get_or_init(|| words_at(&unsafe { super::proc::SPAWN.as_ref() }?.root.join(DIR), super::fast::kernel().text.0, super::fast::kernel().text.1)).as_deref()
 }
 
-/// iOS 18: the scale goes from Core Animation to FrontBoard as a whole number; here twice as large, and halved there.
-const HALF_SCALE: [(u64, u32, u32); 2] = [
-    (0x1_8487_5588, 0x9e39_0000, 0x9e19_fc00), // -[CADisplayMode preferredScale]: fcvtzu x0, s0
-    (0x1_9d12_d234, 0x9e63_0300, 0x9e43_ff00), // -[FBSDisplayMode _initWithWidth:height:preferredScale:...]: ucvtf d0, x24
-];
-/// CODE for iOS 27.3 (24C69), in the translated cache.
+/// The same for iOS 27.3 (24C69), in the translated cache.
 const CODE_27: [(u64, u32, u32); 39] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
@@ -408,11 +400,6 @@ fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     // iOS 27's words are the translated ones.
     if x1 { prepare(dir, pac, x1)?; }
     apply(dir, if x1 { &CODE_27[..] } else { &CODE[..] }, true)?;
-    // Only while a scale such as 1.5 is chosen, for what else asks a display's mode for its scale: put in, or taken out again.
-    if !x1 {
-        let part = crate::display::screen().half == 3;
-        apply(dir, &HALF_SCALE.map(|(at, was, new)| if part { (at, was, new) } else { (at, new, was) }), true)?;
-    }
     call_patches(dir)?;
     if x1 { drop_camera(dir)?; }
     if !x1 { prepare(dir, pac, x1)?; }

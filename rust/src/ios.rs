@@ -521,15 +521,12 @@ pub const REFRESH: [u32; 3] = [30, 60, 120];
 pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(2) }
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
 
-/// How sharp iOS draws (Settings, file data/quality, a place in this list): half pixels a point, and whether without blurs. New ones go last.
-pub const QUALITY: [(u32, bool); 7] = [(4, true), (4, false), (6, false), (3, false), (3, true), (2, false), (2, true)];
+/// How sharp iOS draws (Settings, file data/quality, a place in this list): pixels a point, and whether without blurs. New ones go last.
+/// 1.5 was tried: parts of iOS take a scale as a whole number, and the interface falls apart.
+pub const QUALITY: [(u32, bool); 5] = [(2, true), (2, false), (3, false), (1, false), (1, true)];
 /// The same from the sharpest to the lightest, for Settings.
-pub const SHARPEST: [usize; 7] = [2, 1, 0, 3, 4, 5, 6];
-pub fn quality() -> usize { offered(choice("quality", 1), firmware::current().build == "22H124") }
-/// Only iOS 18 takes 1.5 (androk/src/run/cache.rs, HALF_SCALE): the others draw at 2 then.
-fn offered(q: usize, ios18: bool) -> usize { match q { 3 if !ios18 => 1, 4 if !ios18 => 0, 0..=6 => q, _ => 1 } }
-/// A scale from its half pixels: "1.5".
-pub fn scale_name(half: u32) -> String { (half as f32 / 2.0).to_string() }
+pub const SHARPEST: [usize; 5] = [2, 1, 0, 3, 4];
+pub fn quality() -> usize { Some(choice("quality", 1)).filter(|q| *q < QUALITY.len()).unwrap_or(1) }
 /// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
 pub fn island() -> usize { if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
@@ -541,27 +538,27 @@ pub fn choose(file: &str, n: usize) { let _ = std::fs::write(crate::data_dir().j
 /// The app's window in pixels: iOS's screen takes its shape.
 pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 
-/// iOS's screen in points and the half pixels of a point, for these choices. After iDroid's PhoneDisplay (GPL-3.0): an iPhone's own shape
+/// iOS's screen in points and the pixels of a point, for these choices. After iDroid's PhoneDisplay (GPL-3.0): an iPhone's own shape
 /// where the window's is no phone's (tablets, unfolded ones).
 pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) { fit(quality, points, *PHONE.lock().unwrap()) }
 fn fit(quality: usize, points: usize, (w, h): (u32, u32)) -> (u32, u32, u32) {
     const XR: f32 = 896.0 / 414.0;
-    let half = QUALITY[quality].0;
-    let fits = if half == 6 { 3 } else { 2 }; // below 2 the points stay as they are at 2
+    let scale = QUALITY[quality].0;
+    let fits = scale.max(2); // at 1 the points stay as they are at 2
     let (short, long) = (w.min(h), w.max(h));
     let shape = long as f32 / short.max(1) as f32;
     let phone = (XR..=21.0 / 9.0).contains(&shape);
     let wide = if POINTS[1..].contains(&points) { points }
         else if phone { *POINTS[1..].iter().filter(|p| **p <= 414 && **p as u32 * fits <= short).max().unwrap_or(&POINTS[1]) }
         else { 414 } as u32;
-    (wide, 2 * (wide as f32 * if phone { shape } else { XR } / 2.0).round() as u32, half)
+    (wide, 2 * (wide as f32 * if phone { shape } else { XR } / 2.0).round() as u32, scale)
 }
 
 /// The same for androk and the GPU host: "<pixels>x<pixels>@<pixels a point>", with " island" for a Dynamic Island. CI says its own.
 fn screen() -> String {
     std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
-        let (w, h, half) = sizes(quality(), points());
-        format!("{}x{}@{}{}", w * half / 2, h * half / 2, scale_name(half), if island() > 0 { " island" } else { "" })
+        let (w, h, scale) = sizes(quality(), points());
+        format!("{}x{}@{scale}{}", w * scale, h * scale, if island() > 0 { " island" } else { "" })
     })
 }
 
@@ -1029,11 +1026,10 @@ mod tests {
 
     #[test]
     fn another_screen_drops_what_ios_kept_of_the_last() {
-        assert_eq!((super::fit(1, 0, (0, 0)), super::fit(1, 0, (1600, 2560))), ((414, 896, 4), (414, 896, 4))); // the XR's own
-        assert_eq!((super::fit(1, 0, (1080, 2400)), super::fit(2, 0, (1080, 2400)), super::fit(2, 0, (1220, 2712))), ((414, 920, 4), (360, 800, 6), (390, 866, 6)));
-        assert_eq!((super::fit(0, 320, (1080, 2400)), super::fit(1, 7, (720, 1600))), ((320, 712, 4), (360, 800, 4)));
-        assert_eq!([(3, true), (3, false), (4, false), (9, true)].map(|(q, i)| super::offered(q, i)), [3, 1, 0, 1]);
-        assert_eq!((super::fit(3, 0, (1080, 2400)), super::fit(5, 0, (1080, 2400)), super::scale_name(3), super::scale_name(4)), ((414, 920, 3), (414, 920, 2), "1.5".into(), "2".into()));
+        assert_eq!((super::fit(1, 0, (0, 0)), super::fit(1, 0, (1600, 2560))), ((414, 896, 2), (414, 896, 2))); // the XR's own
+        assert_eq!((super::fit(1, 0, (1080, 2400)), super::fit(2, 0, (1080, 2400)), super::fit(2, 0, (1220, 2712))), ((414, 920, 2), (360, 800, 3), (390, 866, 3)));
+        assert_eq!((super::fit(0, 320, (1080, 2400)), super::fit(1, 7, (720, 1600))), ((320, 712, 2), (360, 800, 2)));
+        assert_eq!(super::fit(3, 0, (1080, 2400)), (414, 920, 1));
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
         let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist");
         let prefs = root.join("private/var/mobile/Library/Preferences");

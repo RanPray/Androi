@@ -8,7 +8,7 @@ import signal
 import sys
 import time
 
-os.environ.setdefault("ANDROI_SCREEN", "402x874@1 island")  # this round: one pixel a point
+os.environ.setdefault("ANDROI_SCREEN", "804x1748@2 island")  # this round: two pixels a point
 os.environ.setdefault("ANDROI_HZ", "120")  # as a phone that can
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
 os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
