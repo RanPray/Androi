@@ -473,18 +473,24 @@ build_panvk() {
         echo "build-gpu.sh: no $P/build.sh: run scripts/gpu-sources.sh panvk" >&2
         exit 1
     fi
-    # CI's ubuntu-latest image has the NDK and Meson but not PanVK's LLVM/SPIR-V tools; install
-    # them as iDroid's apk.yml does. Local builds keep their own toolchain untouched.
+    # CI's ubuntu-latest image has the NDK and Meson but not all of PanVK's LLVM/SPIR-V tools;
+    # install them as iDroid's apk.yml does. Local builds keep their own toolchain untouched.
+    # Meson picks the highest llvm-config on PATH (the runner now ships LLVM 22), and
+    # LLVMSPIRVLib must be the same major.minor, so match that LLVM instead of hardcoding 20.
     if [ "${CI:-}" = true ] && command -v apt-get >/dev/null 2>&1; then
         local SUDO=
         [ "$(id -u)" = 0 ] || SUDO=sudo
         $SUDO apt-get update -q
+        local V=22 C
+        for C in 24 23 22 21 20; do
+            if command -v "llvm-config-$C" >/dev/null 2>&1 &&
+               apt-cache show "libllvmspirvlib-$C-dev" >/dev/null 2>&1; then
+                V=$C
+                break
+            fi
+        done
         $SUDO apt-get install -y -q bison flex glslang-tools pkg-config patch spirv-tools \
-            clang-20 llvm-20-dev libclang-20-dev libclc-20-dev libllvmspirvlib-20-dev
-        local LLVM_CONFIG
-        LLVM_CONFIG=$(command -v llvm-config-20 || echo /usr/lib/llvm-20/bin/llvm-config)
-        test -x "$LLVM_CONFIG"
-        $SUDO ln -sf "$LLVM_CONFIG" /usr/local/bin/llvm-config
+            "clang-$V" "llvm-$V-dev" "libclang-$V-dev" "libclc-$V-dev" "libllvmspirvlib-$V-dev"
     fi
     logged "$GPU_OUT/panvk-build.log" \
         env BUILD_DIR=build-android GRALLOC=1 sh "$P/build.sh" "$NDK"
