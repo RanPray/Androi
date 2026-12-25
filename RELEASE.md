@@ -26,7 +26,7 @@ Choose **Settings › Rendering quality › 2× · no liquid glass**. It ran smo
 ### Known issues
 
 - iOS 27 needs more of the phone than iOS 18. On a slower phone stay with iOS 18.
-- Videos recorded with the camera on iOS 27 have problems with the microphone. Planned for 0.4.
+- Videos recorded with the camera on iOS 27 have problems with the microphone. Planned for 0.5.
 - Sileo and tweaks work on iOS 18 only.
 - iOS 27: photo wallpapers with depth do not work. The first minutes after a start are slower.
 - The first swipe after a start may not unlock. Swipe again.

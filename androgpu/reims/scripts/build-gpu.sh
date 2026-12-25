@@ -466,8 +466,25 @@ CROSS
 build_panvk() {
     local P=$GPU_SRC/panvk
     if [ ! -f "$P/build.sh" ]; then
+        echo "build-gpu.sh: fetching panvk (scripts/gpu-sources.sh panvk)"
+        IDROID_GPU_SRC="$GPU_SRC" "$REPO/scripts/gpu-sources.sh" panvk
+    fi
+    if [ ! -f "$P/build.sh" ]; then
         echo "build-gpu.sh: no $P/build.sh: run scripts/gpu-sources.sh panvk" >&2
         exit 1
+    fi
+    # CI's ubuntu-latest image has the NDK and Meson but not PanVK's LLVM/SPIR-V tools; install
+    # them as iDroid's apk.yml does. Local builds keep their own toolchain untouched.
+    if [ "${CI:-}" = true ] && command -v apt-get >/dev/null 2>&1; then
+        local SUDO=
+        [ "$(id -u)" = 0 ] || SUDO=sudo
+        $SUDO apt-get update -q
+        $SUDO apt-get install -y -q bison flex glslang-tools pkg-config patch spirv-tools \
+            clang-20 llvm-20-dev libclang-20-dev libclc-20-dev libllvmspirvlib-20-dev
+        local LLVM_CONFIG
+        LLVM_CONFIG=$(command -v llvm-config-20 || echo /usr/lib/llvm-20/bin/llvm-config)
+        test -x "$LLVM_CONFIG"
+        $SUDO ln -sf "$LLVM_CONFIG" /usr/local/bin/llvm-config
     fi
     logged "$GPU_OUT/panvk-build.log" \
         env BUILD_DIR=build-android GRALLOC=1 sh "$P/build.sh" "$NDK"

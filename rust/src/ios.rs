@@ -586,10 +586,39 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
     std::fs::write(mark, now)
 }
 
-/// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported.
-pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 4).unwrap_or(0) }
+/// GPU driver mode (Settings): 0 Auto, 1 System, 2 Turnip (bundled), 3 Imported, 4 PanVK (bundled).
+pub fn driver_mode() -> u8 { std::fs::read_to_string(crate::data_dir().join("driver-mode")).ok().and_then(|s| s.trim().parse().ok()).filter(|m| *m < 5).unwrap_or(0) }
 pub fn set_driver_mode(m: u8) { let _ = std::fs::write(crate::data_dir().join("driver-mode"), m.to_string()); }
-pub const DRIVER_MODES: [&str; 4] = ["Auto", "System", "Turnip", "Imported"];
+pub const DRIVER_MODES: [&str; 5] = ["Auto", "System", "Turnip", "Imported", "PanVK"];
+
+/// Whether this build carries the loader and the named bundled Vulkan driver.
+pub fn bundled_driver(lib: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(dir) = crate::android::native_dir() else { return false };
+        let p = std::path::Path::new(&dir);
+        p.join("libidroid_vulkan.so").exists() && p.join(lib).exists()
+    }
+    #[cfg(not(target_os = "android"))]
+    { let _ = lib; false }
+}
+pub fn panvk_available() -> bool { bundled_driver("libvulkan_panfrost.so") }
+/// ARM Mali's kbase kernel interface, the node PanVK loads against.
+fn mali_kbase() -> bool { std::path::Path::new("/dev/mali0").exists() || std::path::Path::new("/dev/mali").exists() }
+/// The driver modes offered in Settings, in the order its row cycles them.
+fn driver_modes() -> Vec<u8> {
+    let mut modes = vec![0, 1, 2];
+    if panvk_available() { modes.push(4); }
+    if driver().is_some() { modes.push(3); }
+    modes
+}
+fn next_in(modes: &[u8], m: u8) -> u8 {
+    match modes.iter().position(|&x| x == m) {
+        Some(i) => modes[(i + 1) % modes.len()],
+        None => modes.first().copied().unwrap_or(0),
+    }
+}
+pub fn next_driver_mode(m: u8) -> u8 { next_in(&driver_modes(), m) }
 
 /// The phone driver imported in Settings (data/driver, Turnip and others): (name, library).
 pub fn driver() -> Option<(String, String)> {
@@ -615,28 +644,41 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
     let log = std::fs::File::options().create(true).append(true).open(crate::data_dir().join("gpu-host.log")).ok()?;
     // Tried in turn until one takes a device (as iDroid does), the mode's choice first: the
     // imported driver, the phone's own, the bundled Turnip, then the phone's through the Vulkan
-    // 1.3 adapter (1.1 and 1.2 drivers, older Mali).
+    // 1.3 adapter (1.1 and 1.2 drivers, older Mali), and Mesa's PanVK for ARM Mali on kbase.
+    // PanVK is tried in Auto only where kbase exists; its small-floor attempt leaves out what
+    // old Mali drivers lack (1024-thread workgroups, shaderOutputLayer).
     let loader = exe.with_file_name("libidroid_vulkan.so").exists();
     let libs = exe.parent()?.to_path_buf();
-    let imported = driver().filter(|_| loader).map(|(n, lib)| (format!("driver {n}"), Some((crate::data_dir().join("driver"), lib)), false));
-    let turnip = (loader && libs.join("libvulkan_freedreno.so").exists())
-        .then(|| ("Turnip".to_string(), Some((libs.clone(), "libvulkan_freedreno.so".to_string())), false));
-    let system = Some(("the phone's driver".to_string(), None, false));
-    let adapter = loader.then(|| ("the phone's driver, Vulkan 1.3 adapter".to_string(), None, true));
     let mode = driver_mode();
+    let imported = driver().filter(|_| loader).map(|(n, lib)| (format!("driver {n}"), Some((crate::data_dir().join("driver"), lib)), false, false));
+    let turnip = (loader && libs.join("libvulkan_freedreno.so").exists())
+        .then(|| ("Turnip".to_string(), Some((libs.clone(), "libvulkan_freedreno.so".to_string())), false, false));
+    let system = Some(("the phone's driver".to_string(), None, false, false));
+    let adapter = loader.then(|| ("the phone's driver, Vulkan 1.3 adapter".to_string(), None, true, false));
+    let panvk = (loader && libs.join("libvulkan_panfrost.so").exists() && (mali_kbase() || mode == 4))
+        .then(|| ("PanVK".to_string(), Some((libs.clone(), "libvulkan_panfrost.so".to_string())), false, false));
+    let panvk_small = panvk.as_ref().map(|_| ("PanVK (small floor)".to_string(), Some((libs.clone(), "libvulkan_panfrost.so".to_string())), false, true));
     if mode == 2 && turnip.is_none() { line("Turnip is not in this build: the phone's driver is used"); }
     if mode == 3 && imported.is_none() { line("no imported driver: the phone's driver is used"); }
-    let tries: Vec<(String, Option<(std::path::PathBuf, String)>, bool)> = match mode {
-        1 => [system, adapter, turnip, imported],
-        2 => [turnip, system, adapter, imported],
-        _ => [imported, system, turnip, adapter],
+    if mode == 4 && panvk.is_none() { line("PanVK is not in this build: the phone's driver is used"); }
+    let tries: Vec<(String, Option<(std::path::PathBuf, String)>, bool, bool)> = match mode {
+        1 => [system, adapter, turnip, imported, panvk, panvk_small],
+        2 => [turnip, system, adapter, imported, panvk, panvk_small],
+        4 => [panvk, panvk_small, system, adapter, turnip, imported],
+        _ => [imported, system, turnip, adapter, panvk, panvk_small],
     }.into_iter().flatten().collect();
-    for (what, lib, adapt) in tries {
+    for (what, lib, adapt, small) in tries {
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
         cmd.args(["-v", "--mode", screen().split('@').next().unwrap()]);
+        let panvk_lib = lib.as_ref().is_some_and(|(_, l)| l == "libvulkan_panfrost.so");
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
+        if panvk_lib {
+            cmd.args(["--env", "IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so",
+                "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1", "--env", "MESA_VK_ENABLE_SUBMIT_THREAD=1"]);
+            if small { cmd.args(["--env", "M2V_SMALL_FLOOR=1"]); }
+        }
         if adapt { cmd.arg("--adapt"); }
         // The display link (display.rs): the host draws iOS's frames into buffers the app shows,
         // straight from the GPU. Direct to the app, its parent; the relay is never run.
@@ -979,6 +1021,8 @@ mod tests {
         assert_eq!(super::network_words(""), None);
         assert_eq!((super::meter_line(60, 1004, "Turnip"), super::meter_line(0, 1000, "")), ("60 FPS · Turnip".into(), "Still · CPU".into()));
         assert_eq!((super::short_name("the phone's driver, Vulkan 1.3 adapter"), super::short_name("driver Turnip v26")), ("System".into(), "Turnip v26".into()));
+        assert_eq!(super::short_name("PanVK"), "PanVK".to_string());
+        assert_eq!((super::next_in(&[0, 1, 2, 4, 3], 2), super::next_in(&[0, 1, 2, 4, 3], 4), super::next_in(&[0, 1], 9)), (4, 3, 0));
     }
 
     #[test]

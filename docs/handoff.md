@@ -272,3 +272,22 @@ launchd grew all the time (`wait_for_a_job`). `jetsam.rs` ends idle programs whe
 
 **Status bar**: UIKit and SystemStatusUI (SpringBoard's copy) know the widths of iPhones only and drew a red band for others;
 `cache.rs::CODE` gives them the iPhone 13's.
+
+## Dec 26: fixes from 0.3 testers
+
+- **Import IPSW by size, not by the file's name** (`rust/src/firmware.rs::matching`): files renamed by the phone or
+  download manager (e.g. `iPhone118_18.7.2_22H124_Restore.ipsw`) were refused although their exact byte size was one of
+  `ALL`. Exact size alone now identifies the firmware; the name only separates two firmwares if their sizes ever match.
+  Unpacking still checks every member. Unit test covers the renamed files and a wrong size.
+- **PanVK for ARM Mali on kbase** (`rust/src/ios.rs`, `rust/src/ui.rs`, `androgpu/reims/scripts/build-gpu.sh`):
+  Helio G100 / Mali-G57 phones whose vendor Vulkan is below metal2vulkan's floor reported "GPU not available". Settings'
+  Driver row now offers PanVK when the APK carries `libvulkan_panfrost.so`; Auto tries it on `/dev/mali0` or `/dev/mali`
+  after system/Turnip/adapter, first full then with `M2V_SMALL_FLOOR=1`; explicit PanVK tries it first. Its GPU host
+  args are `IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so`, `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`,
+  `MESA_VK_ENABLE_SUBMIT_THREAD=1`. `build-gpu.sh driver` now clones `panvk` itself and (under CI) installs the LLVM 20 /
+  SPIR-V tools the workflow does not, because `.github/workflows/build.yml` cannot be edited from the phone (token lacks
+  workflow scope). Not tested on a Mali phone yet; CI must build `libvulkan_panfrost.so`.
+- **Roadmap**: iPadOS on tablets and the iOS 27 microphone/video issues are 0.5, not 0.4 (`docs/roadmap.md`, `README.md`,
+  `docs/faq.md`, `RELEASE.md`).
+- Still open, waiting for tester logs/ZIPs: Moto G54/G84 Safari endless loading; Moto G54 missing wallpaper/icons
+  (PowerVR); Samsung S20+ black screen / exit 132 SIGILL at pc `0x181cf7c28`; G100 GPU host log.

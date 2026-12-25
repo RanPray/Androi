@@ -11,8 +11,8 @@
 | 7 | Touch, battery, keyboard, sound, volume | done (Poco F7) |
 | 8 | Internet, camera, flashlight, microphone, vibration, motion sensors | internet, photos, videos, flashlight and microphone done (Poco F7); the YouTube app loads forever, its site in Safari plays; the rest done in CI and new on phones; Bluetooth is missing |
 | 9 | Apps: Import IPA, Sileo with ElleKit | done (Poco F7) |
-| 10 | More firmware: iOS 27 (in 0.3), iPadOS (in 0.4), then other iOS versions | iOS 27.3 done (Poco F7), see [below](#more-firmware-in-03) |
-| 11 | For 0.4: iPadOS on tablets; the microphone and video recording on iOS 27 | planned |
+| 10 | More firmware: iOS 27 (in 0.3), iPadOS (in 0.5), then other iOS versions | iOS 27.3 done (Poco F7), see [below](#more-firmware-in-03) |
+| 11 | For 0.5: iPadOS on tablets; the microphone and video recording on iOS 27 | planned |
 
 ## More firmware (in 0.3)
 

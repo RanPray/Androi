@@ -28,7 +28,7 @@ arm64 phones with at least 4 GB of RAM and 50 GB free. 6–8 GB is recommended. 
 
 ### Which iOS version?
 
-iOS 18.7.2 (`22H124`) for the iPhone XR and iOS 27.3 (`24C69`) for the iPhone 18 Pro. iPadOS is planned for 0.4.
+iOS 18.7.2 (`22H124`) for the iPhone XR and iOS 27.3 (`24C69`) for the iPhone 18 Pro. iPadOS is planned for 0.5.
 
 ### Is the firmware included?
 

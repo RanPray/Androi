@@ -116,10 +116,14 @@ impl State {
     }
 }
 
-/// The firmware an imported file is, when its name and exact size match.
-/// shortcut: name + size only; unpacking checks each member's own sums.
+/// The firmware an imported file is, by its exact size; a renamed file still matches.
+/// Where two firmwares ever share a size, the name's device and version separate them.
+/// shortcut: file size only; unpacking checks each member's own sums.
 pub fn matching(name: &str, size: u64) -> Option<&'static Firmware> {
-    ALL.iter().find(|f| size == f.size && name.contains(f.identifier) && name.contains(&format!("_{}_{}", f.version, f.build)))
+    let mut same_size = ALL.iter().filter(|f| f.size == size);
+    let only = same_size.next()?;
+    if same_size.next().is_none() { return Some(only); }
+    ALL.iter().find(|f| f.size == size && name.contains(f.identifier) && name.contains(&format!("_{}_{}", f.version, f.build)))
 }
 
 pub fn gb(bytes: u64) -> String { format!("{:.2} GB", bytes as f64 / 1e9) }
@@ -135,7 +139,11 @@ mod tests {
             assert_eq!(matching(name, f.size).map(|m| m.build), Some(f.build));
             assert!(matching(name, f.size - 1).is_none());
         }
-        assert!(matching("iPhone11,8_18.7.8_22H352_Restore.ipsw", ALL[0].size).is_none());
+        // A renamed file of the right size is still that firmware (phone reports such names).
+        assert_eq!(matching("iPhone118_18.7.2_22H124_Restore.ipsw", ALL[0].size).map(|m| m.build), Some(ALL[0].build));
+        assert_eq!(matching("restore.ipsw", ALL[1].size).map(|m| m.build), Some(ALL[1].build));
+        assert!(matching("restore.ipsw", ALL[0].size + ALL[1].size).is_none());
+        assert!(matching("iPhone11,8_18.7.2_22H124_Restore.ipsw", ALL[0].size - 1).is_none());
         assert_eq!(gb(ALL[0].size), "8.68 GB");
     }
 }

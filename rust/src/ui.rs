@@ -938,9 +938,8 @@ impl Ui {
                 self.toast_next(if n == 0 { "Smooth frames off: touch answers fastest." } else { "Smoother on slow phones, but touch feels late." });
             },
             Action::DriverMode => {
-                // Auto, System, Turnip, then Imported once a driver was imported.
-                let n = if crate::ios::driver().is_some() { 4 } else { 3 };
-                let m = (crate::ios::driver_mode() + 1) % n;
+                // Auto, System, Turnip, PanVK when bundled, then Imported once a driver was imported.
+                let m = crate::ios::next_driver_mode(crate::ios::driver_mode());
                 crate::ios::set_driver_mode(m);
                 self.toast_next(&format!("Driver: {}.", crate::ios::DRIVER_MODES[m as usize]));
             }

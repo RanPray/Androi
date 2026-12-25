@@ -73,7 +73,7 @@ Tested on a Poco F7 (Snapdragon 8s Gen 4). Other phones can differ.
 | ✅ | **Touch, keyboard, sound, volume keys, battery** | |
 | ✅ | **Internet** | Over the phone's own connection, Wi-Fi or mobile |
 | ✅ | **Camera and flashlight** | Photos on both versions, without the flash |
-| ✅ | **Video recording and microphone** | iOS 18. On iOS 27 they have problems, planned for 0.4 |
+| ✅ | **Video recording and microphone** | iOS 18. On iOS 27 they have problems, planned for 0.5 |
 | ✅ | **Your photo as wallpaper** | Lock Screen and Home Screen |
 | ✅ | **Import IPA** | Apps that are not encrypted, such as open source ones |
 | ✅ | **Sileo and tweaks** | iOS 18, with the rootless bootstrap and ElleKit |
@@ -83,7 +83,7 @@ Tested on a Poco F7 (Snapdragon 8s Gen 4). Other phones can differ.
 | 🟡 | **Vibration, motion sensors, turning the screen** | New, little tested on phones |
 | 🟡 | **The power button** as iOS's side button | New |
 | ⬜ | **Bluetooth, calls, SMS** | Missing |
-| ⬜ | **iPadOS on tablets** | Planned for 0.4 |
+| ⬜ | **iPadOS on tablets** | Planned for 0.5 |
 | ❌ | **App Store, Apple Account, iCloud, iMessage, FaceTime** | They ask for the chip of a real device |
 
 Known issues are in the [release notes](RELEASE.md), every part in the [Roadmap](docs/roadmap.md).
