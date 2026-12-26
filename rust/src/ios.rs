@@ -22,6 +22,9 @@ pub enum Phase {
 
 pub struct Status { pub phase: Phase, pub lines: Vec<String> }
 
+/// Whether the Exynos 990 note was already shown this run.
+static OFF_M5: AtomicBool = AtomicBool::new(false);
+
 static S: Mutex<Status> = Mutex::new(Status { phase: Phase::Idle, lines: Vec::new() });
 
 pub fn status() -> std::sync::MutexGuard<'static, Status> { S.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -157,6 +160,20 @@ pub fn boot(androk: PathBuf) {
             if code != 0 || !busy() { break; }
             let mut cmd = std::process::Command::new(&androk);
             std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            // Exynos 990's Mongoose-M5 cores fault and panic the stock kernel on iOS guests: keep
+            // androk (and everything it spawns) on cores 0-5 (iDroid Pin.java, tiann/iDroid#1961).
+            if crate::device::mongoose_m5() {
+                if !OFF_M5.swap(true, Ordering::Relaxed) { line("CPU: keeping iOS off the Mongoose-M5 cores (Exynos 990)"); }
+                unsafe {
+                    use std::os::unix::process::CommandExt;
+                    cmd.pre_exec(|| {
+                        let mut set: libc::cpu_set_t = std::mem::zeroed();
+                        for c in 0..6 { libc::CPU_SET(c, &mut set); }
+                        libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set);
+                        Ok(())
+                    });
+                }
+            }
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", refresh().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if build(&root) == "22H124" { "" } else { ENV_27 }].join(";"))
                 .env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {

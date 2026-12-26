@@ -292,5 +292,12 @@ launchd grew all the time (`wait_for_a_job`). `jetsam.rs` ends idle programs whe
   yet; CI must build `libvulkan_panfrost.so`.
 - **Roadmap**: iPadOS on tablets and the iOS 27 microphone/video issues are 0.5, not 0.4 (`docs/roadmap.md`, `README.md`,
   `docs/faq.md`, `RELEASE.md`).
+- **Exynos 990 (Galaxy S20/S20+/Note20): keep iOS off the Mongoose-M5 cores** (`rust/src/device.rs::mongoose_m5`,
+  `rust/src/ios.rs::boot`): iDroid's tiann/iDroid#1961 found CPU 6-7 (MIDR implementer 0x53, part 0x004) fault the
+  guest (`signal 11` / SIGILL; exit 132) and panic the stock kernel. iDroid wraps its native helpers with
+  `taskset 3f`; Androi cannot exec taskset around libandrok.so, so `boot` sets a `pre_exec` `sched_setaffinity` mask
+  0-5 on the androk child when `/proc/cpuinfo` has an M5 (everything it spawns inherits it) and logs
+  "keeping iOS off the Mongoose-M5 cores". Unit test covers Exynos 990, Snapdragon, M4 and split blocks. Not tested
+  on an Exynos 990 phone yet.
 - Still open, waiting for tester logs/ZIPs: Moto G54/G84 Safari endless loading; Moto G54 missing wallpaper/icons
-  (PowerVR); Samsung S20+ black screen / exit 132 SIGILL at pc `0x181cf7c28`; G100 GPU host log.
+  (PowerVR); G100 GPU host log. Samsung S20+ black screen may be the Exynos 990 M5 fault above (needs a user to test).
