@@ -489,7 +489,11 @@ build_panvk() {
                 break
             fi
         done
-        $SUDO apt-get install -y -q bison flex glslang-tools pkg-config patch spirv-tools \
+        # Newer Ubuntu (resolute) split the SPIRV-Tools pkg-config/cmake files out of spirv-tools
+        # into spirv-tools-dev; older releases only have the one package.
+        local SPIRV=spirv-tools
+        if apt-cache show spirv-tools-dev >/dev/null 2>&1; then SPIRV="$SPIRV spirv-tools-dev"; fi
+        $SUDO apt-get install -y -q bison flex glslang-tools pkg-config patch $SPIRV \
             "clang-$V" "llvm-$V-dev" "libclang-$V-dev" "libclc-$V-dev" "libllvmspirvlib-$V-dev"
     fi
     logged "$GPU_OUT/panvk-build.log" \

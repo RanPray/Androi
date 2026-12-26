@@ -288,8 +288,10 @@ launchd grew all the time (`wait_for_a_job`). `jetsam.rs` ends idle programs whe
   SPIR-V tools the workflow does not, because `.github/workflows/build.yml` cannot be edited from the phone (token lacks
   workflow scope). CI's ubuntu-latest runner now ships LLVM 22, which Meson picks over any symlinked llvm-config-20 and
   then refuses `libllvmspirvlib-20-dev` (`need LLVMSPIRVLib >= 22.1, found 20.1.0.0`); the script therefore installs the
-  clang/LLVM/libclc/LLVMSPIRVLib packages matching the runner's llvm-config major (22 today). Not tested on a Mali phone
-  yet; CI must build `libvulkan_panfrost.so`.
+  clang/LLVM/libclc/LLVMSPIRVLib packages matching the runner's llvm-config major (22 today). On resolute, `spirv-tools`
+  no longer ships `SPIRV-Tools.pc`, so meson's PanVK stage failed; `build_panvk` now also installs `spirv-tools-dev`
+  when apt has it (older releases keep only `spirv-tools`). Not tested on a Mali phone yet; CI must build
+  `libvulkan_panfrost.so`.
 - **Roadmap**: iPadOS on tablets and the iOS 27 microphone/video issues are 0.5, not 0.4 (`docs/roadmap.md`, `README.md`,
   `docs/faq.md`, `RELEASE.md`).
 - **Exynos 990 (Galaxy S20/S20+/Note20): keep iOS off the Mongoose-M5 cores** (`rust/src/device.rs::mongoose_m5`,
