@@ -163,7 +163,7 @@ pub fn boot(androk: PathBuf) {
             // Exynos 990's Mongoose-M5 cores fault and panic the stock kernel on iOS guests: keep
             // androk (and everything it spawns) on cores 0-5 (iDroid Pin.java, tiann/iDroid#1961).
             if crate::device::mongoose_m5() {
-                if !OFF_M5.swap(true, Ordering::Relaxed) { line("CPU: keeping iOS off the Mongoose-M5 cores (Exynos 990)"); }
+                if !OFF_M5.swap(true, Relaxed) { line("CPU: keeping iOS off the Mongoose-M5 cores (Exynos 990)"); }
                 unsafe {
                     use std::os::unix::process::CommandExt;
                     cmd.pre_exec(|| {
