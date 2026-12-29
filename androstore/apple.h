@@ -23,7 +23,8 @@ static inline CGRect rect(CGFloat x, CGFloat y, CGFloat w, CGFloat h) { return (
 
 @protocol NSObject
 @end
-__attribute__((objc_root_class)) @interface NSObject <NSObject>
+__attribute__((objc_root_class)) // Without isa clang puts a subclass's first property at offset 0, over the object's class.
+@interface NSObject <NSObject> { Class isa; }
 + (instancetype)alloc;
 + (instancetype)new;
 - (instancetype)init;
@@ -44,6 +45,10 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 - (BOOL)localizedCaseInsensitiveContainsString:(NSString*)s;
 - (NSString*)substringFromIndex:(NSUInteger)i;
 - (NSString*)lowercaseString;
+- (NSString*)uppercaseString;
+- (const char*)UTF8String;
+- (NSInteger)compare:(NSString*)s;
+- (NSArray*)componentsSeparatedByCharactersInSet:(id)s;
 - (NSString*)stringByTrimmingCharactersInSet:(id)s;
 - (NSString*)stringByAppendingString:(NSString*)s;
 - (const char*)fileSystemRepresentation;
@@ -63,6 +68,7 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 - (T)firstObject;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
 - (BOOL)containsObject:(id)o;
+- (NSArray*)sortedArrayUsingComparator:(NSInteger (^)(id, id))c;
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState*)s objects:(id __unsafe_unretained*)b count:(NSUInteger)n;
 @end
 @interface NSMutableArray<T> : NSArray<T>
@@ -96,6 +102,18 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 - (NSString*)scheme;
 - (NSString*)lastPathComponent;
 - (NSString*)absoluteString;
+@end
+@interface NSURLQueryItem : NSObject
+- (NSString*)name;
+- (NSString*)value;
+@end
+@interface NSURLComponents : NSObject
++ (NSURLComponents*)componentsWithString:(NSString*)s;
+@property(copy) NSArray* queryItems;
+@end
+@interface NSDate : NSObject
++ (NSDate*)date;
+- (double)timeIntervalSince1970;
 @end
 @interface NSBundle : NSObject
 + (NSBundle*)mainBundle;
@@ -166,6 +184,10 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 + (UIColor*)systemRedColor;
 + (UIColor*)systemGreenColor;
 + (UIColor*)secondaryLabelColor;
++ (UIColor*)separatorColor;
++ (UIColor*)whiteColor;
++ (UIColor*)colorWithRed:(CGFloat)r green:(CGFloat)g blue:(CGFloat)b alpha:(CGFloat)a;
+- (UIColor*)colorWithAlphaComponent:(CGFloat)a;
 + (UIColor*)tertiarySystemFillColor;
 + (UIColor*)systemBackgroundColor;
 @end
@@ -176,6 +198,7 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @interface UIImage : NSObject
 + (UIImage*)imageWithData:(NSData*)d;
 + (UIImage*)systemImageNamed:(NSString*)n;
+- (CGSize)size;
 @end
 @interface CALayer : NSObject
 @property CGFloat cornerRadius;
@@ -192,6 +215,10 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @property BOOL clipsToBounds;
 @property BOOL hidden;
 @property NSUInteger autoresizingMask;
+@property NSInteger tag;
+- (NSArray*)subviews;
+- (CGSize)sizeThatFits:(CGSize)s;
+- (void)setNeedsLayout;
 - (void)addSubview:(UIView*)v;
 - (void)layoutSubviews;
 @end
@@ -199,19 +226,18 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @property(strong) UIImage* image;
 @property NSInteger contentMode;
 @end
+@interface UIScrollView : UIView
+@property CGSize contentSize;
+@property BOOL alwaysBounceVertical;
+@property BOOL showsHorizontalScrollIndicator;
+@end
 @interface UILabel : UIView
 @property(copy) NSString* text;
 @property(strong) UIFont* font;
 @property(strong) UIColor* textColor;
 @property NSInteger numberOfLines;
+@property NSInteger textAlignment;
 @property BOOL adjustsFontSizeToFitWidth;
-@end
-@interface UITextView : UIView
-@property(copy) NSString* text;
-@property(strong) UIFont* font;
-@property BOOL editable;
-@property BOOL alwaysBounceVertical;
-@property UIEdgeInsets textContainerInset;
 @end
 @interface UITextField : UIView
 @property(copy) NSString* text;
@@ -223,7 +249,10 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @interface UIButton : UIView
 + (instancetype)buttonWithType:(NSInteger)t;
 - (void)setTitle:(NSString*)t forState:(NSUInteger)s;
+- (void)setTitleColor:(UIColor*)c forState:(NSUInteger)s;
 - (UILabel*)titleLabel;
+@property BOOL enabled;
+@property NSInteger contentHorizontalAlignment;
 - (void)addTarget:(id)t action:(SEL)a forControlEvents:(NSUInteger)e;
 @end
 @interface UITableViewCell : UIView
@@ -234,13 +263,14 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @property(readonly) UIImageView* imageView;
 @property NSInteger accessoryType;
 @property NSInteger selectionStyle;
+@property UIEdgeInsets separatorInset;
 @end
 @interface UITableView : UIView
 - (id)dequeueReusableCellWithIdentifier:(NSString*)i;
 - (void)reloadData;
-- (NSArray*)visibleCells;
 - (void)deselectRowAtIndexPath:(NSIndexPath*)p animated:(BOOL)a;
-@property CGFloat rowHeight;
+@property(strong) UIView* backgroundView;
+@property NSInteger separatorStyle;
 @property NSInteger keyboardDismissMode;
 @end
 @interface UISheetPresentationControllerDetent : NSObject
@@ -253,6 +283,7 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @end
 @class UISearchController;
 @interface UINavigationItem : NSObject
+@property(copy) NSString* title;
 @property(strong) id rightBarButtonItem;
 @property(strong) id leftBarButtonItem;
 @property(strong) UISearchController* searchController;
@@ -265,12 +296,21 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @interface UINavigationBar : UIView
 @property BOOL prefersLargeTitles;
 @end
+@interface UITabBarItem : NSObject
+- (instancetype)initWithTitle:(NSString*)t image:(UIImage*)i tag:(NSInteger)n;
+@property(copy) NSString* badgeValue;
+@end
+@class UINavigationController, UITabBarController;
 @interface UIViewController : NSObject
 @property(strong) UIView* view;
 @property(copy) NSString* title;
 @property(readonly) UINavigationItem* navigationItem;
 @property(readonly) UISheetPresentationController* sheetPresentationController;
 @property(readonly) UIViewController* presentedViewController;
+@property(readonly) UINavigationController* navigationController;
+@property(readonly) UITabBarController* tabBarController;
+@property(strong) UITabBarItem* tabBarItem;
+@property(getter=isModalInPresentation) BOOL modalInPresentation;
 - (void)viewDidLoad;
 - (void)viewDidLayoutSubviews;
 - (void)presentViewController:(UIViewController*)v animated:(BOOL)a completion:(void (^)(void))b;
@@ -279,6 +319,11 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 @interface UINavigationController : UIViewController
 - (instancetype)initWithRootViewController:(UIViewController*)v;
 - (UINavigationBar*)navigationBar;
+- (void)pushViewController:(UIViewController*)v animated:(BOOL)a;
+@end
+@interface UITabBarController : UIViewController
+@property(copy) NSArray* viewControllers;
+@property NSUInteger selectedIndex;
 @end
 @interface UITableViewController : UIViewController
 - (instancetype)initWithStyle:(NSInteger)s;
@@ -320,9 +365,24 @@ __attribute__((objc_root_class)) @interface NSObject <NSObject>
 + (UIApplication*)sharedApplication;
 - (NSUInteger)beginBackgroundTaskWithExpirationHandler:(void (^)(void))b;
 - (void)endBackgroundTask:(NSUInteger)t;
+- (void)openURL:(NSURL*)u options:(NSDictionary*)o completionHandler:(void (^)(BOOL))b;
 @property BOOL idleTimerDisabled;
 @end
 int UIApplicationMain(int, char**, NSString*, NSString*);
+
+// UserNotifications
+@interface UNMutableNotificationContent : NSObject
+@property(copy) NSString* title;
+@property(copy) NSString* body;
+@end
+@interface UNNotificationRequest : NSObject
++ (instancetype)requestWithIdentifier:(NSString*)i content:(id)c trigger:(id)t;
+@end
+@interface UNUserNotificationCenter : NSObject
++ (UNUserNotificationCenter*)currentNotificationCenter;
+- (void)requestAuthorizationWithOptions:(NSUInteger)o completionHandler:(void (^)(BOOL, NSError*))b;
+- (void)addNotificationRequest:(UNNotificationRequest*)r withCompletionHandler:(void (^)(NSError*))b;
+@end
 
 // CoreServices
 @interface LSApplicationWorkspace : NSObject
@@ -333,3 +393,4 @@ int UIApplicationMain(int, char**, NSString*, NSString*);
 
 int rename(const char*, const char*);
 int unlink(const char*);
+unsigned long strtoul(const char*, char**, int);
