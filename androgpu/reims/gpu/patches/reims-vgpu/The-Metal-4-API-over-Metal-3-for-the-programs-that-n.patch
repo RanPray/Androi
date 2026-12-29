@@ -6,10 +6,10 @@ Subject: [PATCH] The Metal 4 API over Metal 3, for the programs that need it
 ---
  guest/bundle/src/RgfxBuffer.mm                |    5 +-
  guest/bundle/src/RgfxMetal4.h                 |   48 +
- guest/bundle/src/RgfxMetal4.mm                | 1320 +++++++++++++++++
+ guest/bundle/src/RgfxMetal4.mm                | 1321 +++++++++++++++++
  .../bundle/src/RgfxMetalDevice+Unsupported.mm |   17 +
  guest/bundle/src/RgfxMetalDevice.mm           |    3 +
- 5 files changed, 1392 insertions(+), 1 deletion(-)
+ 5 files changed, 1393 insertions(+), 1 deletion(-)
  create mode 100644 guest/bundle/src/RgfxMetal4.h
  create mode 100644 guest/bundle/src/RgfxMetal4.mm
 
@@ -100,10 +100,10 @@ index 0000000000000000000000000000000000000000..638af1650defc8df06e1c2e627d1ff23
 +#endif // RGFX_METAL4_H_
 diff --git a/guest/bundle/src/RgfxMetal4.mm b/guest/bundle/src/RgfxMetal4.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..078c69b75a1eb93af2472859b205f9193d97aa01
+index 0000000000000000000000000000000000000000..a0b4edc66021e6072041ae1d3433656852ed7c78
 --- /dev/null
 +++ b/guest/bundle/src/RgfxMetal4.mm
-@@ -0,0 +1,1320 @@
+@@ -0,0 +1,1321 @@
 +// The Metal 4 API over Metal 3 (RgfxMetal4.h).
 +//
 +// What differs, and what is done about it:
@@ -377,7 +377,7 @@ index 0000000000000000000000000000000000000000..078c69b75a1eb93af2472859b205f919
 +	if (made == nil || (depth == MTLPixelFormatInvalid && stencil == MTLPixelFormatInvalid))
 +		return base;
 +	std::lock_guard<std::mutex> lock(made->_lock);
-+	id<MTLRenderPipelineState> &form = made->_forms[{depth, stencil}];
++	__strong id<MTLRenderPipelineState> &form = made->_forms[{depth, stencil}];
 +	if (form == nil) {
 +		MTLRenderPipelineDescriptor *descriptor = [made->_descriptor copy];
 +		descriptor.depthAttachmentPixelFormat = depth;
@@ -1305,7 +1305,8 @@ index 0000000000000000000000000000000000000000..078c69b75a1eb93af2472859b205f919
 +@implementation RgfxMetal4Queue
 +- (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained[])buffers count:(NSUInteger)count
 +{
-+	[self commit:buffers count:count options:nil];
++	MTL4CommitOptions *none = nil;
++	[self commit:buffers count:count options:none];
 +}
 +- (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained[])buffers
 +         count:(NSUInteger)count
