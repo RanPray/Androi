@@ -34,9 +34,6 @@ mod fsevents;
 #[cfg(target_arch = "aarch64")]
 mod isa;
 mod rewrite;
-mod appleid;
-mod storeauth;
-mod fairplay;
 #[cfg(target_arch = "aarch64")]
 mod run;
 

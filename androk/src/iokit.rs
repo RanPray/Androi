@@ -207,8 +207,8 @@ impl Builder {
                     props.set(k, data(&mac));
                 }
                 // A demoted production device: the state in which the firmware skips activation.
-                for (k, v) in [("certificate-production-status", 0), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
-                    ("effective-production-status-sep", 0), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
+                for (k, v) in [("certificate-production-status", 1), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
+                    ("effective-production-status-sep", 1), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
             }
             "product" => for (k, v) in crate::display::screen().product() { props.set(k, data(&v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>())); },
             // The iPhone 18 Pro's display is brighter than white for HDR pictures, Androi's is not: iOS darkened all else beside them.
