@@ -355,6 +355,14 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
     `RUSTFLAGS="--cfg m2v_cpu_icd"` with lavapipe and the Khronos validation layer.
   - The App Store work the owner dropped has been reverted off `andarium` too, so the branch is only the Andarium experiment, as
     `androk-dev` is.
+- **Issue #19, Chrome ends at its start (29 Dec; on `andarium`, no phone has tried it).** Chromium's `WaitableEvent` asks its port with
+  `mach_port_peek` (MIG 3209) whether it is signalled and ends the program (`MACH_CHECK`, a SIGTRAP) at any answer but success or
+  `KERN_FAILURE`; androk had no such call. It has now, and `machdep.virtual_address_size` (39). The issue's other crashes (signal 11 at
+  pc 0 and at `0x180110290`) are not explained: they may follow from the first or come from the injected tweaks. A new log is needed.
+- **Issue #20, WebKit's GPU process ends on Qualcomm's own driver (29 Dec; on `andarium`, no phone has tried it).** `FramebufferFetch`,
+  needing `AttachmentFeedbackLoopLayout` alone, is refused only where a colour or its second plane is Vulkan attachment 4 or later:
+  input attachments ended at four. They go to eight now (`Every-colour-and-second-plane-can-be-an-input-attach.patch`). Shown on
+  lavapipe with the loop, the tile images and the raster order taken away; the issue has no log that names the page's attachments.
 - **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
   as high as Android's mandatory gesture area (16 to 32 dp). Touches are stretched to match. iOS's size follows at its next start, but never
   gets shorter than the XR's shape. Not seen on a phone yet.
