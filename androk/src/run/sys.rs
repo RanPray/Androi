@@ -888,6 +888,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
     ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
+    ("machdep.virtual_address_size", || i32v(39)), // 64 - T0SZ_BOOT, on an iPhone
     ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
     ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
     ("security.codesigning.config", || i32v(0)),

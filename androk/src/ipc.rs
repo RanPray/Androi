@@ -2006,21 +2006,47 @@ fn receive(m: &Msg, id: u32) -> u64 {
     }
     let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (len + tsize) as usize) };
     out[..msg.len()].copy_from_slice(&msg);
-    // Trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
-    // launchd finds the sender's job by the audit token's pid.
+    let tr = trailer(sender, tsize, k().ports[id as usize].ctx);
+    out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
+    0
+}
+
+/// A message's trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
+/// launchd finds the sender's job by the audit token's pid.
+fn trailer(sender: i32, size: u32, ctx: u64) -> [u32; 17] {
     let (pid, uid, gid) = match sender {
         s if s >= 0 && (s as usize) < MAXT => { let t = &k().tasks[s as usize]; (if t.pid == k().init_pid { 1 } else { t.pid as u32 }, t.uid, t.gid) }
         _ => (0, 0, 0),
     };
     let mut tr = [0u32; 17];
-    tr[1] = tsize;
+    tr[1] = size;
     // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion. The kernel's is all zeroes.
     if sender >= 0 { tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, 1]); }
-    let ctx = k().ports[id as usize].ctx;
-    tr[13] = ctx as u32;
-    tr[14] = (ctx >> 32) as u32;
-    out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
-    0
+    (tr[13], tr[14]) = (ctx as u32, (ctx >> 32) as u32);
+    tr
+}
+
+/// mach_port_peek: what a receive on `name` would get, left in the queue: seqno, size, id, the trailer's
+/// size and the trailer; or the kern_return_t XNU gives. Chromium's WaitableEvent asks its port this
+/// way whether it is signalled, and ends the program at any answer but these. After iDroid's port_peek.
+/// shortcut: ports count no sequence numbers here, so only the first message (0) can be asked for.
+fn peek_message_locked(name: u32, trailer_type: u32, seqno: u32, room: u32) -> Result<Vec<u32>, i32> {
+    const FAILURE: i32 = 5; const INVALID_NAME: i32 = 15; const INVALID_RIGHT: i32 = 17; const INVALID_VALUE: i32 = 18;
+    if name == 0 || name == !0 { return Err(INVALID_RIGHT); }
+    // Up to the audit trailer, and only into a buffer that holds it.
+    let tsize = [8u32, 12, 20, 52].get((trailer_type >> 24 & 15) as usize).copied().filter(|&t| t <= room).ok_or(INVALID_VALUE)?;
+    let id = id_of(me(), name);
+    let p = &k().ports[id as usize];
+    if id == 0 || p.recv_task == DEAD { return Err(INVALID_NAME); }
+    if p.kobj != Kobj::None || p.recv_task != me() as i32 { return Err(INVALID_RIGHT); }
+    if seqno != 0 || p.head == 0 { return Err(FAILURE); }
+    let m = unsafe { &*(p.head as *const MsgS) };
+    let mut msg = unsafe { std::slice::from_raw_parts((p.head as *const u8).add(MSG_HEADER), m.len as usize) }.to_vec();
+    // The kernel's size: its header is 8 bytes longer, and each port descriptor 4.
+    let size = m.len + 8 + 4 * port_descs(&mut msg).len() as u32;
+    let mut v = vec![0, size, u32_at(&msg, 20), tsize];
+    v.extend_from_slice(&trailer(m.sender, 8, 0)[..tsize as usize / 4]);
+    Ok(v)
 }
 
 /// Whether a message waits on this receive right (for kevent).
@@ -2210,6 +2236,10 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if kdata == me() && arg(msg, 1) == 1 && arg(msg, 2) >= 1 { set_limit_locked(arg(msg, 0), arg(msg, 3)); }
             Reply::simple(0, &[])
         }
+        (Kobj::Task, 3209) if kdata == me() => match peek_message_locked(arg(msg, 0), arg(msg, 1), arg(msg, 2), arg(msg, 3)) { // mach_port_peek
+            Ok(v) => Reply::simple(0, &u32s(&v)),
+            Err(e) => Reply::simple(e, &[]),
+        },
         // mach_port_request_notification(name, what, sync), the port to tell in a descriptor: no previous
         (Kobj::Task, 3213) if kdata == me() => {
             match request_notification_locked(u32_at(msg, 48), u32_at(msg, 52), u32_at(msg, 56), u32_at(msg, 28), msg.get(38).copied().unwrap_or(0) as u32) {
@@ -2820,6 +2850,34 @@ pub(crate) mod tests {
         let m = k().ports[w as usize].head as *const u8;
         let msg = unsafe { std::slice::from_raw_parts(m.add(MSG_HEADER), 124) };
         assert_eq!((u32_at(msg, 4), u32_at(msg, 20), u32_at(msg, 44), get64(msg, 48), u32_at(msg, 112)), (124, 53, 160, 0x1_0000_1234, 0xe002_4100));
+    }
+
+    #[test]
+    fn a_peek_tells_of_a_message_and_leaves_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (port, set, reply) = (new_port(), new_set(), new_port());
+        // mach_port_peek(name, MACH_RCV_TRAILER_NULL, 0, &trailer) as Chromium sends it.
+        let peek = |name: u32, elements: u32, seqno: u32, room: u32| {
+            let mut buf = [0u32; 64];
+            buf[..12].copy_from_slice(&[0x1513, 48, k().tasks[me()].special[1], reply, 0, 3209, 0, 1, name, elements << 24, seqno, room]);
+            let _g = lock();
+            serve(Kobj::Task, me(), 0, reply, 3209, bytemuck(&buf[..12])).chunks(4).skip(8).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(peek(port, 0, 0, 8), [5]); // KERN_FAILURE: not signalled
+        let mut m = [19u32, 28, port, 0, 0, 77, 0xabcd];
+        assert_eq!(mach_msg([m.as_mut_ptr() as u64, 1, 28, 0, 0, 0, 0, 0]), 0);
+        for _ in 0..2 { assert_eq!(peek(port, 0, 0, 8), [0, 0, 36, 77, 8, 0, 8]); }
+        let audit = peek(port, 3, 0, 68);
+        assert_eq!((audit.len(), audit[4]), (5 + 13, 52));
+        assert_eq!(peek(port, 3, 0, 51), [18]);
+        assert_eq!(peek(port, 7, 0, 68), [18]);
+        assert_eq!(peek(port, 0, 1, 8), [5]);
+        assert_eq!((peek(0, 0, 0, 8), peek(set, 0, 0, 8)), (vec![17], vec![17]));
+        let mut out = [0u32; 32];
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
+        assert_eq!((out[5], out[6]), (77, 0xabcd));
+        assert_eq!(peek(port, 0, 0, 8), [5]);
     }
 
     #[test]
