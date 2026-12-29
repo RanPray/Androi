@@ -776,7 +776,7 @@ def tweaks(scr, p, n):
 def ipas(scr, p, n, only=""):
     """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
     the second page, from its fifth row on."""
-    spot = 16
+    spot = 17  # after Androi Store
     for f in sorted(glob.glob(f"ipas/*{only}*.ipa")):
         name, t = os.path.basename(f)[2:-4].lower(), time.monotonic()
         r = subprocess.run(["rust/target/release/androi-ipa", f, ROOT], capture_output=True, text=True)
