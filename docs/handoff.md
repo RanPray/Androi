@@ -328,11 +328,27 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   whole series at 4f4802b1 since then, with three more patches for those formats. On a
   G99 it was then red instead. The pictures with more colours than sRGB are SwiftUI's own (RenderBox, `ColorMode::pixel_format`,
   formats 550 to 555), which must be blended in the shader; `cache.rs` CODE now makes it take the older iPhones' formats.
-- **Andarium (Android on iOS, imxieyi/Kernarium) says "Needs an A14 chip or later"**: it asks `supportsFamily(.metal4)`, and our bundle
-  answers no, as iDroid's does: the Metal 4 API is refused in `RgfxMetalDevice+Unsupported.mm`. The chip is not looked at. A yes alone would only
-  move the stop: its GPU driver, Mesa's KosmicKrisp, sends everything through Metal 4 (queue, command buffers and allocators, render and
-  compute encoders, argument tables, counter heaps). They would have to be made in the bundle on top of what it does for Metal 3.
-  Mac runners build the bundle again (run 52430664246).
+- **Andarium (Android on iOS, imxieyi/Kernarium) — the experiment on branch `andarium`**. Andarium is an iOS app that boots its own
+  Linux kernel and Android; its GPU driver is Mesa's KosmicKrisp, which sends everything through the Metal 4 API. The whole experiment
+  lives on the `andarium` branch, built as its own APK for the owner to test; do not merge to `main` or `androk-dev` until it draws.
+  - **Past "Needs an A14 chip or later".** The old stop was `supportsFamily(.metal4)` answering no (`RgfxMetalDevice+Unsupported.mm`).
+    A Metal 4 API layer over Metal 3 was added to the iOS GPU bundle (commits `079ba0c`→`13b78a8`): queue, command buffers and
+    allocators, render and compute encoders, argument tables, counter heaps. The bundle is built by the Mac runners.
+  - **Its Linux now boots.** androk gained what Andarium's machine needed: `F_SETNOSIGPIPE` (`5b0b440`, what first stopped it at
+    start), an mmap that honours a free-address hint and shows reservations as regions and does not wait for our video encoder
+    (`ddd32e4`), `setitimer`'s real timer and `mach_wait_until` which its Linux boots by (`c669035`), `EV_CLEAR` telling of each
+    descriptor arrival once (`10a262c`), and `F_PUNCHHOLE` (`f1fe083`).
+  - **State (an6 phone log, Poco F7, build and-, 29 Dec 12:28).** Andarium's Android boots all the way: surfaceflinger up, zram swap
+    on, `init.kernarium`, `sys.boot_completed=1`. No guest crash. It makes a surface (621x1227 BGRA). Memory is tight: 1.6 GB free of
+    11 GB with 7.5 GB swapped, Andarium alone ~440 MB plus binder threads.
+  - **The one blocker now: Metal 4 render pipelines are refused, so nothing Andarium draws reaches the screen.**
+    `[8362] says 2: RGFX: Metal 4: no render pipeline: Error Domain=RgfxMetalErrorDomain Code=5 "pipeline: the device refused the
+    pipeline"`, from GPU client method `0x107` (pipeline create) that takes 260–1088 ms and then fails. The cause is in the log's
+    gpu-host diag: `reims-vgpu: rt-diag refusals: Translation-Barycentrics 69` — KosmicKrisp's shaders use barycentric coordinates
+    that `metal2vulkan`/`reims-vgpu` does not translate, so the pipeline never builds. Next: add Translation-Barycentrics to the
+    translation (check iDroid first), or make the Metal 4 layer accept those pipelines, then take a new phone log.
+  - The App Store work the owner dropped has been reverted off `andarium` too, so the branch is only the Andarium experiment, as
+    `androk-dev` is.
 - **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
   as high as Android's mandatory gesture area (16 to 32 dp). Touches are stretched to match. iOS's size follows at its next start, but never
   gets shorter than the XR's shape. Not seen on a phone yet.
