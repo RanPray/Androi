@@ -653,7 +653,9 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         // io_connect_map_memory_into_task(type, ...): a HID service's event queue, or the display's frame info
         2863 => need(&|n| {
             let mem = if reg()[n].cls == "IOMobileFramebufferShim" { if data_of_open(d) == crate::display::INFO_TYPE { crate::display::info_queue() } else { None } }
-                else if conforms(&reg()[n], "IOHIDEventService") { if conn_type == crate::hid::FAST { crate::hid::fast_page() } else { crate::hid::queue(n) } } else { None };
+                else if conforms(&reg()[n], "IOHIDEventService") { if conn_type == crate::hid::FAST { crate::hid::fast_page() } else { crate::hid::queue(n) } }
+                // Where a program's own HID device would hear of reports to it: none come, but its library ends the program without the queue.
+                else if reg()[n].cls == "IOHIDResource" { crate::hid::queue(n) } else { None };
             match mem { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }
         }),
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
