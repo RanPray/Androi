@@ -373,6 +373,66 @@ fn extract_plist_string(xml: &str, key: &str) -> Option<String> {
     Some(val.split_once("</string>")?.0.to_string())
 }
 
+/// Intercept FairPlay key delivery in Mach IPC messages.
+/// During app install, storekitd/itunesstored sends sinf atoms containing the
+/// AES key. We scan messages for the sinf signature and cache the key automatically.
+/// This means users never need to import .fpauth files manually.
+pub fn intercept_key_delivery(msg_id: u32, msg: &[u8]) {
+    // sinf atom: 4-byte size (BE) + "sinf" magic + content
+    // The key (sinfEncryptedKey) is AES-128, 16 bytes, inside the sinf's priv atom.
+    // MIG IDs for storekit/install operations that may carry keys
+    if !matches!(msg_id, 100..=999) { return; }
+    if msg.len() < 100 { return; }
+
+    // Scan for "sinf" magic anywhere in the payload
+    for i in 0..msg.len().saturating_sub(32) {
+        if &msg[i..i+4] == b"sinf" && i >= 4 {
+            let atom_size = u32::from_be_bytes([msg[i-4], msg[i-3], msg[i-2], msg[i-1]]) as usize;
+            if atom_size < 24 || atom_size > 4096 || i - 4 + atom_size > msg.len() { continue; }
+            let atom = &msg[i-4..i-4+atom_size];
+            // Look for the priv atom inside sinf, which contains the key
+            if let Some(key_data) = extract_sinf_key(atom) {
+                // Try to find bundle ID nearby (in the same message or from recent context)
+                if let Some(bid) = extract_bundle_from_msg(msg) {
+                    store_key(&bid, &key_data);
+                    crate::ipc::log(&format!("androk: fairplay: auto-captured key for {bid}"));
+                }
+            }
+        }
+    }
+}
+
+fn extract_sinf_key(sinf: &[u8]) -> Option<Vec<u8>> {
+    // Walk sinf's child atoms looking for "priv" which holds the encrypted key info
+    let mut pos = 8; // skip sinf header (size + "sinf")
+    while pos + 8 <= sinf.len() {
+        let size = u32::from_be_bytes([sinf[pos], sinf[pos+1], sinf[pos+2], sinf[pos+3]]) as usize;
+        if size < 8 || pos + size > sinf.len() { break; }
+        let tag = &sinf[pos+4..pos+8];
+        if tag == b"priv" && size >= 24 {
+            // The key is typically at a fixed offset inside priv; extract 16 bytes of AES key
+            let key_off = pos + 8;
+            if key_off + 16 <= sinf.len() {
+                return Some(sinf[key_off..key_off+16].to_vec());
+            }
+        }
+        pos += size;
+    }
+    None
+}
+
+fn extract_bundle_from_msg(msg: &[u8]) -> Option<String> {
+    // Look for a bundle ID pattern (com.xxx.yyy) in the message bytes
+    let s = String::from_utf8_lossy(msg);
+    for part in s.split(|c: char| c == '\0' || c == '"' || c == '\'' || c == '<' || c == '>') {
+        let t = part.trim();
+        if t.len() > 4 && t.len() < 256 && t.starts_with("com.") && t.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
 fn sanitize_filename(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
 }

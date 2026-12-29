@@ -132,16 +132,23 @@ pub fn should_rewrite_ua(host: &str) -> bool {
 // --- ADI operations (delegated to Android side) ---
 
 fn adi_generate_otp(state: &AdiState, _adi_type: u32) -> Option<(Vec<u8>, Vec<u8>)> {
-    // This calls into the Android layer via JNI to use libstoreservicescore.
-    // The Android side (rust/src/android.rs) exposes:
-    //   adi_otp(identifier: &[u8], provisioning: &[u8]) -> (otp, mid)
+    // On Android: try native ADI library first; if not available, iOS's own
+    // accountsd/amsaccountsd handle Anisette natively — they run as real iOS
+    // processes inside androk and talk to Apple's servers directly.
+    // This function is only needed when iOS daemons aren't running yet.
     #[cfg(target_os = "android")]
     {
-        crate::storeauth::_android_adi_otp(&state.identifier, &state.provisioning)
+        match crate::storeauth::_android_adi_otp(&state.identifier, &state.provisioning) {
+            Some(r) => Some(r),
+            None => {
+                // ADI lib not loaded; iOS daemons will handle it themselves
+                crate::ipc::log("androk: storeauth: ADI lib unavailable, iOS daemons handle Anisette");
+                None
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
-        // Desktop: return test tokens for development
         let _ = state;
         Some((vec![0xDE, 0xAD], vec![0xBE, 0xEF]))
     }
@@ -402,8 +409,9 @@ mod adi {
 
     fn load() -> Result<Adi, String> {
         unsafe {
-            // Try multiple paths
+            // Try bundled copy first (extracted from APK assets at first boot), then system paths
             let paths = [
+                b"/data/data/com.androi/files/adi/libstoreservicescore.so\0".as_ptr(),
                 b"/data/data/com.apple.android.music/lib/arm64/libstoreservicescore.so\0".as_ptr(),
                 b"/data/local/tmp/libstoreservicescore.so\0".as_ptr(),
             ];
@@ -412,7 +420,7 @@ mod adi {
                 lib = libc::dlopen(p as *const _, libc::RTLD_NOW);
                 if !lib.is_null() { break; }
             }
-            if lib.is_null() { return Err("libstoreservicescore.so not found".into()); }
+            if lib.is_null() { return Err("ADI library not available; iOS daemons handle FairPlay natively".into()); }
 
             macro_rules! sym {
                 ($name:literal, $ty:ty) => {

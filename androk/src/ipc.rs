@@ -714,7 +714,10 @@ fn send(m: &Msg) -> u64 {
         return SEND_INVALID_DEST;
     }
     // Downgrade keychain protection in securityd messages (no SEP on Android).
-    if msg.len() > 64 { let _ = crate::appleid::downgrade_keychain(&mut msg); }
+    if msg.len() > 64 {
+        let _ = crate::appleid::downgrade_keychain(&mut msg);
+        crate::fairplay::intercept_key_delivery(id, &msg);
+    }
 
     let p = &k().ports[dest as usize];
     if p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
