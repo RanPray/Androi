@@ -160,6 +160,9 @@ went from 198 to 38 MB while it was in use. Up to 4,800 pages a second came back
 rest (128 MB at most, once in 10 s) of a program that reads 100 pages in a second. Tested with real swap on a computer, not on a phone yet: look
 for `more from swap in` in androk.log. Also in that log: battery at 42.9 °C, the CPU's limit at 81 %.
 
+**PPSSPP ended as it opened** (same log): `glGetString(GL_VERSION)` was null, as no `EAGLContext` could be made. The accelerator in androk's IORegistry
+lacked the names of Apple's OpenGL ES driver (`IOGLESBundleName` and two more, `iokit.rs`; iDroid has them).
+
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
 a workloop that is being served wakes nobody. `the_cost_of_a_look` (ignored) measures it.

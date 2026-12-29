@@ -339,7 +339,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     let (cls, plugin, class) = ("RgfxAccelerator", "reims-graphics", "RgfxMetalDevice");
     b.add(cls, cls, &[cls, "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOClass", st(cls)), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
-            ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class))]), res);
+            ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class)),
+            // Apple's OpenGL ES over Metal: without these no EAGLContext is made (PPSSPP ended there). As iDroid's.
+            ("IOGLESBundleName", st("AppleMetalGLRenderer")), ("IOGLESMetalBundleName", st("AppleMetalGLRenderer")), ("IOGLESDefaultUseMetal", V::Bool(true))]), res);
     b.nodes
 }
 
