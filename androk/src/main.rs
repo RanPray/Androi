@@ -144,6 +144,10 @@ fn main() {
     }
 }
 
+mod appleid;
+mod storeauth;
+mod fairplay;
+
 #[cfg(test)]
 mod tests {
     #[test]

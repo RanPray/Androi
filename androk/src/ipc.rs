@@ -1581,6 +1581,11 @@ fn send(m: &Msg) -> u64 {
     // A voucher is no more than its persona here (create_voucher), and travels as that number: `receive`.
     let how = (bits >> 16 & 0x1f) as u8;
     let persona = match kobject(me(), m.header[4]) { Some((Kobj::Voucher, p)) if how != 0 && p as u32 != NO_PERSONA => p as u32, _ => 0 };
+    // Downgrade keychain protection and intercept FairPlay keys in transit.
+    if msg.len() > 64 {
+        let _ = crate::appleid::downgrade_keychain(&mut msg);
+        crate::fairplay::intercept_key_delivery(id, &msg);
+    }
     let p = &k().ports[dest as usize];
     if p.kobj == Kobj::Set || p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
     // A port that wakes a run loop holds one message (its limit), and a sender that will not wait is

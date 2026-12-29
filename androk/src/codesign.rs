@@ -186,6 +186,15 @@ pub fn of(p: &std::path::Path) -> Arc<Sig> {
 pub fn read(p: &std::path::Path) -> Sig {
     let mut s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
     if p.ends_with("var/jb/usr/bin/launchctl") { add(&mut s, LOADS_JOBS); }
+    // FairPlay-decrypted apps: bypass codesign and use bundle ID as identity
+    if !has_identity(&s) {
+        if let Some(dir) = p.parent().and_then(|d| d.to_str()) {
+            if crate::fairplay::bypass_codesign(dir) {
+                let bid = crate::fairplay::bundle_id_from_path(dir);
+                if !bid.is_empty() { s.ident = bid.into_bytes(); return s; }
+            }
+        }
+    }
     if has_identity(&s) { return s; }
     let id = std::fs::read_to_string(p.with_file_name(UNSIGNED)).ok().or_else(|| imported(p, &s));
     match id { Some(id) => named(s, &id), None => s }
