@@ -43,6 +43,8 @@ __attribute__((objc_root_class)) // Without isa clang puts a subclass's first pr
 - (BOOL)hasPrefix:(NSString*)s;
 - (BOOL)hasSuffix:(NSString*)s;
 - (BOOL)localizedCaseInsensitiveContainsString:(NSString*)s;
+- (instancetype)initWithData:(NSData*)d encoding:(NSUInteger)e;
+- (NSArray*)componentsSeparatedByString:(NSString*)s;
 - (NSString*)substringFromIndex:(NSUInteger)i;
 - (NSString*)lowercaseString;
 - (NSString*)uppercaseString;
@@ -57,6 +59,7 @@ __attribute__((objc_root_class)) // Without isa clang puts a subclass's first pr
 @end
 @interface NSCharacterSet : NSObject
 + (id)whitespaceAndNewlineCharacterSet;
++ (id)characterSetWithCharactersInString:(NSString*)s;
 @end
 @interface NSNumber : NSObject
 + (NSNumber*)numberWithInt:(int)v;
@@ -257,6 +260,7 @@ typedef struct { NSUInteger location, length; } NSRange;
 - (UILabel*)titleLabel;
 @property BOOL enabled;
 @property NSInteger contentHorizontalAlignment;
+@property UIEdgeInsets contentEdgeInsets;
 - (void)addTarget:(id)t action:(SEL)a forControlEvents:(NSUInteger)e;
 @end
 @interface UITableViewCell : UIView

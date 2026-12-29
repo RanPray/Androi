@@ -318,6 +318,15 @@ fn first_boot_done(root: &std::path::Path) {
         d.insert("Offline Dictation Status".into(), plist::Value::Dictionary(Default::default()));
         ok &= plist::Value::Dictionary(d).to_file_binary(&siri).is_ok();
     }
+    // The screen recorder writes HEVC, which nothing here encodes ("Cannot Encode"), unless this switch is off: then H.264.
+    // After iDroid's fwprep data.go.
+    let flags = root.join("private/var/preferences/FeatureFlags/Domain");
+    let replay = flags.join("ReplayKit.plist");
+    let mut d = plist::Value::from_file(&replay).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+    if !d.contains_key("recordingHEVC") {
+        d.insert("recordingHEVC".into(), plist::Value::Dictionary([("Enabled".to_string(), plist::Value::Boolean(false))].into_iter().collect()));
+        ok &= std::fs::create_dir_all(&flags).is_ok() && plist::Value::Dictionary(d).to_file_xml(&replay).is_ok();
+    }
     ok &= crate::camera::first_settings(&prefs);
     if !ok { prep_log("first boot settings: not written"); }
 }
@@ -1162,8 +1171,10 @@ mod tests {
         for f in ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"] { std::fs::write(prefs.join(f), "x").unwrap(); }
         super::first_boot_done(&root);
         let left = ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"].map(|f| prefs.join(f).exists());
+        let flags = plist::Value::from_file(root.join("private/var/preferences/FeatureFlags/Domain/ReplayKit.plist")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(left, [false, true]);
+        assert_eq!(flags.as_dictionary().unwrap()["recordingHEVC"].as_dictionary().unwrap()["Enabled"].as_boolean(), Some(false));
     }
 
     #[test]

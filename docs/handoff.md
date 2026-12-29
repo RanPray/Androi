@@ -228,6 +228,11 @@ older installs get it with an APK and one that was deleted stays away. It reads 
 AltGallery (148 apps) is shown through `only()` in `Store.m`: 40 identifiers checked by hand, without its changed copies of closed apps and its tools against iOS.
 Instagram, TikTok and the like give no IPA to anybody, so the "Social" rows open their websites. `offered` in the defaults lets a new built-in server reach a user who has a list already.
 Sources that spread cracked or modified paid apps are not among its first servers; anyone can add a source.
+An imported address that is a website: `offered()` takes the source of its "Add to AltStore" button (`altstore://source?url=`), else the row says it is a website.
+
+**Screen recording** (Control Center): the render server copies the screen with the scaler (`iokit.rs`, AppleM2ScalerCSCDriver; seen in
+CI at 57 frames a second), and `replayd` writes the film. It asks for HEVC, which nothing here encodes (-11834 "Cannot Encode"), unless
+ReplayKit's switch `recordingHEVC` is off (`ios.rs`, `first_boot_done`, after iDroid). Whether the film then reaches Photos: see the next run of CI.
 
 **Live Photos**: `IrisSupported` in the photo formats, and hooks in `AndroiCamera.m` that keep the pictures before the shutter
 uncompressed, because Apple's JPEG hardware is missing. In CI: a JPG and a MOV of 3 s, and Photos shows LIVE.
@@ -376,7 +381,7 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **AssistiveTouch's Home button (29 Dec; on `andarium`).** `assistivetouchd` makes a HID device of its own for it, and there was no
   `IOHIDResource` ("Could not create _homeButtonUserDevice" in CI's log). `iokit.rs` and `hid.rs` have it now, after iDroid; a device with
   another report descriptor is refused and logged ("a HID device not known"). To see it in CI: run "Build APK" on `andarium` with `do`
-  steps whose names hold "assist", which turns AssistiveTouch on. Its rotation and screen recording were not looked into.
+  steps whose names hold "assist", which turns AssistiveTouch on. Its rotation works in CI (Safari turns).
 - **Issue #19, Chrome ends at its start (29 Dec; on `andarium`, no phone has tried it).** Chromium's `WaitableEvent` asks its port with
   `mach_port_peek` (MIG 3209) whether it is signalled and ends the program (`MACH_CHECK`, a SIGTRAP) at any answer but success or
   `KERN_FAILURE`; androk had no such call. It has now, and `machdep.virtual_address_size` (39). The issue's other crashes (signal 11 at

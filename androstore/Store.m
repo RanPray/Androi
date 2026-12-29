@@ -66,7 +66,7 @@ static NSArray* sites(void) {
   if (all) return all;
   all = [NSMutableArray array];
   for (NSArray* s in @[
-         @[ @"Instagram", @"https://www.instagram.com/", @"https://www.instagram.com/apple-touch-icon.png" ],
+         @[ @"Instagram", @"https://www.instagram.com/", @"https://static.cdninstagram.com/rsrc.php/yw/r/icwX0xAk0pz.webp" ],
          @[ @"TikTok", @"https://www.tiktok.com/", @"https://www.tiktok.com/apple-touch-icon.png" ],
          @[ @"YouTube", @"https://m.youtube.com/", @"https://m.youtube.com/static/apple-touch-icon-180x180-precomposed.png" ],
          @[ @"Facebook", @"https://www.facebook.com/", @"https://www.facebook.com/apple-touch-icon.png" ],
@@ -79,6 +79,17 @@ static NSArray* sites(void) {
          @[ @"Bluesky", @"https://bsky.app/", @"https://web-cdn.bsky.app/static/apple-touch-icon.png" ]
        ]) [all addObject:@{@"name" : s[0], @"site" : s[1], @"url" : s[1], @"id" : s[1], @"icon" : s[2], @"by" : s[0], @"short" : tr(@"Official website, opens in Safari")}];
   return all;
+}
+/// The source that a website offers with its "Add to AltStore" button; nil if there is none.
+static NSString* offered(NSData* page) {
+  NSString* s = page ? [[NSString alloc] initWithData:page encoding:4] ?: [[NSString alloc] initWithData:page encoding:5] : nil;
+  for (NSString* in in @[ @"altstore://source?", @"sidestore://source?" ]) {
+    NSArray* parts = [s componentsSeparatedByString:in];
+    if ([parts count] < 2) continue;
+    NSString* rest = [[parts[1] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\"'<> \n\\"]] firstObject];
+    return address([in stringByAppendingString:rest]);
+  }
+  return nil;
 }
 static void on_main(void (^b)(void)) { [[NSOperationQueue mainQueue] addOperationWithBlock:b]; }
 
@@ -198,7 +209,10 @@ static Store* store;
       NSMutableDictionary* app = [NSMutableDictionary dictionary];
       app[@"url"] = url;
       app[@"id"] = ident;
-      app[@"name"] = title;
+      // A maker's test version has the name of the finished one.
+      id beta = ((NSDictionary*)a)[@"beta"];
+      BOOL test = [beta isKindOfClass:[NSNumber class]] && [beta longLongValue] && ![title localizedCaseInsensitiveContainsString:@"beta"];
+      app[@"name"] = test ? [title stringByAppendingString:@" Beta"] : title;
       app[@"by"] = text(a, @"developerName") ?: name;
       app[@"short"] = text(a, @"subtitle") ?: app[@"by"];
       app[@"text"] = text(a, @"localizedDescription") ?: text(a, @"subtitle") ?: @"";
@@ -238,8 +252,20 @@ static Store* store;
       if (text(n, @"appID")) story[@"id"] = text(n, @"appID");
       [news addObject:story];
     }
-    NSString* state = [all isKindOfClass:[NSDictionary class]] ? nil : error ? [error localizedDescription] : code != 200 ? [NSString stringWithFormat:tr(@"The server answered %ld"), (long)code] : tr(@"This is not a list of apps");
+    NSString* state = [all isKindOfClass:[NSDictionary class]] ? nil : error ? [error localizedDescription] : code != 200 ? [NSString stringWithFormat:tr(@"The server answered %ld"), (long)code] : tr(@"This is a website, not a list of apps. Import the address of an AltStore source, which its makers give.");
+    NSString* other = state && code == 200 && !s[@"via"] ? offered(data) : nil;
     on_main(^{
+      if (other && [self.servers containsObject:s]) {  // the button's address takes the website's place
+        for (NSDictionary* o in self.servers) if ([o[@"url"] isEqual:other]) {
+          [s removeObjectForKey:@"wait"];
+          s[@"state"] = tr(@"This server is already there");
+          return [self post:kServers];
+        }
+        s[@"via"] = @"";
+        s[@"url"] = other;
+        [self save];
+        return [self load:s];
+      }
       s[@"name"] = name;
       [s removeObjectForKey:@"wait"];
       if (!state) s[@"apps"] = apps, s[@"news"] = news, s[@"on"] = @"";
@@ -418,7 +444,13 @@ static UIButton* pill(void) {
   b.layer.cornerRadius = 15;
   [b titleLabel].font = [UIFont systemFontOfSize:15 weight:0.4];
   [b titleLabel].adjustsFontSizeToFitWidth = YES;
+  b.contentEdgeInsets = (UIEdgeInsets){0, 12, 0, 12};
   return b;
+}
+/// As wide as its word needs, in every language.
+static CGFloat pill_width(UIButton* b) {
+  CGFloat w = [b sizeThatFits:(CGSize){1e5, 30}].width;
+  return w < 80 ? 80 : w > 130 ? 130 : w;
 }
 static void sheet(UIViewController* from, UIViewController* page) {
   UINavigationController* n = [[UINavigationController alloc] initWithRootViewController:page];
@@ -451,11 +483,11 @@ static void sheet(UIViewController* from, UIViewController* page) {
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGSize b = self.contentView.bounds.size;
-  CGFloat w = b.width - 92 - 116, h = [self.note sizeThatFits:(CGSize){w, 1e5}].height, y = (b.height - 21 - h) / 2;
+  CGFloat get = pill_width(self.get), w = b.width - 92 - get - 36, h = [self.note sizeThatFits:(CGSize){w, 1e5}].height, y = (b.height - 21 - h) / 2;
   self.icon.frame = rect(20, (b.height - 60) / 2, 60, 60);
   self.name.frame = rect(92, y, w, 20);
   self.note.frame = rect(92, y + 21, w, h);
-  self.get.frame = rect(b.width - 100, (b.height - 30) / 2, 80, 30);
+  self.get.frame = rect(b.width - 20 - get, (b.height - 30) / 2, get, 30);
 }
 - (void)press { [store press:self.app]; }
 - (void)news {
@@ -577,7 +609,7 @@ static void sheet(UIViewController* from, UIViewController* page) {
   CGFloat w = b.width - 40, y = 8, x = 0;
   self.icon.frame = rect(20, y, 118, 118);
   put(self.note, 154, put(self.name, 154, y, b.width - 174) + 2, b.width - 174);
-  self.get.frame = rect(154, y + 88, 96, 30);
+  self.get.frame = rect(154, y + 88, pill_width(self.get), 30);
   y += 118 + 20;
   CGFloat each = w / ([self.facts count] / 2);
   for (NSUInteger i = 0; i < [self.facts count]; i++) [self.facts[i] setFrame:rect(20 + each * (i / 2) + 4, y + (i % 2 ? 18 : 0), each - 8, i % 2 ? 24 : 16)];

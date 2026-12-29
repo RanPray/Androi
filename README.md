@@ -280,6 +280,7 @@ Parts and works Androi includes or builds on:
 | Androi Store: the format of its servers' lists | `androstore/` (GPL-3.0; the icon has Lucide's `download`, ISC) | [AltStore](https://faq.altstore.io/developers/make-a-source) defined it; no code of AltStore's is used. The servers and their apps belong to their makers |
 | Androi Store: a list of open-source apps | read from the network, not part of Androi | [AltGallery](https://github.com/bebound/AltGallery) (MIT) by bebound |
 | The camera: iOS's camera plug-in, the capture profile, the phone's lenses | `androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/camera/`, `tools/fwprep/camera.go`, `CameraLink` |
+| What a finished first setup looks like, and the screen recorder's H.264 switch | `rust/src/ios.rs`, `first_boot_done` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/data.go` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 
