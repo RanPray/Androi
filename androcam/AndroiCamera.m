@@ -304,8 +304,9 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
   int64_t first = 0;
   unsigned count = 0, busy = 0;
   CMTime base = {0};
-  // The viewfinder and a recorder both keep buffers of the preview's output: a bound on the backlog.
-  NSDictionary* limits = @{(id)kCVPixelBufferPoolAllocationThresholdKey : @6};
+  // The viewfinder and a recorder both keep buffers of the preview's output: a bound on the backlog. Beside
+  // stills iOS keeps the last 1.5 seconds and some more, a Live Photo's video before its shutter.
+  NSDictionary* limits = nil;
   while (buf) {
     uint8_t tag = 0;
     if (!read_all(fd, &tag, 1) || tag > 1) break;
@@ -314,14 +315,18 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
     if (!running(s, session)) break;
     @autoreleasepool {
       NSArray* previous = nil;
+      NSDictionary* before = nil;
       pthread_mutex_lock(&s->lock);
       if (!outputs || s->outputsChanged) {
         previous = outputs;
+        before = limits;
         outputs = [stream_outputs(s->properties, &s->hasStill) retain];
         s->outputsChanged = false;
+        limits = [@{(id)kCVPixelBufferPoolAllocationThresholdKey : s->hasStill ? @64 : @6} retain];
       }
       pthread_mutex_unlock(&s->lock);
       [previous release];
+      [before release];
       int64_t ts;
       memcpy(&ts, buf, sizeof ts);
       if (!first) {
@@ -354,6 +359,7 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
     }
   }
   [outputs release];
+  [limits release];
   free(buf);
   LOG("%u frames, %u with a full pool", count, busy);
 }

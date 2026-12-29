@@ -109,7 +109,10 @@ fn stream(lens: &Lens, mut presets: Dictionary) -> Value {
     let (w, h) = (lens.width, lens.height);
     let whole = format!("{w}x{h}");
     let format = |w: u32, h: u32| dict([("Width", w.into()), ("Height", h.into()), ("CaptureStreamFormat", whole.clone().into()), ("MaxFrameRateOverride", 30.into())]);
-    let mut formats = Dictionary::from_iter([("Common".to_owned(), dict([])), (whole.clone(), format(w, h))]);
+    let mut photo = format(w, h);
+    // Live Photos. Without its video stabilization: that wants the gyroscope's times.
+    photo.as_dictionary_mut().unwrap().insert("IrisSupported".into(), true.into());
+    let mut formats = Dictionary::from_iter([("Common".to_owned(), dict([])), (whole.clone(), photo)]);
     let video = if w >= 1280 && h >= 720 { formats.insert("720p30".into(), format(1280, 720)); "720p30" } else { &whole };
     for (name, p) in presets.iter_mut().filter(|(n, _)| *n != "Common") {
         let size = [(640, 480), (1920, 1080), (3840, 2160)].into_iter().find(|&(sw, sh)| w >= sw && h >= sh && name.ends_with(&format!("{sw}x{sh}")));
@@ -233,6 +236,8 @@ mod tests {
         for (_, p) in m["AVCaptureSessionPresets"].as_dictionary().unwrap().iter().filter(|(n, _)| *n != "Common") {
             assert!(m["AVCaptureDeviceFormats"].as_dictionary().unwrap().contains_key(p.as_dictionary().unwrap()["DeviceFormat"].as_string().unwrap()));
         }
+        let live = |f: &str| m["AVCaptureDeviceFormats"].as_dictionary().unwrap()[f].as_dictionary().unwrap().contains_key("IrisSupported");
+        assert_eq!([live("1920x1440"), live("720p30")], [true, false]);
         assert_eq!(m["FigCaptureStreamFormats"].as_dictionary().unwrap().len(), 1);
         assert_eq!(profile(apple, &[]), None);
     }
