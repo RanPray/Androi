@@ -143,6 +143,7 @@ pub fn boot(androk: PathBuf) {
         if cpu { line("renderer: CPU, chosen in Settings"); }
         let gpu = if root.join("System/Library/Extensions/reims-graphics.bundle").exists() {
                 let _ = std::fs::remove_file(crate::data_dir().join("gpu-host.log"));
+                let _ = std::fs::remove_dir_all(crate::data_dir().join("refused-air"));
                 start_gpu(&androk)
             }
             else { line("no Metal driver for iOS in this build"); None };
@@ -748,6 +749,9 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
+        // Andarium experiment: the shaders the translator refuses are kept for Share logs. They are
+        // the guest's own programs, so this must not go to main.
+        cmd.env("REIMS_VGPU_REFUSED_AIR_DIR", crate::data_dir().join("refused-air"));
         cmd.args(["-v", "--no-pool", "--mode", screen().split('@').next().unwrap()]);
         let panvk_lib = lib.as_ref().is_some_and(|(_, l)| l == "libvulkan_panfrost.so");
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }

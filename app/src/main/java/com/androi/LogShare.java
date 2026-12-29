@@ -61,6 +61,7 @@ final class LogShare {
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
+            refusedShaders(out, new File(home, "refused-air"));
         } catch (IOException | RuntimeException e) {
             zip.delete();
             throw e;
@@ -166,5 +167,15 @@ final class LogShare {
         String prefix = "crash/" + dir.getParentFile().getParentFile().getParentFile().getName() + "/";  // mobile/, root/
         for (int i = 0; i < Math.min(files.length, CRASH_REPORTS); i++)
             tail(out, prefix + files[i].getName(), files[i], CRASH_TAIL);
+    }
+
+    /** The shaders the GPU host refused, a folder for each host process (rust/src/ios.rs, start_gpu). */
+    private static void refusedShaders(ZipOutputStream out, File dir) throws IOException {
+        File[] hosts = dir.listFiles(File::isDirectory);
+        if (hosts == null) return;
+        for (File h : hosts) {
+            File[] files = h.listFiles(File::isFile);
+            if (files != null) for (File f : files) tail(out, "refused-air/" + h.getName() + "/" + f.getName(), f, LOG_TAIL);
+        }
     }
 }

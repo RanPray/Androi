@@ -341,12 +341,18 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - **State (an6 phone log, Poco F7, build and-, 29 Dec 12:28).** Andarium's Android boots all the way: surfaceflinger up, zram swap
     on, `init.kernarium`, `sys.boot_completed=1`. No guest crash. It makes a surface (621x1227 BGRA). Memory is tight: 1.6 GB free of
     11 GB with 7.5 GB swapped, Andarium alone ~440 MB plus binder threads.
-  - **The one blocker now: Metal 4 render pipelines are refused, so nothing Andarium draws reaches the screen.**
-    `[8362] says 2: RGFX: Metal 4: no render pipeline: Error Domain=RgfxMetalErrorDomain Code=5 "pipeline: the device refused the
-    pipeline"`, from GPU client method `0x107` (pipeline create) that takes 260–1088 ms and then fails. The cause is in the log's
-    gpu-host diag: `reims-vgpu: rt-diag refusals: Translation-Barycentrics 69` — KosmicKrisp's shaders use barycentric coordinates
-    that `metal2vulkan`/`reims-vgpu` does not translate, so the pipeline never builds. Next: add Translation-Barycentrics to the
-    translation (check iDroid first), or make the Metal 4 layer accept those pipelines, then take a new phone log.
+  - **Barycentrics are done (`f1fe083`, confirmed by the phone log of build f1fe083, 29 Dec 15:26).** Turnip has no
+    `VK_KHR_fragment_shader_barycentric`, which refused 69 pipelines. The weights now read zero: KosmicKrisp reads them only so that
+    Metal does not merge triangles (`msl_disable_triangle_merge`). No Barycentrics refusal is left in that log.
+  - **The stop now: another refusal, and the screen stays black after boot (`ready` at 124 s).**
+    `the translator refused the feature Lowering(Access), needing NotImplemented, cause HandleUse`, vertex `e51a1e22f61903a4.metallib`,
+    fragment `32cea7464c62c01c.metallib`; then `MESA: error: ZINK: vkEndCommandBuffer failed (VK_ERROR_INVALID_SHADER_NV)`: one
+    refused pipeline loses its whole command buffer. `HandleUse` (metal2vulkan `lower/access/handle.rs`) is a texture or sampler
+    handle used in a form it has no model for. The log does not say which. This branch therefore keeps the refused shaders
+    (`REIMS_VGPU_REFUSED_AIR_DIR`), and Share logs puts them in the ZIP under `refused-air/`. Next: read them, add that form.
+    They are the guest's own programs: do not commit them, and do not take this switch to `main`.
+  - To run metal2vulkan's tests on Linux: `llvm-as` 21 (18 cannot read the fixtures), and for those that draw
+    `RUSTFLAGS="--cfg m2v_cpu_icd"` with lavapipe and the Khronos validation layer.
   - The App Store work the owner dropped has been reverted off `andarium` too, so the branch is only the Andarium experiment, as
     `androk-dev` is.
 - **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
