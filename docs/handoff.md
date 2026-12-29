@@ -328,6 +328,11 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   whole series at 4f4802b1 since then, with three more patches for those formats. On a
   G99 it was then red instead. The pictures with more colours than sRGB are SwiftUI's own (RenderBox, `ColorMode::pixel_format`,
   formats 550 to 555), which must be blended in the shader; `cache.rs` CODE now makes it take the older iPhones' formats.
+- **Andarium (Android on iOS, imxieyi/Kernarium) says "Needs an A14 chip or later"**: it asks `supportsFamily(.metal4)`, and our bundle
+  answers no, as iDroid's does: the Metal 4 API is refused in `RgfxMetalDevice+Unsupported.mm`. The chip is not looked at. A yes alone would only
+  move the stop: its GPU driver, Mesa's KosmicKrisp, sends everything through Metal 4 (queue, command buffers and allocators, render and
+  compute encoders, argument tables, counter heaps). They would have to be made in the bundle on top of what it does for Metal 3.
+  Mac runners build the bundle again (run 52430664246).
 - **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
   as high as Android's mandatory gesture area (16 to 32 dp). Touches are stretched to match. iOS's size follows at its next start, but never
   gets shorter than the XR's shape. Not seen on a phone yet.
