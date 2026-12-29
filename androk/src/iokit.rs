@@ -758,10 +758,16 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     }
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     if cls == "AppleM2ScalerCSCDriver" {
-        // The render server has the GPU. A request with a shared event (a port among its words from 0x70 on) waits for one or
-        // is waited for, which a copy here does neither of: refused, the caller takes the GPU's way too (iDroid's finding).
+        // A request with a shared event (a port among its words from 0x70 on) waits for one or is waited for, which a copy
+        // here does neither of: refused, the caller takes the GPU's way too (iDroid's finding).
         let events = || (0x70..inband.len().saturating_sub(3)).step_by(4).any(|o| crate::ipc::event_of_port(u32::from_le_bytes(inband[o..o + 4].try_into().unwrap())).is_some());
-        if async_call || render_server() && crate::gpu::here() || sel == 1 && (inband.len() != crate::scaler::REQUEST || events()) { return Out::err(UNSUPPORTED); }
+        let no = async_call || sel == 1 && (inband.len() != crate::scaler::REQUEST || events());
+        // The render server copies the screen for a recording with it, and makes no picture of the recording without.
+        if sel == 1 && render_server() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| log(&format!("androk: the render server's first use of the scaler: {} bytes, async {async_call}, events {}, refused {no}", inband.len(), events())));
+        }
+        if no { return Out::err(UNSUPPORTED); }
         // The rest (settings, filters, histograms) changes nothing a copy here does.
         if sel == 1 { if let Err(e) = crate::ipc::unlocked(|| crate::scaler::transfer(&inband, log)) { return Out::err(e); } }
         obytes.resize(inband_out as usize, 0);
