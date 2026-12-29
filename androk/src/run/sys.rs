@@ -1378,6 +1378,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 if ours || super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(a[2]);
             }
+            if fd < 3 && unsafe { super::PRINTS } { printed(fd, bytes(a[1], a[2])); }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
@@ -1751,6 +1752,9 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(iov.iter().map(|v| v.iov_len as u64).sum());
             }
+            if fd < 3 && unsafe { super::PRINTS } {
+                for v in unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) } { printed(fd, bytes(v.iov_base as u64, v.iov_len as u64)); }
+            }
             host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)
         }
         540 | 542 => host(unsafe { libc::preadv(fd, a[1] as _, a[2] as i32, a[3] as i64) } as i64),
@@ -2108,6 +2112,16 @@ fn lock_refused(fd: i32, mut fl: libc::flock, lc: i32, refused: bool) {
     log(&format!("androk: a lock of {} was refused 64 times: bytes {}+{} are held by pid {} (-1: by an open file), type {}", path.display(), fl.l_start, fl.l_len, fl.l_pid, fl.l_type));
 }
 
+/// What Andarium says goes into our log too: why its machine did not start, and what its Linux prints.
+/// shortcut: at most 6000 lines a run, so that a talking Linux does not fill the log
+fn printed(fd: i32, text: &[u8]) {
+    static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(6000);
+    for l in String::from_utf8_lossy(&text[..text.len().min(4096)]).lines().filter(|l| !l.trim().is_empty()) {
+        if LEFT.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_err() { return; }
+        log(&format!("  says {fd}: {l}"));
+    }
+}
+
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
         63 => ok(4), // F_GETPROTECTIONCLASS: class D, no data protection (after iDroid)
@@ -2170,6 +2184,7 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
         }
         44 | 68 | 76 => ok(0), // F_RDADVISE, F_SETSTATICCONTENT (CoreMedia's caches), F_SINGLE_WRITER: hints
         45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
+        73 | 74 => ok(cmd as u64 & 1 ^ 1), // F_SETNOSIGPIPE, F_GETNOSIGPIPE: always so (signal.rs)
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
 }

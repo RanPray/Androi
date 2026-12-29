@@ -31,6 +31,8 @@ pub static mut OSLOG: bool = false;
 static mut OSLOG_DEBUG: bool = false;
 /// Of the debug lines only those that tell why nothing is loaded or played.
 static mut OSLOG_TOLD: bool = false;
+/// What this program writes to its standard output and error goes into the log too (sys.rs `printed`).
+pub static mut PRINTS: bool = false;
 /// Whether a line of os_log goes into the log.
 pub fn told(line: &str) -> bool {
     static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
@@ -502,6 +504,7 @@ pub fn run(o: Options) -> Result<(), String> {
         let logged = std::env::var("ANDROK_OSLOG_FOR").unwrap_or_default();
         let named = |x: &str| !x.is_empty() && o.argv.first().is_some_and(|p| p.contains(x));
         OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches(['+', '~'])));
+        PRINTS = named("/Andarium.app/");
         OSLOG_TOLD = !t && logged.split(',').filter_map(|x| x.strip_prefix('~')).any(named);
         OSLOG_DEBUG = OSLOG_TOLD || logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
         // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on:
