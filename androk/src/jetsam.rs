@@ -138,17 +138,18 @@ const WARM: usize = 128 << 20;
 /// page comes back on its own while the program waits: opening Spotify fell from 120 to 32 pictures a second. So who begins to
 /// read many back gets the rest at once. `seen`: for each program the pages it had read, and when it was warmed.
 fn warm_the_waiting(now: u64, idle: &[Idle], seen: &mut HashMap<i32, (u64, u64)>) {
-    let mine = unsafe { libc::getuid() };
+    let (mine, me) = (unsafe { libc::getuid() }, std::process::id() as i32); // what this program brings back for others counts as its own
     let was = std::mem::take(seen);
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        if idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
+        if pid == me || idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
         let Some((name, t)) = ticks(&e.path()) else { continue };
         let (read, mut last) = was.get(&pid).copied().unwrap_or((t[2], 0));
         if t[2].saturating_sub(read) >= STORM && now - last >= REST {
             last = now;
             let start = std::time::Instant::now();
             let kb = warm(pid, WARM / unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize) as u64 * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 >> 10;
+            let name = ipc::tasks().into_iter().find(|t| t.0 == pid).map_or(name, |t| t.3.rsplit('/').next().unwrap_or("").to_string());
             if kb >= 1024 { ipc::say(&format!("androk: {name} ({pid}) read {} pages back in a second: {} MB more from swap in {} ms", t[2] - read, kb >> 10, start.elapsed().as_millis())); }
         }
         seen.insert(pid, (t[2], last));

@@ -157,11 +157,13 @@ is in swap, who uses memory and CPU, and what the CPUs are clocked at. CI's `ui-
 **Spotify heavy** (Poco F7, iOS 18.7.2, build f6a638d; 32 to 80 pictures a second while it opens and scrolls, 120 otherwise): the GPU was about a
 quarter busy. HyperOS pushes iOS's memory to swap although about 2 GB are available: once 8 MB of iOS were in RAM and 2.1 GB in swap, and Spotify
 went from 198 to 38 MB while it was in use. Up to 4,800 pages a second came back one by one. `jetsam.rs::warm_the_waiting` now brings back the
-rest (128 MB at most, once in 10 s) of a program that reads 100 pages in a second. Tested with real swap on a computer, not on a phone yet: look
-for `more from swap in` in androk.log. Also in that log: battery at 42.9 °C, the CPU's limit at 81 %.
+rest (128 MB at most, once in 10 s) of a program that reads 100 pages in a second. Tested with real swap on a computer; look
+for `more from swap in` in androk.log. The next log (274d663, a cooler phone) has it, and Spotify opened and scrolled at 70 pictures a second at the
+least. Also in that log: battery at 42.9 °C, the CPU's limit at 81 %.
 
 **PPSSPP ended as it opened** (same log): `glGetString(GL_VERSION)` was null, as no `EAGLContext` could be made. The accelerator in androk's IORegistry
 lacked the names of Apple's OpenGL ES driver (`IOGLESBundleName` and two more, `iokit.rs`; iDroid has them).
+With 274d663 it opens on the phone and presents 60 times a second, but black: one draw a frame, no pipeline refused by the host. Cause open.
 
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
