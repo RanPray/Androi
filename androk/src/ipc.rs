@@ -660,6 +660,8 @@ pub fn available_memory() -> u64 {
     ((m.total << 19).saturating_sub(mine)).min(m.free << 20)
 }
 
+/// The jetsam band of an iOS program (100: on the screen), -1 where runningboardd gave none; None for a program of Androi's own.
+pub fn band(pid: i32) -> Option<i32> { let _g = lock(); k().tasks.iter().find(|t| t.used != 0 && t.pid == pid).map(|t| t.band) }
 /// Every live task: host pid, user, group, guest executable path.
 pub fn tasks() -> Vec<(i32, u32, u32, String)> {
     let k = k();

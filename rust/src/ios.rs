@@ -89,6 +89,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     }
     network_service(root);
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
+    if looks(root, LOOKS.map(|l| setting(l.0, false))).is_err() { prep_log("looks: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
     if let Err(e) = crate::ipa::store(root, &version(root)) { prep_log(&format!("Androi Store: not installed ({e})")); }
@@ -663,6 +664,32 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
     std::fs::write(mark, now)
 }
 
+/// Settings' switches (ui::TOGGLES) that are iOS's own: the name here, iOS's file and key, and the values for off and on.
+pub const LOOKS: [(&str, &str, &str, [i64; 2]); 4] = [
+    ("flat", "com.apple.Accessibility", "EnhancedBackgroundContrastEnabled", [0, 1]),
+    ("calm", "com.apple.Accessibility", "ReduceMotionEnabled", [0, 1]),
+    ("bold", "com.apple.Accessibility", "EnhancedTextLegibilityEnabled", [0, 1]),
+    ("dark", "com.apple.uikitservices.userInterfaceStyleMode", "UserInterfaceStyleMode", [1, 2]),
+];
+/// Writes a switch only when it changed since iOS's last start, so what is chosen in iOS's own Settings stays.
+fn looks(root: &std::path::Path, now: [bool; 4]) -> std::io::Result<()> {
+    let mark = root.join("private/var/db/.androi-looks");
+    let line = |l: [bool; 4]| l.map(|on| if on { '1' } else { '0' }).iter().collect::<String>();
+    let last = std::fs::read_to_string(&mark).unwrap_or_else(|_| line([false; 4]));
+    if last == line(now) { return Ok(()); }
+    for (i, (_, file, key, values)) in LOOKS.iter().enumerate() {
+        if last.as_bytes().get(i) == Some(&(b'0' + now[i] as u8)) { continue; }
+        let p = root.join(format!("private/var/mobile/Library/Preferences/{file}.plist"));
+        let mut d = plist::Value::from_file(&p).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+        let v = values[now[i] as usize];
+        d.insert((*key).into(), if values[0] == 0 { (v == 1).into() } else { v.into() });
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        plist::Value::Dictionary(d).to_file_binary(&p).map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    std::fs::create_dir_all(mark.parent().unwrap())?;
+    std::fs::write(mark, line(now))
+}
+
 /// iOS draws an icon once and keeps it. With PanVK on a Mali-G57 the first iOS had Settings without icons, start after start; iDroid's
 /// GPU host made such ones too (its IconCache.java). There iOS's icon service draws on the CPU (ANDROI_CPU_ICONS), and what it kept
 /// before goes, once.
@@ -1215,6 +1242,22 @@ mod tests {
         std::fs::write(&kept, "").unwrap();
         super::screen_changed(&root, "786x1704@2 island", false).unwrap();
         assert!(kept.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_look_is_written_once_and_leaves_the_rest() {
+        let root = std::env::temp_dir().join(format!("androi-looks-{}", std::process::id()));
+        let read = |f: &str| plist::Value::from_file(root.join("private/var/mobile/Library/Preferences").join(f)).ok().map(|v| v.into_dictionary().unwrap());
+        let (a, d) = ("com.apple.Accessibility.plist", "com.apple.uikitservices.userInterfaceStyleMode.plist");
+        super::looks(&root, [false; 4]).unwrap(); // nobody touched them
+        assert!(read(a).is_none());
+        super::looks(&root, [false, true, false, true]).unwrap();
+        let t = read(a).unwrap();
+        assert_eq!((t.len(), t["ReduceMotionEnabled"].as_boolean(), read(d).unwrap()["UserInterfaceStyleMode"].as_signed_integer()), (1, Some(true), Some(2)));
+        std::fs::remove_file(root.join("private/var/mobile/Library/Preferences").join(a)).unwrap(); // changed in iOS
+        super::looks(&root, [false, true, false, false]).unwrap();
+        assert!(read(a).is_none() && read(d).unwrap()["UserInterfaceStyleMode"].as_signed_integer() == Some(1));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

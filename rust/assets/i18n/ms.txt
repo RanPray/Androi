@@ -48,6 +48,14 @@ Kamera
 iOS menggunakan lensa telefon. Mati menjimatkan memori
 Kadar bingkai dan pemacu GPU
 Baris kecil di atas iOS, seperti 60 FPS · Turnip
+Kurangkan ketelusan
+Kurang kabur dalam iOS, kerja GPU lebih ringan
+Kurangkan gerakan
+iOS memudar, bukan mengezum
+Teks tebal
+Huruf lebih tebal dalam iOS
+Mod gelap
+iOS dengan latar belakang gelap
 Dayakan suntikan tweak
 Tweak daripada Sileo dimuatkan pada permulaan iOS seterusnya
 Semua teras CPU untuk iOS

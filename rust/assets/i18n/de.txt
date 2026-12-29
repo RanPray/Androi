@@ -48,6 +48,14 @@ Kamera
 iOS nutzt die Kameras des Handys. Aus spart Speicher
 Bildrate und GPU-Treiber
 Eine kleine Zeile über iOS, etwa 60 FPS · Turnip
+Transparenz reduzieren
+Weniger Unschärfe in iOS, weniger Arbeit für die GPU
+Bewegung reduzieren
+iOS blendet über, statt zu zoomen
+Fetter Text
+Dickere Buchstaben in iOS
+Dunkelmodus
+iOS mit dunklem Hintergrund
 Tweak-Injektion aktivieren
 Tweaks aus Sileo laden beim nächsten iOS-Start
 Alle CPU-Kerne für iOS

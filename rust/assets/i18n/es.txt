@@ -48,6 +48,14 @@ Cámara
 iOS usa las lentes del teléfono. No: ahorra memoria
 Fotogramas y driver de GPU
 Una línea pequeña sobre iOS, como 60 FPS · Turnip
+Reducir transparencia
+Menos desenfoques en iOS, menos trabajo para la GPU
+Reducir movimiento
+iOS funde en lugar de hacer zoom
+Texto en negrita
+Letras más gruesas en iOS
+Modo oscuro
+iOS con fondo oscuro
 Activar inyección de tweaks
 Los tweaks de Sileo cargan en el próximo inicio de iOS
 Todos los núcleos para iOS

@@ -48,6 +48,14 @@ Camera
 iOS dùng ống kính của máy. Tắt để tiết kiệm bộ nhớ
 Tốc độ khung hình và driver GPU
 Một dòng nhỏ trên iOS, như 60 FPS · Turnip
+Giảm độ trong suốt
+Ít làm mờ hơn trong iOS, GPU nhẹ việc hơn
+Giảm chuyển động
+iOS mờ dần thay vì thu phóng
+Chữ đậm
+Chữ dày hơn trong iOS
+Chế độ tối
+iOS với nền tối
 Bật chèn tweak
 Tweak từ Sileo được nạp ở lần khởi động iOS sau
 Mọi nhân CPU cho iOS

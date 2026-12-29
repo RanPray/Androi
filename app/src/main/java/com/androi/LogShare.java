@@ -7,6 +7,12 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -49,6 +55,28 @@ final class LogShare {
         }, "androi-logs").start();
     }
 
+    /** What the phone's GPU driver has for making a frame out of two (Adreno's extensions). */
+    private static String frameGeneration() {
+        EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] v = new int[2], n = new int[1];
+        EGLConfig[] configs = new EGLConfig[1];
+        // Not ended with eglTerminate: the app's own window may use this display.
+        if (!EGL14.eglInitialize(d, v, 0, v, 1)
+                || !EGL14.eglChooseConfig(d, new int[] { EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE }, 0, configs, 0, 1, n, 0)
+                || n[0] == 0) return "no OpenGL ES 3";
+        EGLContext c = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE }, 0);
+        EGLSurface s = EGL14.eglCreatePbufferSurface(d, configs[0], new int[] { EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE }, 0);
+        StringBuilder found = new StringBuilder();
+        if (EGL14.eglMakeCurrent(d, s, s, c)) {
+            String all = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            for (String e : (all == null ? "" : all).split(" ")) if (e.contains("extrapolation") || e.contains("motion_estimation")) found.append(e).append(' ');
+            EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+        }
+        EGL14.eglDestroySurface(d, s);
+        EGL14.eglDestroyContext(d, c);
+        return found.length() == 0 ? "none" : found.toString();
+    }
+
     static File collect(Activity c, String device) throws IOException {
         File home = c.getFilesDir();
         File dir = LogProvider.dir(c);
@@ -57,7 +85,7 @@ final class LogShare {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
         File zip = File.createTempFile("androi-logs-" + stamp + "-", ".zip", dir);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\n\n" + listing(home));
+            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\nFrame generation: " + frameGeneration() + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));

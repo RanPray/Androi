@@ -48,6 +48,14 @@ Fotocamera
 iOS usa le lenti del telefono. No: risparmia memoria
 Fotogrammi e driver GPU
 Una piccola riga su iOS, come 60 FPS · Turnip
+Riduci trasparenza
+Meno sfocature in iOS, meno lavoro per la GPU
+Riduci movimento
+iOS usa dissolvenze invece dello zoom
+Testo in grassetto
+Lettere più spesse in iOS
+Modalità scura
+iOS con sfondo scuro
 Attiva l’iniezione dei tweak
 I tweak di Sileo si caricano al prossimo avvio di iOS
 Tutti i core della CPU per iOS

@@ -129,30 +129,38 @@ fn warm(pid: i32, most: usize) -> usize {
     }
     done
 }
-/// Pages read back in a second from which on a program is warmed, how long it is then left alone, and the most that comes back.
+/// Whether the screen waits for a program: the one in front, what draws iOS, and Androi's own (the GPU host), which has no band.
+fn seen_on_screen(band: Option<i32>, name: &str) -> bool { band.is_none_or(|b| b >= 80) || ["SpringBoard", "backboardd"].contains(&name) }
+/// Pages read back in a second from which on a program is warmed, how long it is then left alone (twice as long each time), and the most that comes back.
 const STORM: u64 = 100;
 const REST: u64 = 10;
+const LONGEST: u64 = 160;
 const WARM: usize = 128 << 20;
 
 /// HyperOS pushes iOS to swap although there is room (a Poco F7 with 2 GB free had 8 MB of iOS in RAM and 2.1 GB in swap), and each
 /// page comes back on its own while the program waits: opening Spotify fell from 120 to 32 pictures a second. So who begins to
-/// read many back gets the rest at once. `seen`: for each program the pages it had read, and when it was warmed.
-fn warm_the_waiting(now: u64, idle: &[Idle], seen: &mut HashMap<i32, (u64, u64)>) {
+/// read many back gets the rest at once, if the screen waits for
+/// it: iOS 27.3 with its 200 programs had 4.9 GB brought back in three minutes, which Android swapped out again.
+/// `seen`: for each program the pages it had read, until when it is left alone, and how long the last time was.
+fn warm_the_waiting(now: u64, idle: &[Idle], seen: &mut HashMap<i32, (u64, u64, u64)>) {
     let (mine, me) = (unsafe { libc::getuid() }, std::process::id() as i32); // what this program brings back for others counts as its own
     let was = std::mem::take(seen);
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
         if pid == me || idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
         let Some((name, t)) = ticks(&e.path()) else { continue };
-        let (read, mut last) = was.get(&pid).copied().unwrap_or((t[2], 0));
-        if t[2].saturating_sub(read) >= STORM && now - last >= REST {
-            last = now;
+        let (read, mut until, mut rest) = was.get(&pid).copied().unwrap_or((t[2], 0, 0));
+        if t[2].saturating_sub(read) >= STORM && now >= until {
+            let name = ipc::tasks().into_iter().find(|t| t.0 == pid).map_or(name, |t| t.3.rsplit('/').next().unwrap_or("").to_string());
+            if !seen_on_screen(ipc::band(pid), &name) { seen.insert(pid, (t[2], until, rest)); continue; }
+            // One that was calm for long begins anew.
+            rest = if now > until + LONGEST { REST } else { (rest * 2).clamp(REST, LONGEST) };
+            until = now + rest;
             let start = std::time::Instant::now();
             let kb = warm(pid, WARM / unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize) as u64 * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 >> 10;
-            let name = ipc::tasks().into_iter().find(|t| t.0 == pid).map_or(name, |t| t.3.rsplit('/').next().unwrap_or("").to_string());
             if kb >= 1024 { ipc::say(&format!("androk: {name} ({pid}) read {} pages back in a second: {} MB more from swap in {} ms", t[2] - read, kb >> 10, start.elapsed().as_millis())); }
         }
-        seen.insert(pid, (t[2], last));
+        seen.insert(pid, (t[2], until, rest));
     }
 }
 
@@ -311,6 +319,12 @@ fn clocks() -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_the_screen_waits_for_is_warmed() {
+        assert_eq!([(Some(100), "Spotify"), (Some(-1), "SpringBoard"), (Some(-1), "backboardd"), (None, "libgpuhost.so")].map(|(b, n)| seen_on_screen(b, n)), [true; 4]);
+        assert_eq!([(Some(40), "StocksWidget"), (Some(-1), "homed"), (Some(0), "Spotify")].map(|(b, n)| seen_on_screen(b, n)), [false; 3]);
+    }
 
     #[test]
     fn a_program_tells_how_long_it_waited() {

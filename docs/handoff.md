@@ -492,6 +492,14 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - Widgets and poster extensions kept to the two slowest cores missed iOS's watchdogs (10 to 15 s: `ChronodWidgetExtensionWatchdog`, `scene-create watchdog transgression`, `Error during snapshotting`), were ended and began again, 17 times in three minutes. Background work has half of the cores now (`slower_half`), and wallpapers are not kept to them.
 - `dasd`, `duetexpertd`, `linkd`, `searchpartyd`, `triald` and `biomed` stay on the slowest cores since then. The iOS 27 test profiles the boot and the use (`perf-boot.txt`, `perf-use.txt`).
 
+- Third log (30 December, build cc076a0, after Androi Store came): 25 to 98 pictures a second, 500 % CPU, the GPU 30 % busy. Two causes:
+  - `lsrebuild` registered Androi Store by a rebuild of the app database (see above), so icons, widgets and posters were made anew. Once.
+  - `warm_the_waiting` (jetsam.rs), made for Spotify on iOS 18, brought 4.9 GB back from swap in 190 s for any of 200 programs, which HyperOS
+    swapped out again. It serves only what the screen waits for now, and rests longer each time. No phone has tried this yet.
+- **Frame generation (asked for by the owner), not built.** A frame between two needs the later one, so it costs a frame of delay; one made ahead
+  (extrapolated) does not, but tears at edges and text. Adreno's driver may have `GL_QCOM_frame_extrapolation`: device.txt in Share logs says so.
+- **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
+
 ## Safari is white with the CPU renderer (for 0.4.1)
 
 - With `ANDROI_GPU_ONLY` (`7d8a0a1`) the camera shows its picture, but a web page stays white (issue #18, the `ui-apps` test).

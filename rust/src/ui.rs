@@ -326,13 +326,18 @@ pub enum Screen { Setup(u8), Main, Boot, Panel, Root, Language, Wallpapers }
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 7] = [
+pub const TOGGLES: [(&str, &str, &str); 11] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
     ("home_gap", "Raise the home bar", "iOS ends a little higher, clear of Android's own swipe up"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera" or "cameras": older versions saved those as off with any other switch, and iOS then had no camera at all.
     ("lenses", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
+    // The next four are iOS's own switches (ios::LOOKS): Androi writes one only when it changes here.
+    ("flat", "Reduce transparency", "Fewer blurs in iOS, less work for the GPU"),
+    ("calm", "Reduce motion", "iOS fades instead of zooming"),
+    ("bold", "Bold text", "Thicker letters in iOS"),
+    ("dark", "Dark mode", "iOS with a dark background"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
     ("fast_cores", "All CPU cores for iOS", "Also when Android wants iOS on the slow ones"),
 ];
@@ -444,7 +449,7 @@ impl Ui {
             gpu: (String::new(), false),
             fw: State::load(firmware::current()),
             ipa_to: None,
-            toggles: [true, crate::ios::one_ui(), true, crate::camera::by_default(), false, false, false],
+            toggles: [true, crate::ios::one_ui(), true, crate::camera::by_default(), false, false, false, false, false, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -859,7 +864,9 @@ impl Ui {
                 self.nav(Screen::Main, 0, Nav::Fade);
             }
             Action::Tab(n) => self.set_tab(n),
-            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings(); }
+            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings();
+                if crate::ios::LOOKS.iter().any(|l| l.0 == TOGGLES[i].0) { self.toast_next(if self.toggles[i] { "On" } else { "Off" }); }
+            }
             Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
                 let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();

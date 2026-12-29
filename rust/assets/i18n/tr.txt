@@ -48,6 +48,14 @@ Kamera
 iOS telefonun lenslerini kullanır. Kapalı, bellek kazandırır
 Kare hızı ve GPU sürücüsü
 iOS üstünde küçük bir satır, örneğin 60 FPS · Turnip
+Saydamlığı azalt
+iOS'te daha az bulanıklık, GPU'ya daha az iş
+Hareketi azalt
+iOS yakınlaştırmak yerine soluklaştırır
+Kalın metin
+iOS'te daha kalın harfler
+Karanlık mod
+Koyu arka planlı iOS
 Tweak enjeksiyonunu aç
 Sileo tweak’leri iOS’in sonraki açılışında yüklenir
 Tüm CPU çekirdekleri iOS’e

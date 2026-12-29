@@ -48,6 +48,14 @@ Appareil photo
 iOS utilise les objectifs du téléphone. Non : économise la mémoire
 Images par seconde et pilote GPU
 Une petite ligne sur iOS, comme 60 FPS · Turnip
+Réduire la transparence
+Moins de flous dans iOS, moins de travail pour le GPU
+Réduire les animations
+iOS fait un fondu au lieu d'un zoom
+Texte en gras
+Lettres plus épaisses dans iOS
+Mode sombre
+iOS avec un fond sombre
 Activer l’injection de tweaks
 Les tweaks de Sileo se chargent au prochain démarrage d’iOS
 Tous les cœurs pour iOS

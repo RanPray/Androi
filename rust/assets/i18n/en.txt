@@ -48,6 +48,14 @@ Camera
 iOS uses the phone's lenses. Off saves memory
 Frame rate and GPU driver
 A small line over iOS, such as 60 FPS · Turnip
+Reduce transparency
+Fewer blurs in iOS, less work for the GPU
+Reduce motion
+iOS fades instead of zooming
+Bold text
+Thicker letters in iOS
+Dark mode
+iOS with a dark background
 Enable tweak injection
 Tweaks from Sileo load into iOS at its next start
 All CPU cores for iOS

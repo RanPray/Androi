@@ -48,6 +48,14 @@ Kamera
 iOS memakai lensa HP. Mati = hemat memori
 Frame rate dan driver GPU
 Baris kecil di atas iOS, misalnya 60 FPS · Turnip
+Kurangi transparansi
+Lebih sedikit blur di iOS, kerja GPU lebih ringan
+Kurangi gerakan
+iOS memudar, bukan membesar-mengecil
+Teks tebal
+Huruf lebih tebal di iOS
+Mode gelap
+iOS dengan latar belakang gelap
 Aktifkan injeksi tweak
 Tweak dari Sileo dimuat saat iOS dinyalakan lagi
 Semua core CPU untuk iOS
