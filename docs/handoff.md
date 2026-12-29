@@ -363,6 +363,14 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   needing `AttachmentFeedbackLoopLayout` alone, is refused only where a colour or its second plane is Vulkan attachment 4 or later:
   input attachments ended at four. They go to eight now (`Every-colour-and-second-plane-can-be-an-input-attach.patch`). Shown on
   lavapipe with the loop, the tile images and the raster order taken away; the issue has no log that names the page's attachments.
+- **A tester's Mali-G615 (MT6897, Arm's r44p1, iOS 18, build 39f1fae; 29 Dec; the fixes are on `andarium`, no phone has tried them).**
+  - The driver faulted in `vkCreateComputePipelines` 1793 times in five minutes; the first kernel is MetalPerformanceShaders'
+    `lanczosVerticalScale`, which scales pictures down. Likely the black and broken pictures the tester saw when uploading. Such a
+    create is now tried again without the driver's optimizations and cache; a variant that fails three times is not asked for again.
+    gpu-host.log says "made without the driver's optimizations" where that helped, and names each kernel that still fails.
+  - `gpsd` aborted without Apple's GPS chip and came back every 15 s: off now (`disabled-daemons.txt`).
+  - Not explained: the YouTube app that loads for ever, Safari's "A problem repeatedly occurred" (the log starts after it; may be #20),
+    AssistiveTouch's Home, rotation and screen recording, Live Photos. `AccessibilityUIServer` is off (iDroid's list), not tried on.
 - **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
   as high as Android's mandatory gesture area (16 to 32 dp). Touches are stretched to match. iOS's size follows at its next start, but never
   gets shorter than the XR's shape. Not seen on a phone yet.
