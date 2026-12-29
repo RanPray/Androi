@@ -2196,6 +2196,12 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             if arg != 0 { let len = unsafe { *((arg + 16) as *const u64) }; put(arg + 24, len)?; }
             ok(0)
         }
+        99 => { // F_PUNCHHOLE: struct fpunchhole { flags, reserved, i64 offset, i64 length }
+            let d = bytes(arg, 24);
+            let n = |i: usize| i64::from_le_bytes(d[i..i + 8].try_into().unwrap());
+            if n(0) as u32 != 0 || n(8) < 0 || n(16) <= 0 { return Err(EINVAL); }
+            host(unsafe { libc::fallocate(fd, libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, n(8) as _, n(16) as _) } as i64)
+        }
         44 | 68 | 76 => ok(0), // F_RDADVISE, F_SETSTATICCONTENT (CoreMedia's caches), F_SINGLE_WRITER: hints
         45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
         73 | 74 => ok(cmd as u64 & 1 ^ 1), // F_SETNOSIGPIPE, F_GETNOSIGPIPE: always so (signal.rs)
@@ -2220,6 +2226,19 @@ mod xattr_tests {
         let files = get(8).ok().unwrap();
         assert!(files[0] < 1 << 32 && get(0x1008).is_ok_and(|l| l == files));
         assert!(get(9).is_err());
+    }
+
+    #[test]
+    fn a_punched_hole_reads_zero_and_keeps_the_size() {
+        use std::os::fd::AsRawFd;
+        let p = std::env::temp_dir().join(format!("androk-hole-{}", std::process::id()));
+        std::fs::write(&p, vec![7u8; 16384]).unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        let hole = |at: i64, len: i64| super::fcntl(f.as_raw_fd(), 99, [0i64, at, len].as_ptr() as u64);
+        assert!(hole(4096, 8192).is_ok() && hole(4096, 0).is_err());
+        let now = std::fs::read(&p).unwrap();
+        assert!(now.len() == 16384 && now[4096..12288].iter().all(|&b| b == 0) && now[4095] == 7 && now[12288] == 7);
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

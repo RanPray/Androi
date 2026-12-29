@@ -1,0 +1,199 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RanPray <noreply@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 05:36:59 +0000
+Subject: [PATCH] Without the device's barycentrics the weights read zero
+
+Turnip has no VK_KHR_fragment_shader_barycentric, so every pipeline whose
+fragment function reads [[barycentric_coord]] was refused. Mesa's
+KosmicKrisp adds that read to its shaders only so that Metal does not merge
+triangles (all three weights below zero, never true): Android under
+Andarium drew nothing on an Adreno 825 (69 refusals). Zeros keep its
+colours as they are.
+
+SEMANTICS_VERSION 2533.
+
+Upstream-Status: Pending
+---
+ .../src/tests/barycentrics.rs                 | 21 +++---------
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../metal2vulkan/src/lower/stage_io/plan.rs   | 21 +++++++-----
+ .../src/tests/engine_stage_io_tail.rs         | 33 ++++---------------
+ 4 files changed, 24 insertions(+), 53 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/barycentrics.rs b/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
+index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70a56f217c 100644
+--- a/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
++++ b/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
+@@ -2,8 +2,7 @@
+ //! device cfg on every device of the cfg's kind: where device creation enabled
+ //! `VK_KHR_fragment_shader_barycentric` with its feature, the device names the extension, the
+ //! translator's profile has `fragmentShaderBarycentric`, the state is made and each drawn pixel
+-//! reads Metal's weights; elsewhere the device names neither and creation refuses the state,
+-//! naming `Barycentrics`.
++//! reads Metal's weights; elsewhere the device names neither and the weights read zero.
+ //!
+ //! `bw_vertex` (engine `bary_weights`) places a triangle whose three vertices have clip-space `w`
+ //! of 1, 2 and 4, so the perspective-correct weights (`bw_perspective`) and the linear ones
+@@ -21,7 +20,6 @@ mod on_device {
+         RenderPipelineDescriptor, StageSource, TextureUsage,
+     };
+     use metal2vulkan::device::VkFeature;
+-    use metal2vulkan::error::Feature;
+     use metal2vulkan_devtools::engine_dir;
+ 
+     /// The triangle's vertices in normalized device coordinates (y up), and each one's `w`. Its
+@@ -51,8 +49,8 @@ mod on_device {
+     }
+ 
+     /// Where Vulkan offers `fragmentShaderBarycentric`, a fragment function's weights are Metal's,
+-    /// perspective-correct and linear; elsewhere the state is refused naming the feature, and the
+-    /// device names no barycentric extension.
++    /// perspective-correct and linear; elsewhere they read zero, and the device names
++    /// no barycentric extension.
+     #[test]
+     fn every_device_reads_metal_s_weights_where_it_offers_barycentrics() {
+         let Some(weights_library) = library(&engine_dir().join("bary_weights.ll")) else {
+@@ -91,20 +89,8 @@ mod on_device {
+                     crate::tests::no_constexpr_samplers,
+                 ) {
+                     Ok(state) => state,
+-                    Err(Error::Translation {
+-                        error: metal2vulkan::error::Error::Unsupported(u),
+-                        ..
+-                    }) if !on => {
+-                        assert_eq!(u.feature, Feature::Barycentrics, "{name}: {u:?}");
+-                        println!(
+-                            "barycentrics: {name}: no fragmentShaderBarycentric; {fragment}'s \
+-                             state is refused"
+-                        );
+-                        continue;
+-                    }
+                     Err(error) => panic!("{name}: {fragment}: {error}"),
+                 };
+-                assert!(on, "{name}: {fragment}'s state made without the feature");
+                 let mut buffers = Buffers::new(&device);
+                 let positions = buffers.of(&device, &floats(&clip));
+                 let color = target(
+@@ -130,6 +116,7 @@ mod on_device {
+                         let Some(want) = weights([x, y], perspective) else {
+                             continue;
+                         };
++                        let want = if on { want } else { [0.0; 3] };
+                         let at = ((y * SIDE + x) * 16) as usize;
+                         let got: Vec<f32> = (texels[at..at + 12].as_chunks::<4>().0.iter())
+                             .map(|w| f32::from_le_bytes(*w))
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index f45e395c9cba0082271c0300f4af7217982372f0..55e9ece4fc4f8ca93522de32f5d16466e6801552 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2532;
++pub const SEMANTICS_VERSION: u32 = 2533;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index 80abfd2e98877fb42034875d1f1d1fcfdca838a9..e374e6d3682298f19eae77afdf423e8de1c75d99 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -890,16 +890,21 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
+         {
+             return zero_index(cx, b, ty, StageBuiltin::ViewportIndex);
+         }
+-        // Without `fragmentShaderBarycentric` the weights have no form: the device's builtin is
+-        // the one way to read them.
+-        (ParamRole::Builtin(Builtin::BarycentricCoord(_)), Stage::Fragment)
++        // Without `fragmentShaderBarycentric` the weights read zero. Mesa's KosmicKrisp reads them
++        // only so that Metal does not merge triangles (`all(weights < 0)`, never true), and a
++        // refusal loses all it draws.
++        // shortcut: a function that draws with the weights gets zeros, compute them from a varying
++        // when a program needs that.
++        (ParamRole::Builtin(Builtin::BarycentricCoord(i)), Stage::Fragment)
+             if !frag.barycentric =>
+         {
+-            return Err(Unsupported::needs(
+-                Feature::Barycentrics,
+-                Capability::Feature(VkFeature::FragmentShaderBarycentric),
+-            )
+-            .into());
++            let f = form_on(cx.entry, cx.profile, ty)?;
++            barycentric_read(*i, f)?;
++            cx.families.stage_io.params.push(PlannedParam {
++                param: b.param,
++                source: Source::Absent(f),
++            });
++            return Ok(());
+         }
+         // `[[sample_mask, post_depth_coverage]]`: Vulkan's one form, `SampleMask` read under
+         // `VK_EXT_post_depth_coverage`, is an extension no runtime enables, and no other form is
+diff --git a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
+index f0f144dbfa63d284368a92d297c687b41160faef..93a6f7e2a596ca031759f44500550dd4798c4145 100644
+--- a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
++++ b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
+@@ -21,7 +21,6 @@
+ 
+ use crate::device::requirements::VkFeature as F;
+ use crate::device::DeviceProfile;
+-use crate::error::{Capability, Error, Feature, Needs};
+ use crate::library::FunctionArtifact;
+ use crate::metal::PixelFormat;
+ use crate::pipeline::descriptor::ColorAttachmentDescriptor;
+@@ -87,22 +86,6 @@ fn has_op(words: &[u32], op: u32) -> bool {
+ const OP_SELECT: u32 = 169;
+ const OP_I_NOT_EQUAL: u32 = 171;
+ 
+-fn refused(a: Result<std::sync::Arc<FunctionArtifact>, Error>, entry: &str) -> (Feature, Needs) {
+-    match a {
+-        Err(Error::Unsupported(u)) => (u.feature, u.needs),
+-        other => panic!("{entry}: {other:?}"),
+-    }
+-}
+-
+-fn any_of(features: &[F]) -> Needs {
+-    Needs::AnyOf(
+-        features
+-            .iter()
+-            .map(|f| vec![Capability::Feature(*f)])
+-            .collect(),
+-    )
+-}
+-
+ /// `bool` varyings are flat `uint`s, converted at both ends, and the stages link.
+ #[test]
+ fn bool_varyings_are_flat_uints_converted_at_both_ends() {
+@@ -320,11 +303,11 @@ fn barycentric_coordinates_read_the_khr_builtins() {
+     }
+ }
+ 
+-/// Without `fragmentShaderBarycentric`, `[[barycentric_coord]]` is refused needing the feature,
++/// Without `fragmentShaderBarycentric`, `[[barycentric_coord]]` reads zero and needs nothing,
+ /// with `geometryShader` (`lavapipe`, `intel-irisxe-rplp-anv`, `nvidia-pascal-linux`) or without
+ /// it (`runtime-floor`).
+ #[test]
+-fn without_the_feature_the_weights_are_refused() {
++fn without_the_feature_the_weights_read_zero() {
+     let Some(bc) = fixture() else { return };
+     for stem in [
+         "lavapipe",
+@@ -338,14 +321,10 @@ fn without_the_feature_the_weights_are_refused() {
+             "tail_fragment_barycentric",
+             "tail_fragment_barycentric_scalar",
+         ] {
+-            assert_eq!(
+-                refused(compile(&bc, entry, &p), entry),
+-                (
+-                    Feature::Barycentrics,
+-                    any_of(&[F::FragmentShaderBarycentric])
+-                ),
+-                "{entry} on {stem}"
+-            );
++            let a = compile(&bc, entry, &p).unwrap_or_else(|e| panic!("{entry} on {stem}: {e}"));
++            assert!(a.interface.io.builtins.is_empty(), "{entry} on {stem}");
++            assert!(!a.requirements.features.contains(&F::FragmentShaderBarycentric));
++            validate(&a, &p);
+         }
+     }
+ }

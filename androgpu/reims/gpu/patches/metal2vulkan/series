@@ -109,3 +109,4 @@ Runtime-keep-extended-range-texture-lowering-lazy-pe.patch
 Emit-multi-unit-joined-PSB-loads-as-flat-NonWritable.patch
 The-drawless-resolve-row-covers-every-Qualcomm-drive.patch
 Runtime-Turnip-past-the-Adreno-6xx-gets-the-in-place.patch
+Without-the-device-s-barycentrics-the-weights-read-z.patch
