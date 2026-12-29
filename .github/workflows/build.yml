@@ -241,7 +241,7 @@ jobs:
   # Nothing waits for it.
   ui:
     runs-on: ubuntu-24.04-arm
-    if: github.ref == 'refs/heads/androk-dev'
+    if: github.ref == 'refs/heads/androk-dev' || github.ref == 'refs/heads/andarium' && inputs.do != ''
     continue-on-error: true
     # The two rates iOS can be told in Settings that a phone uses most.
     strategy:

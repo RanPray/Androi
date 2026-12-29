@@ -904,6 +904,15 @@ def memory(n):
             print(f"{at:x} {times}", file=f)
 
 
+def assistive_touch():
+    """AssistiveTouch on, as its switch in Settings leaves it."""
+    import plistlib
+    at = f"{ROOT}/private/var/mobile/Library/Preferences/com.apple.Accessibility.plist"
+    prefs = plistlib.load(open(at, "rb")) if os.path.exists(at) else {}
+    prefs.update(AssistiveTouchEnabled=True, AssistiveTouchEnabledByiTunesPreference=True)
+    plistlib.dump(prefs, open(at, "wb"))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -914,6 +923,8 @@ def main():
             if os.environ.get("UI_TEST") == "ui-wallpaper":
                 wallpaper()
         time_zone("Asia/Jakarta")
+        if "assist" in os.environ.get("DO", ""):
+            assistive_touch()
         global HOST
         HOST, gpu = gpu_host(n)
         if HOST:
