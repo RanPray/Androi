@@ -1,0 +1,1529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RanPray <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 03:16:55 +0000
+Subject: [PATCH] The Metal 4 API over Metal 3, for the programs that need it
+
+---
+ guest/bundle/src/RgfxBuffer.mm                |    5 +-
+ guest/bundle/src/RgfxMetal4.h                 |   48 +
+ guest/bundle/src/RgfxMetal4.mm                | 1320 +++++++++++++++++
+ .../bundle/src/RgfxMetalDevice+Unsupported.mm |   17 +
+ guest/bundle/src/RgfxMetalDevice.mm           |    3 +
+ 5 files changed, 1392 insertions(+), 1 deletion(-)
+ create mode 100644 guest/bundle/src/RgfxMetal4.h
+ create mode 100644 guest/bundle/src/RgfxMetal4.mm
+
+diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
+index 403104cc2e347fa7c3feded94717b75953e00466..50428e5dbe87605e7c1f5fc041693d0951efb4fd 100644
+--- a/guest/bundle/src/RgfxBuffer.mm
++++ b/guest/bundle/src/RgfxBuffer.mm
+@@ -3,6 +3,7 @@
+  */
+ 
+ #import "RgfxBuffer.h"
++#import "RgfxMetal4.h"
+ #import "RgfxMetalError.h"
+ #import "RgfxMetalPrivate.h"
+ #import "RgfxProtectionAsks.h"
+@@ -784,6 +785,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
+ 
+ - (void)dealloc
+ {
++	rgfxMetal4ForgetBuffer((__bridge const void *)self);
+ 	// The device buffer's own pages are the guest's alone. The host drops the buffer as the app
+ 	// lets it go, after any command buffer that names it (each keeps it while it runs), and only
+ 	// then is the memory under a region-backed one given back (its block, or the no-copy
+@@ -845,8 +847,9 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
+ 				__atomic_store_n(&_hostGpuAddress, host, __ATOMIC_RELAXED);
+ 		}
+ 		if (host != 0)
+-			return host;
++			at = host;
+ 	}
++	rgfxMetal4NoteBuffer(self, at, self.length);
+ 	return at;
+ }
+ 
+diff --git a/guest/bundle/src/RgfxMetal4.h b/guest/bundle/src/RgfxMetal4.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..638af1650defc8df06e1c2e627d1ff2354ea2f74
+--- /dev/null
++++ b/guest/bundle/src/RgfxMetal4.h
+@@ -0,0 +1,48 @@
++/*
++ * The Metal 4 API over the device's own Metal 3 objects, for the programs that cannot do without
++ * it (rgfxMetal4Wanted): Andarium, whose Vulkan driver (Mesa's KosmicKrisp) speaks nothing else.
++ *
++ * A Metal 4 command buffer belongs to no queue and may be encoded before there is one, so its
++ * encoders record, and the queue's commit plays the record into a Metal 3 command buffer. Each
++ * maker answers nil where Metal 4 is not wanted, and the device then refuses as it always has.
++ */
++
++#ifndef RGFX_METAL4_H_
++#define RGFX_METAL4_H_
++
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#include <TargetConditionals.h>
++
++#if TARGET_OS_IPHONE && defined(__arm64__)
++#define RgfxHasMetal4 1
++#else
++#define RgfxHasMetal4 0
++#endif
++
++#if RgfxHasMetal4
++/// Whether this process gets the Metal 4 API: iOS 26 or later, and a program that needs it.
++bool rgfxMetal4Wanted(void);
++id rgfxMetal4Queue(id<MTLDevice> device);
++id rgfxMetal4CommandBuffer(id<MTLDevice> device);
++id rgfxMetal4Allocator(id<MTLDevice> device);
++id rgfxMetal4Compiler(id<MTLDevice> device);
++id rgfxMetal4ArgumentTable(id<MTLDevice> device, NSUInteger buffers);
++id rgfxMetal4CounterHeap(id<MTLDevice> device, NSUInteger count);
++/// A buffer whose GPU address the program has read: only such an address can come back in a
++/// Metal 4 call, which names buffers by address.
++void rgfxMetal4NoteBuffer(id<MTLBuffer> buffer, uint64_t address, NSUInteger length);
++void rgfxMetal4ForgetBuffer(const void *buffer);
++#else
++static inline bool rgfxMetal4Wanted(void) { return false; }
++static inline id rgfxMetal4Queue(id<MTLDevice>) { return nil; }
++static inline id rgfxMetal4CommandBuffer(id<MTLDevice>) { return nil; }
++static inline id rgfxMetal4Allocator(id<MTLDevice>) { return nil; }
++static inline id rgfxMetal4Compiler(id<MTLDevice>) { return nil; }
++static inline id rgfxMetal4ArgumentTable(id<MTLDevice>, NSUInteger) { return nil; }
++static inline id rgfxMetal4CounterHeap(id<MTLDevice>, NSUInteger) { return nil; }
++static inline void rgfxMetal4NoteBuffer(id<MTLBuffer>, uint64_t, NSUInteger) {}
++static inline void rgfxMetal4ForgetBuffer(const void *) {}
++#endif
++
++#endif // RGFX_METAL4_H_
+diff --git a/guest/bundle/src/RgfxMetal4.mm b/guest/bundle/src/RgfxMetal4.mm
+new file mode 100644
+index 0000000000000000000000000000000000000000..078c69b75a1eb93af2472859b205f9193d97aa01
+--- /dev/null
++++ b/guest/bundle/src/RgfxMetal4.mm
+@@ -0,0 +1,1320 @@
++// The Metal 4 API over Metal 3 (RgfxMetal4.h).
++//
++// What differs, and what is done about it:
++//  - Buffers are named by GPU address: the address is looked up among the buffers whose address
++//    the program has read, and bound as a buffer and an offset.
++//  - An argument table is read at each draw and dispatch: the encoder records its contents then.
++//  - One encoder takes both dispatches and copies: the player changes between a compute and a
++//    blit encoder, and sets the state again.
++//  - A render pipeline does not know its pass's depth and stencil formats, which the host needs:
++//    the player asks for the pipeline of the pass it is in (Metal4Pipeline).
++//  - Nothing is ordered but by barriers. shortcut: every Metal 3 encoder waits for all before it,
++//    which is more than the program asked for; narrow it by the recorded stages if it is slow.
++
++#import "RgfxMetal4.h"
++
++#if RgfxHasMetal4
++
++#include "RgfxLog.hpp"
++#import "RgfxMetalPrivate.h"
++#import <objc/runtime.h>
++
++#include <functional>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <vector>
++
++#pragma clang diagnostic ignored "-Wprotocol"
++#pragma clang diagnostic ignored "-Wincomplete-implementation"
++#pragma clang diagnostic ignored "-Wobjc-protocol-property-synthesis"
++
++// --- who gets it ------------------------------------------------------------------------------
++
++typedef void (^FeedbackHandler)(id<MTL4CommitFeedback>);
++static const char kHandlersKey = 0, kPipelineKey = 0;
++
++// MTL4CommitOptions keeps its handlers where no header says, so they are kept here as well.
++static void keepFeedbackHandlers()
++{
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++		Class options = NSClassFromString(@"MTL4CommitOptions");
++		SEL add = @selector(addFeedbackHandler:);
++		Method method = class_getInstanceMethod(options, add);
++		if (method == nullptr)
++			return;
++		method_setImplementation(method, imp_implementationWithBlock(^(id self, FeedbackHandler handler) {
++			@synchronized(self) {
++				NSMutableArray *all = objc_getAssociatedObject(self, &kHandlersKey);
++				if (all == nil) {
++					all = [NSMutableArray array];
++					objc_setAssociatedObject(self, &kHandlersKey, all, OBJC_ASSOCIATION_RETAIN);
++				}
++				[all addObject:[handler copy]];
++			}
++		}));
++	});
++}
++
++bool rgfxMetal4Wanted(void)
++{
++	static dispatch_once_t once;
++	static bool wanted = false;
++	dispatch_once(&once, ^{
++		NSString *name = [NSString stringWithFormat:@"%@ %@", NSBundle.mainBundle.bundleIdentifier ?: @"",
++		                                            NSProcessInfo.processInfo.processName];
++		wanted = NSClassFromString(@"MTL4CommitOptions") != nil &&
++		         [name.lowercaseString containsString:@"andarium"];
++		if (wanted) {
++			keepFeedbackHandlers();
++			rgfxLogLine(@"RGFX: Metal 4 over Metal 3 for %@", name);
++		}
++	});
++	return wanted;
++}
++
++// --- buffers by address -----------------------------------------------------------------------
++
++namespace {
++
++struct Placed {
++	__weak id<MTLBuffer> buffer;
++	uint64_t length;
++	const void *key;
++};
++std::mutex gPlacedLock;
++std::multimap<uint64_t, Placed> gPlaced;
++
++id<MTLBuffer> bufferAt(uint64_t address, NSUInteger *offset)
++{
++	*offset = 0;
++	if (address == 0)
++		return nil;
++	std::lock_guard<std::mutex> lock(gPlacedLock);
++	for (auto it = gPlaced.upper_bound(address); it != gPlaced.begin();) {
++		--it;
++		if (address - it->first >= it->second.length)
++			continue;
++		if (id<MTLBuffer> buffer = it->second.buffer) {
++			*offset = address - it->first;
++			return buffer;
++		}
++	}
++	rgfxLogLine(@"RGFX: Metal 4: no buffer at 0x%llx", address);
++	return nil;
++}
++
++} // namespace
++
++void rgfxMetal4NoteBuffer(id<MTLBuffer> buffer, uint64_t address, NSUInteger length)
++{
++	if (address == 0 || !rgfxMetal4Wanted())
++		return;
++	const void *key = (__bridge const void *)buffer;
++	std::lock_guard<std::mutex> lock(gPlacedLock);
++	auto range = gPlaced.equal_range(address);
++	for (auto it = range.first; it != range.second; ++it)
++		if (it->second.key == key)
++			return;
++	gPlaced.emplace(address, Placed{buffer, length, key});
++}
++
++void rgfxMetal4ForgetBuffer(const void *buffer)
++{
++	if (!rgfxMetal4Wanted())
++		return;
++	std::lock_guard<std::mutex> lock(gPlacedLock);
++	for (auto it = gPlaced.begin(); it != gPlaced.end();)
++		it = it->second.key == buffer ? gPlaced.erase(it) : std::next(it);
++}
++
++// --- a member nothing here answers ------------------------------------------------------------
++
++// Says which one in the log and answers 0, where the program would otherwise end.
++@interface RgfxMetal4Object : NSObject
++@property(nonatomic, readonly) id<MTLDevice> device;
++@property(nonatomic, copy, nullable) NSString *label;
++- (instancetype)initWithDevice:(id<MTLDevice>)device;
++@end
++
++@implementation RgfxMetal4Object
++- (instancetype)initWithDevice:(id<MTLDevice>)device
++{
++	if ((self = [super init]))
++		_device = device;
++	return self;
++}
++
++- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector
++{
++	if (NSMethodSignature *known = [super methodSignatureForSelector:selector])
++		return known;
++	for (Class c = self.class; c != Nil; c = class_getSuperclass(c)) {
++		unsigned count = 0;
++		Protocol *__unsafe_unretained *protocols = class_copyProtocolList(c, &count);
++		const char *types = nullptr;
++		for (unsigned i = 0; i < count && types == nullptr; i++)
++			types = protocol_getMethodDescription(protocols[i], selector, YES, YES).types;
++		free(protocols);
++		if (types != nullptr)
++			return [NSMethodSignature signatureWithObjCTypes:types];
++	}
++	return nil;
++}
++
++- (void)forwardInvocation:(NSInvocation *)call
++{
++	rgfxLogLine(@"RGFX: Metal 4: -[%@ %@] is not made", self.class, NSStringFromSelector(call.selector));
++	std::vector<char> zero(call.methodSignature.methodReturnLength);
++	if (!zero.empty())
++		[call setReturnValue:zero.data()];
++}
++@end
++
++// --- counters ---------------------------------------------------------------------------------
++
++@interface RgfxMetal4CounterHeap : RgfxMetal4Object <MTL4CounterHeap> {
++@public
++	std::mutex _lock;
++	std::vector<uint64_t> _entries;
++}
++@end
++
++@implementation RgfxMetal4CounterHeap
++- (NSUInteger)count
++{
++	return _entries.size();
++}
++- (MTL4CounterHeapType)type
++{
++	return MTL4CounterHeapTypeTimestamp;
++}
++- (NSData *)resolveCounterRange:(NSRange)range
++{
++	std::lock_guard<std::mutex> lock(_lock);
++	if (NSMaxRange(range) > _entries.size())
++		return nil;
++	return [NSData dataWithBytes:_entries.data() + range.location length:range.length * sizeof(uint64_t)];
++}
++- (void)invalidateCounterRange:(NSRange)range
++{
++	std::lock_guard<std::mutex> lock(_lock);
++	for (NSUInteger i = range.location; i < NSMaxRange(range) && i < _entries.size(); i++)
++		_entries[i] = 0;
++}
++// shortcut: the time the CPU reached the write, not the GPU's; durations read as near 0.
++- (void)stamp:(NSUInteger)index
++{
++	MTLTimestamp cpu = 0, gpu = 0;
++	[self.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
++	std::lock_guard<std::mutex> lock(_lock);
++	if (index < _entries.size())
++		_entries[index] = gpu;
++}
++@end
++
++// --- the argument table -----------------------------------------------------------------------
++
++namespace {
++struct Slot {
++	uint64_t address = 0;
++	NSUInteger stride = 0; // of a vertex buffer whose stride is dynamic, else 0
++};
++using Slots = std::shared_ptr<const std::vector<Slot>>;
++} // namespace
++
++@interface RgfxMetal4ArgumentTable : RgfxMetal4Object <MTL4ArgumentTable> {
++@public
++	std::vector<Slot> _slots;
++	Slots _taken; // the contents as the last draw took them; nil once they change
++}
++@end
++
++@implementation RgfxMetal4ArgumentTable
++- (void)setAddress:(MTLGPUAddress)address atIndex:(NSUInteger)index
++{
++	[self setAddress:address attributeStride:0 atIndex:index];
++}
++- (void)setAddress:(MTLGPUAddress)address attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
++{
++	if (index >= _slots.size() || (_slots[index].address == address && _slots[index].stride == stride))
++		return;
++	_slots[index] = {address, stride};
++	_taken = nullptr;
++}
++- (Slots)take
++{
++	if (_taken == nullptr)
++		_taken = std::make_shared<const std::vector<Slot>>(_slots);
++	return _taken;
++}
++@end
++
++// --- pipelines --------------------------------------------------------------------------------
++
++// What a render pipeline was made of, kept with it, and its forms for passes with depth or stencil.
++@interface RgfxMetal4Pipeline : NSObject {
++@public
++	MTLRenderPipelineDescriptor *_descriptor;
++	std::map<std::pair<NSUInteger, NSUInteger>, id<MTLRenderPipelineState>> _forms;
++	std::mutex _lock;
++}
++@end
++@implementation RgfxMetal4Pipeline
++@end
++
++static id<MTLRenderPipelineState> pipelineForPass(id<MTLDevice> device, id<MTLRenderPipelineState> base,
++                                                  MTLPixelFormat depth, MTLPixelFormat stencil)
++{
++	RgfxMetal4Pipeline *made = objc_getAssociatedObject(base, &kPipelineKey);
++	if (made == nil || (depth == MTLPixelFormatInvalid && stencil == MTLPixelFormatInvalid))
++		return base;
++	std::lock_guard<std::mutex> lock(made->_lock);
++	id<MTLRenderPipelineState> &form = made->_forms[{depth, stencil}];
++	if (form == nil) {
++		MTLRenderPipelineDescriptor *descriptor = [made->_descriptor copy];
++		descriptor.depthAttachmentPixelFormat = depth;
++		descriptor.stencilAttachmentPixelFormat = stencil;
++		NSError *error = nil;
++		form = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
++		if (form == nil) {
++			rgfxLogLine(@"RGFX: Metal 4: no pipeline for depth %lu stencil %lu: %@", (unsigned long)depth,
++			            (unsigned long)stencil, error);
++			return base;
++		}
++	}
++	return form;
++}
++
++static id<MTLFunction> functionOf(MTL4FunctionDescriptor *descriptor, NSError **error)
++{
++	if (descriptor == nil)
++		return nil;
++	if ([descriptor isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
++		MTL4SpecializedFunctionDescriptor *special = (MTL4SpecializedFunctionDescriptor *)descriptor;
++		MTL4LibraryFunctionDescriptor *of = (MTL4LibraryFunctionDescriptor *)special.functionDescriptor;
++		if (![of isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")])
++			return nil;
++		if (special.constantValues != nil)
++			return [of.library newFunctionWithName:of.name constantValues:special.constantValues error:error];
++		return [of.library newFunctionWithName:of.name];
++	}
++	if ([descriptor isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
++		MTL4LibraryFunctionDescriptor *of = (MTL4LibraryFunctionDescriptor *)descriptor;
++		return [of.library newFunctionWithName:of.name];
++	}
++	rgfxLogLine(@"RGFX: Metal 4: no function of a %@", descriptor.class);
++	return nil;
++}
++
++static NSError *refusal(NSString *what)
++{
++	rgfxLogLine(@"RGFX: Metal 4: %@", what);
++	return [NSError errorWithDomain:MTLLibraryErrorDomain
++	                           code:MTLLibraryErrorInternal
++	                       userInfo:@{NSLocalizedDescriptionKey : what}];
++}
++
++@interface RgfxMetal4Compiler : RgfxMetal4Object <MTL4Compiler>
++@end
++
++@implementation RgfxMetal4Compiler
++- (id<MTLLibrary>)newLibraryWithDescriptor:(MTL4LibraryDescriptor *)descriptor error:(NSError **)error
++{
++	NSError *said = nil;
++	id<MTLLibrary> library = [self.device newLibraryWithSource:descriptor.source
++	                                                   options:descriptor.options
++	                                                     error:&said];
++	if (library == nil)
++		rgfxLogLine(@"RGFX: Metal 4: no library: %@", said);
++	if (error != nullptr)
++		*error = library == nil ? said : nil;
++	return library;
++}
++
++- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)from
++                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
++                                                               error:(NSError **)error
++{
++	NSError *said = nil;
++	id<MTLFunction> function = functionOf(from.computeFunctionDescriptor, &said);
++	id<MTLComputePipelineState> state = nil;
++	if (function == nil) {
++		said = said ?: refusal(@"a compute pipeline without a function");
++	} else {
++		MTLComputePipelineDescriptor *to = [MTLComputePipelineDescriptor new];
++		to.label = from.label;
++		to.computeFunction = function;
++		to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
++		to.threadGroupSizeIsMultipleOfThreadExecutionWidth = from.threadGroupSizeIsMultipleOfThreadExecutionWidth;
++		state = [self.device newComputePipelineStateWithDescriptor:to
++		                                                   options:MTLPipelineOptionNone
++		                                                reflection:nil
++		                                                     error:&said];
++		if (state == nil)
++			rgfxLogLine(@"RGFX: Metal 4: no compute pipeline: %@", said);
++	}
++	if (error != nullptr)
++		*error = state == nil ? said : nil;
++	return state;
++}
++
++- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)from
++                                            dynamicLinkingDescriptor:(MTL4PipelineStageDynamicLinkingDescriptor *)linking
++                                                 compilerTaskOptions:(MTL4CompilerTaskOptions *)options
++                                                               error:(NSError **)error
++{
++	return [self newComputePipelineStateWithDescriptor:from compilerTaskOptions:options error:error];
++}
++
++- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)any
++                                               compilerTaskOptions:(MTL4CompilerTaskOptions *)options
++                                                             error:(NSError **)error
++{
++	NSError *said = nil;
++	id<MTLRenderPipelineState> state = nil;
++	MTL4RenderPipelineDescriptor *from = (MTL4RenderPipelineDescriptor *)any;
++	id<MTLFunction> vertex = nil;
++	if (![any isKindOfClass:NSClassFromString(@"MTL4RenderPipelineDescriptor")])
++		said = refusal([NSString stringWithFormat:@"no pipeline of a %@", any.class]);
++	else if ((vertex = functionOf(from.vertexFunctionDescriptor, &said)) == nil)
++		said = said ?: refusal(@"a render pipeline without a vertex function");
++	if (vertex != nil) {
++		MTLRenderPipelineDescriptor *to = [MTLRenderPipelineDescriptor new];
++		to.label = from.label;
++		to.vertexFunction = vertex;
++		to.fragmentFunction = functionOf(from.fragmentFunctionDescriptor, &said);
++		to.vertexDescriptor = from.vertexDescriptor;
++		if (from.rasterSampleCount != 0)
++			to.rasterSampleCount = from.rasterSampleCount;
++		to.alphaToCoverageEnabled = from.alphaToCoverageState == MTL4AlphaToCoverageStateEnabled;
++		to.alphaToOneEnabled = from.alphaToOneState == MTL4AlphaToOneStateEnabled;
++		to.rasterizationEnabled = from.rasterizationEnabled;
++		to.inputPrimitiveTopology = from.inputPrimitiveTopology;
++		if (from.maxVertexAmplificationCount > 1)
++			to.maxVertexAmplificationCount = from.maxVertexAmplificationCount;
++		for (NSUInteger i = 0; i < 8; i++) {
++			MTL4RenderPipelineColorAttachmentDescriptor *a = from.colorAttachments[i];
++			MTLRenderPipelineColorAttachmentDescriptor *b = to.colorAttachments[i];
++			b.pixelFormat = a.pixelFormat;
++			if (a.pixelFormat == MTLPixelFormatInvalid)
++				continue;
++			b.blendingEnabled = a.blendingState == MTL4BlendStateEnabled;
++			b.sourceRGBBlendFactor = a.sourceRGBBlendFactor;
++			b.destinationRGBBlendFactor = a.destinationRGBBlendFactor;
++			b.rgbBlendOperation = a.rgbBlendOperation;
++			b.sourceAlphaBlendFactor = a.sourceAlphaBlendFactor;
++			b.destinationAlphaBlendFactor = a.destinationAlphaBlendFactor;
++			b.alphaBlendOperation = a.alphaBlendOperation;
++			b.writeMask = a.writeMask;
++		}
++		state = [self.device newRenderPipelineStateWithDescriptor:to error:&said];
++		if (state == nil) {
++			rgfxLogLine(@"RGFX: Metal 4: no render pipeline: %@", said);
++		} else {
++			RgfxMetal4Pipeline *made = [RgfxMetal4Pipeline new];
++			made->_descriptor = to;
++			objc_setAssociatedObject(state, &kPipelineKey, made, OBJC_ASSOCIATION_RETAIN);
++		}
++	}
++	if (error != nullptr)
++		*error = state == nil ? said : nil;
++	return state;
++}
++
++- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)descriptor
++                                          dynamicLinkingDescriptor:(MTL4RenderPipelineDynamicLinkingDescriptor *)linking
++                                               compilerTaskOptions:(MTL4CompilerTaskOptions *)options
++                                                             error:(NSError **)error
++{
++	return [self newRenderPipelineStateWithDescriptor:descriptor compilerTaskOptions:options error:error];
++}
++@end
++
++// --- playing a record -------------------------------------------------------------------------
++
++namespace {
++
++constexpr MTLStages kEvery = MTLStageAll;
++
++struct Player {
++	id<MTLDevice> device;
++	id<MTLCommandQueue> queue;
++	id<MTLCommandBuffer> buffer;
++	id<MTLComputeCommandEncoder> compute;
++	id<MTLBlitCommandEncoder> blit;
++	id<MTLRenderCommandEncoder> render;
++	MTLPixelFormat depth = MTLPixelFormatInvalid, stencil = MTLPixelFormatInvalid;
++	// The compute state, which a change of encoder loses.
++	id<MTLComputePipelineState> pipeline;
++	Slots slots;
++	std::map<NSUInteger, NSUInteger> threadgroupMemory;
++
++	id<MTLCommandBuffer> into()
++	{
++		if (buffer == nil)
++			buffer = [queue commandBuffer];
++		return buffer;
++	}
++	void waitForAll(id encoder)
++	{
++		if ([encoder respondsToSelector:@selector(barrierAfterQueueStages:beforeStages:)])
++			[encoder barrierAfterQueueStages:kEvery beforeStages:kEvery];
++	}
++	void end()
++	{
++		[compute endEncoding];
++		[blit endEncoding];
++		[render endEncoding];
++		compute = nil;
++		blit = nil;
++		render = nil;
++	}
++	void bindCompute()
++	{
++		if (slots == nullptr)
++			return;
++		for (NSUInteger i = 0; i < slots->size(); i++) {
++			NSUInteger offset = 0;
++			if (id<MTLBuffer> at = bufferAt((*slots)[i].address, &offset))
++				[compute setBuffer:at offset:offset atIndex:i];
++		}
++	}
++	id<MTLComputeCommandEncoder> toCompute()
++	{
++		if (compute == nil) {
++			end();
++			compute = [into() computeCommandEncoder];
++			waitForAll(compute);
++			if (pipeline != nil)
++				[compute setComputePipelineState:pipeline];
++			bindCompute();
++			for (auto &memory : threadgroupMemory)
++				[compute setThreadgroupMemoryLength:memory.second atIndex:memory.first];
++		}
++		return compute;
++	}
++	id<MTLBlitCommandEncoder> toBlit()
++	{
++		if (blit == nil) {
++			end();
++			blit = [into() blitCommandEncoder];
++			waitForAll(blit);
++		}
++		return blit;
++	}
++	void bindRender(const Slots &table, MTLRenderStages stages)
++	{
++		for (NSUInteger i = 0; table != nullptr && i < table->size(); i++) {
++			const Slot &slot = (*table)[i];
++			NSUInteger offset = 0;
++			id<MTLBuffer> at = bufferAt(slot.address, &offset);
++			if (at == nil)
++				continue;
++			if ((stages & MTLRenderStageVertex) && slot.stride != 0)
++				[render setVertexBuffer:at offset:offset attributeStride:slot.stride atIndex:i];
++			else if (stages & MTLRenderStageVertex)
++				[render setVertexBuffer:at offset:offset atIndex:i];
++			if (stages & MTLRenderStageFragment)
++				[render setFragmentBuffer:at offset:offset atIndex:i];
++		}
++	}
++	// Sends what there is and waits for it: for a size only the GPU knows so far.
++	void finish()
++	{
++		end();
++		if (buffer == nil)
++			return;
++		[buffer commit];
++		[buffer waitUntilCompleted];
++		buffer = nil;
++	}
++};
++
++using Record = std::vector<std::function<void(Player &)>>;
++
++} // namespace
++
++// --- the encoders -----------------------------------------------------------------------------
++
++@interface RgfxMetal4Encoder : RgfxMetal4Object {
++@public
++	std::shared_ptr<Record> _record;
++}
++@end
++
++@implementation RgfxMetal4Encoder
++- (void)endEncoding
++{
++	_record->push_back([](Player &p) { p.end(); });
++}
++// Barriers and fences between encoders: every encoder waits for all before it (the top).
++- (void)barrierAfterQueueStages:(MTLStages)after
++                   beforeStages:(MTLStages)before
++              visibilityOptions:(MTL4VisibilityOptions)visibility
++{
++}
++- (void)barrierAfterStages:(MTLStages)after
++         beforeQueueStages:(MTLStages)before
++         visibilityOptions:(MTL4VisibilityOptions)visibility
++{
++}
++- (void)updateFence:(id<MTLFence>)fence afterEncoderStages:(MTLStages)stages
++{
++}
++- (void)waitForFence:(id<MTLFence>)fence beforeEncoderStages:(MTLStages)stages
++{
++}
++- (void)insertDebugSignpost:(NSString *)string
++{
++}
++- (void)pushDebugGroup:(NSString *)string
++{
++}
++- (void)popDebugGroup
++{
++}
++@end
++
++@interface RgfxMetal4ComputeEncoder : RgfxMetal4Encoder <MTL4ComputeCommandEncoder> {
++	RgfxMetal4ArgumentTable *_table;
++	Slots _bound;
++	MTLStages _stages;
++}
++@end
++
++@implementation RgfxMetal4ComputeEncoder
++- (MTLStages)stages
++{
++	return _stages;
++}
++- (void)barrierAfterEncoderStages:(MTLStages)after
++              beforeEncoderStages:(MTLStages)before
++                visibilityOptions:(MTL4VisibilityOptions)visibility
++{
++	_record->push_back([](Player &p) {
++		if (p.compute != nil)
++			[p.compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
++		else
++			p.end(); // the next copies go in an encoder of their own, which waits for these
++	});
++}
++- (void)setComputePipelineState:(id<MTLComputePipelineState>)state
++{
++	_record->push_back([state](Player &p) {
++		p.pipeline = state;
++		if (p.compute != nil)
++			[p.compute setComputePipelineState:state];
++	});
++}
++- (void)setArgumentTable:(id<MTL4ArgumentTable>)table
++{
++	_table = (RgfxMetal4ArgumentTable *)table;
++	_bound = nullptr;
++}
++- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
++{
++	_record->push_back([length, index](Player &p) {
++		p.threadgroupMemory[index] = length;
++		if (p.compute != nil)
++			[p.compute setThreadgroupMemoryLength:length atIndex:index];
++	});
++}
++- (void)takeTable
++{
++	_stages |= MTLStageDispatch;
++	Slots now = _table != nil ? [_table take] : nullptr;
++	if (now == _bound)
++		return;
++	_bound = now;
++	_record->push_back([now](Player &p) {
++		p.slots = now;
++		if (p.compute != nil)
++			p.bindCompute();
++	});
++}
++- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)local
++{
++	[self takeTable];
++	_record->push_back([threads, local](Player &p) {
++		[p.toCompute() dispatchThreads:threads threadsPerThreadgroup:local];
++	});
++}
++- (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)local
++{
++	[self takeTable];
++	_record->push_back([groups, local](Player &p) {
++		[p.toCompute() dispatchThreadgroups:groups threadsPerThreadgroup:local];
++	});
++}
++- (void)dispatchThreadgroupsWithIndirectBuffer:(MTLGPUAddress)address threadsPerThreadgroup:(MTLSize)local
++{
++	[self takeTable];
++	_record->push_back([address, local](Player &p) {
++		NSUInteger offset = 0;
++		if (id<MTLBuffer> at = bufferAt(address, &offset))
++			[p.toCompute() dispatchThreadgroupsWithIndirectBuffer:at
++			                                 indirectBufferOffset:offset
++			                                threadsPerThreadgroup:local];
++	});
++}
++// Metal 3 has no such dispatch. shortcut: the GPU is waited for and the size read by the CPU,
++// which stalls the queue; a kernel that writes threadgroup counts would not.
++- (void)dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)address
++{
++	[self takeTable];
++	_record->push_back([address](Player &p) {
++		NSUInteger offset = 0;
++		id<MTLBuffer> at = bufferAt(address, &offset);
++		if (at.contents == nullptr)
++			return;
++		p.finish();
++		uint32_t size[6];
++		memcpy(size, (const char *)at.contents + offset, sizeof(size));
++		for (uint32_t n : size)
++			if (n == 0)
++				return;
++		[p.toCompute() dispatchThreads:MTLSizeMake(size[0], size[1], size[2])
++		         threadsPerThreadgroup:MTLSizeMake(size[3], size[4], size[5])];
++	});
++}
++- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity
++                             intoHeap:(id<MTL4CounterHeap>)heap
++                              atIndex:(NSUInteger)index
++{
++	RgfxMetal4CounterHeap *into = (RgfxMetal4CounterHeap *)heap;
++	_record->push_back([into, index](Player &) { [into stamp:index]; });
++}
++
++// The copies.
++- (void)copyFromBuffer:(id<MTLBuffer>)from
++          sourceOffset:(NSUInteger)fromOffset
++              toBuffer:(id<MTLBuffer>)to
++     destinationOffset:(NSUInteger)toOffset
++                  size:(NSUInteger)size
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) {
++		[p.toBlit() copyFromBuffer:from sourceOffset:fromOffset toBuffer:to destinationOffset:toOffset size:size];
++	});
++}
++- (void)copyFromBuffer:(id<MTLBuffer>)from
++           sourceOffset:(NSUInteger)offset
++      sourceBytesPerRow:(NSUInteger)row
++    sourceBytesPerImage:(NSUInteger)image
++             sourceSize:(MTLSize)size
++              toTexture:(id<MTLTexture>)to
++       destinationSlice:(NSUInteger)slice
++       destinationLevel:(NSUInteger)level
++      destinationOrigin:(MTLOrigin)origin
++{
++	[self copyFromBuffer:from sourceOffset:offset sourceBytesPerRow:row sourceBytesPerImage:image
++	          sourceSize:size toTexture:to destinationSlice:slice destinationLevel:level
++	   destinationOrigin:origin options:MTLBlitOptionNone];
++}
++- (void)copyFromBuffer:(id<MTLBuffer>)from
++           sourceOffset:(NSUInteger)offset
++      sourceBytesPerRow:(NSUInteger)row
++    sourceBytesPerImage:(NSUInteger)image
++             sourceSize:(MTLSize)size
++              toTexture:(id<MTLTexture>)to
++       destinationSlice:(NSUInteger)slice
++       destinationLevel:(NSUInteger)level
++      destinationOrigin:(MTLOrigin)origin
++                options:(MTLBlitOption)options
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) {
++		[p.toBlit() copyFromBuffer:from sourceOffset:offset sourceBytesPerRow:row sourceBytesPerImage:image
++		                sourceSize:size toTexture:to destinationSlice:slice destinationLevel:level
++		         destinationOrigin:origin options:options];
++	});
++}
++- (void)copyFromTexture:(id<MTLTexture>)from
++             sourceSlice:(NSUInteger)slice
++             sourceLevel:(NSUInteger)level
++            sourceOrigin:(MTLOrigin)origin
++              sourceSize:(MTLSize)size
++                toBuffer:(id<MTLBuffer>)to
++       destinationOffset:(NSUInteger)offset
++  destinationBytesPerRow:(NSUInteger)row
++destinationBytesPerImage:(NSUInteger)image
++{
++	[self copyFromTexture:from sourceSlice:slice sourceLevel:level sourceOrigin:origin sourceSize:size
++	             toBuffer:to destinationOffset:offset destinationBytesPerRow:row
++	 destinationBytesPerImage:image options:MTLBlitOptionNone];
++}
++- (void)copyFromTexture:(id<MTLTexture>)from
++             sourceSlice:(NSUInteger)slice
++             sourceLevel:(NSUInteger)level
++            sourceOrigin:(MTLOrigin)origin
++              sourceSize:(MTLSize)size
++                toBuffer:(id<MTLBuffer>)to
++       destinationOffset:(NSUInteger)offset
++  destinationBytesPerRow:(NSUInteger)row
++destinationBytesPerImage:(NSUInteger)image
++                 options:(MTLBlitOption)options
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) {
++		[p.toBlit() copyFromTexture:from sourceSlice:slice sourceLevel:level sourceOrigin:origin sourceSize:size
++		                   toBuffer:to destinationOffset:offset destinationBytesPerRow:row
++		   destinationBytesPerImage:image options:options];
++	});
++}
++- (void)copyFromTexture:(id<MTLTexture>)from
++            sourceSlice:(NSUInteger)fromSlice
++            sourceLevel:(NSUInteger)fromLevel
++           sourceOrigin:(MTLOrigin)fromOrigin
++             sourceSize:(MTLSize)size
++              toTexture:(id<MTLTexture>)to
++       destinationSlice:(NSUInteger)toSlice
++       destinationLevel:(NSUInteger)toLevel
++      destinationOrigin:(MTLOrigin)toOrigin
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) {
++		[p.toBlit() copyFromTexture:from sourceSlice:fromSlice sourceLevel:fromLevel sourceOrigin:fromOrigin
++		                 sourceSize:size toTexture:to destinationSlice:toSlice destinationLevel:toLevel
++		          destinationOrigin:toOrigin];
++	});
++}
++- (void)copyFromTexture:(id<MTLTexture>)from toTexture:(id<MTLTexture>)to
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) { [p.toBlit() copyFromTexture:from toTexture:to]; });
++}
++- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) { [p.toBlit() fillBuffer:buffer range:range value:value]; });
++}
++- (void)generateMipmapsForTexture:(id<MTLTexture>)texture
++{
++	_stages |= MTLStageBlit;
++	_record->push_back([=](Player &p) { [p.toBlit() generateMipmapsForTexture:texture]; });
++}
++// How the texture lies in memory is the host's own business.
++- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture
++{
++}
++- (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture
++{
++}
++@end
++
++@interface RgfxMetal4RenderEncoder : RgfxMetal4Encoder <MTL4RenderCommandEncoder> {
++	RgfxMetal4ArgumentTable *_vertexTable, *_fragmentTable;
++	Slots _vertexBound, _fragmentBound;
++}
++@end
++
++#define RECORD_RENDER(call) _record->push_back([=](Player &p) { [p.render call]; })
++
++@implementation RgfxMetal4RenderEncoder
++- (MTLStages)stages
++{
++	return MTLStageVertex | MTLStageFragment;
++}
++- (void)barrierAfterEncoderStages:(MTLStages)after
++              beforeEncoderStages:(MTLStages)before
++                visibilityOptions:(MTL4VisibilityOptions)visibility
++{
++	MTLRenderStages a = after & (MTLRenderStageVertex | MTLRenderStageFragment);
++	MTLRenderStages b = before & (MTLRenderStageVertex | MTLRenderStageFragment);
++	if (a != 0 && b != 0)
++		RECORD_RENDER(memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures
++		                         afterStages:a beforeStages:b);
++}
++- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state
++{
++	_record->push_back([state](Player &p) {
++		[p.render setRenderPipelineState:pipelineForPass(p.device, state, p.depth, p.stencil)];
++	});
++}
++- (void)setViewport:(MTLViewport)viewport
++{
++	RECORD_RENDER(setViewport:viewport);
++}
++- (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
++{
++	std::vector<MTLViewport> all(viewports, viewports + count);
++	RECORD_RENDER(setViewports:all.data() count:all.size());
++}
++- (void)setScissorRect:(MTLScissorRect)rect
++{
++	RECORD_RENDER(setScissorRect:rect);
++}
++- (void)setScissorRects:(const MTLScissorRect *)rects count:(NSUInteger)count
++{
++	std::vector<MTLScissorRect> all(rects, rects + count);
++	RECORD_RENDER(setScissorRects:all.data() count:all.size());
++}
++- (void)setVertexAmplificationCount:(NSUInteger)count
++                       viewMappings:(const MTLVertexAmplificationViewMapping *)mappings
++{
++	std::vector<MTLVertexAmplificationViewMapping> all;
++	if (mappings != nullptr)
++		all.assign(mappings, mappings + count);
++	RECORD_RENDER(setVertexAmplificationCount:count viewMappings:all.empty() ? nullptr : all.data());
++}
++- (void)setCullMode:(MTLCullMode)mode
++{
++	RECORD_RENDER(setCullMode:mode);
++}
++- (void)setFrontFacingWinding:(MTLWinding)winding
++{
++	RECORD_RENDER(setFrontFacingWinding:winding);
++}
++- (void)setTriangleFillMode:(MTLTriangleFillMode)mode
++{
++	RECORD_RENDER(setTriangleFillMode:mode);
++}
++- (void)setDepthClipMode:(MTLDepthClipMode)mode
++{
++	RECORD_RENDER(setDepthClipMode:mode);
++}
++- (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp
++{
++	RECORD_RENDER(setDepthBias:bias slopeScale:slope clamp:clamp);
++}
++- (void)setDepthTestMinBound:(float)low maxBound:(float)high
++{
++	RECORD_RENDER(setDepthTestMinBound:low maxBound:high);
++}
++- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha
++{
++	RECORD_RENDER(setBlendColorRed:red green:green blue:blue alpha:alpha);
++}
++- (void)setDepthStencilState:(id<MTLDepthStencilState>)state
++{
++	RECORD_RENDER(setDepthStencilState:state);
++}
++- (void)setStencilReferenceValue:(uint32_t)value
++{
++	RECORD_RENDER(setStencilReferenceValue:value);
++}
++- (void)setStencilFrontReferenceValue:(uint32_t)front backReferenceValue:(uint32_t)back
++{
++	RECORD_RENDER(setStencilFrontReferenceValue:front backReferenceValue:back);
++}
++- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset
++{
++	RECORD_RENDER(setVisibilityResultMode:mode offset:offset);
++}
++- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index
++{
++	RECORD_RENDER(setColorStoreAction:action atIndex:index);
++}
++- (void)setDepthStoreAction:(MTLStoreAction)action
++{
++	RECORD_RENDER(setDepthStoreAction:action);
++}
++- (void)setStencilStoreAction:(MTLStoreAction)action
++{
++	RECORD_RENDER(setStencilStoreAction:action);
++}
++- (void)setArgumentTable:(id<MTL4ArgumentTable>)table atStages:(MTLRenderStages)stages
++{
++	if (stages & MTLRenderStageVertex) {
++		_vertexTable = (RgfxMetal4ArgumentTable *)table;
++		_vertexBound = nullptr;
++	}
++	if (stages & MTLRenderStageFragment) {
++		_fragmentTable = (RgfxMetal4ArgumentTable *)table;
++		_fragmentBound = nullptr;
++	}
++}
++- (void)takeTables
++{
++	Slots vertex = _vertexTable != nil ? [_vertexTable take] : nullptr;
++	Slots fragment = _fragmentTable != nil ? [_fragmentTable take] : nullptr;
++	if (vertex != _vertexBound) {
++		_vertexBound = vertex;
++		_record->push_back([vertex](Player &p) { p.bindRender(vertex, MTLRenderStageVertex); });
++	}
++	if (fragment != _fragmentBound) {
++		_fragmentBound = fragment;
++		_record->push_back([fragment](Player &p) { p.bindRender(fragment, MTLRenderStageFragment); });
++	}
++}
++- (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count
++{
++	[self drawPrimitives:type vertexStart:start vertexCount:count instanceCount:1 baseInstance:0];
++}
++- (void)drawPrimitives:(MTLPrimitiveType)type
++           vertexStart:(NSUInteger)start
++           vertexCount:(NSUInteger)count
++         instanceCount:(NSUInteger)instances
++{
++	[self drawPrimitives:type vertexStart:start vertexCount:count instanceCount:instances baseInstance:0];
++}
++- (void)drawPrimitives:(MTLPrimitiveType)type
++           vertexStart:(NSUInteger)start
++           vertexCount:(NSUInteger)count
++         instanceCount:(NSUInteger)instances
++          baseInstance:(NSUInteger)base
++{
++	[self takeTables];
++	RECORD_RENDER(drawPrimitives:type vertexStart:start vertexCount:count instanceCount:instances baseInstance:base);
++}
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)type
++                   indexCount:(NSUInteger)count
++                    indexType:(MTLIndexType)indexType
++                  indexBuffer:(MTLGPUAddress)indices
++            indexBufferLength:(NSUInteger)length
++{
++	[self drawIndexedPrimitives:type indexCount:count indexType:indexType indexBuffer:indices
++	          indexBufferLength:length instanceCount:1 baseVertex:0 baseInstance:0];
++}
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)type
++                   indexCount:(NSUInteger)count
++                    indexType:(MTLIndexType)indexType
++                  indexBuffer:(MTLGPUAddress)indices
++            indexBufferLength:(NSUInteger)length
++                instanceCount:(NSUInteger)instances
++{
++	[self drawIndexedPrimitives:type indexCount:count indexType:indexType indexBuffer:indices
++	          indexBufferLength:length instanceCount:instances baseVertex:0 baseInstance:0];
++}
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)type
++                   indexCount:(NSUInteger)count
++                    indexType:(MTLIndexType)indexType
++                  indexBuffer:(MTLGPUAddress)indices
++            indexBufferLength:(NSUInteger)length
++                instanceCount:(NSUInteger)instances
++                   baseVertex:(NSInteger)baseVertex
++                 baseInstance:(NSUInteger)baseInstance
++{
++	[self takeTables];
++	// Metal 4 reads an index past the length as 0; Metal 3 does not know the length.
++	NSUInteger most = length / (indexType == MTLIndexTypeUInt32 ? 4 : 2);
++	NSUInteger drawn = MIN(count, most);
++	_record->push_back([=](Player &p) {
++		NSUInteger offset = 0;
++		id<MTLBuffer> at = bufferAt(indices, &offset);
++		if (at != nil && drawn != 0)
++			[p.render drawIndexedPrimitives:type indexCount:drawn indexType:indexType indexBuffer:at
++			              indexBufferOffset:offset instanceCount:instances baseVertex:baseVertex
++			                   baseInstance:baseInstance];
++	});
++}
++- (void)drawPrimitives:(MTLPrimitiveType)type indirectBuffer:(MTLGPUAddress)arguments
++{
++	[self takeTables];
++	_record->push_back([=](Player &p) {
++		NSUInteger offset = 0;
++		if (id<MTLBuffer> at = bufferAt(arguments, &offset))
++			[p.render drawPrimitives:type indirectBuffer:at indirectBufferOffset:offset];
++	});
++}
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)type
++                    indexType:(MTLIndexType)indexType
++                  indexBuffer:(MTLGPUAddress)indices
++            indexBufferLength:(NSUInteger)length
++               indirectBuffer:(MTLGPUAddress)arguments
++{
++	[self takeTables];
++	_record->push_back([=](Player &p) {
++		NSUInteger indexOffset = 0, offset = 0;
++		id<MTLBuffer> index = bufferAt(indices, &indexOffset), at = bufferAt(arguments, &offset);
++		if (index != nil && at != nil)
++			[p.render drawIndexedPrimitives:type indexType:indexType indexBuffer:index
++			              indexBufferOffset:indexOffset indirectBuffer:at indirectBufferOffset:offset];
++	});
++}
++- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)granularity
++                           afterStage:(MTLRenderStages)stage
++                             intoHeap:(id<MTL4CounterHeap>)heap
++                              atIndex:(NSUInteger)index
++{
++	RgfxMetal4CounterHeap *into = (RgfxMetal4CounterHeap *)heap;
++	_record->push_back([into, index](Player &) { [into stamp:index]; });
++}
++@end
++
++// --- the command buffer -----------------------------------------------------------------------
++
++@interface RgfxMetal4Allocator : RgfxMetal4Object <MTL4CommandAllocator>
++@end
++@implementation RgfxMetal4Allocator
++- (uint64_t)allocatedSize
++{
++	return 0;
++}
++- (void)reset
++{
++}
++@end
++
++@interface RgfxMetal4CommandBuffer : RgfxMetal4Object <MTL4CommandBuffer> {
++@public
++	std::shared_ptr<Record> _record;
++}
++@end
++
++@implementation RgfxMetal4CommandBuffer
++- (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator
++{
++	_record = std::make_shared<Record>();
++}
++- (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator
++                                options:(MTL4CommandBufferOptions *)options
++{
++	[self beginCommandBufferWithAllocator:allocator];
++}
++- (void)endCommandBuffer
++{
++}
++- (void)pushDebugGroup:(NSString *)string
++{
++}
++- (void)popDebugGroup
++{
++}
++- (void)useResidencySet:(id<MTLResidencySet>)set
++{
++	_record->push_back([set](Player &p) { [p.into() useResidencySet:set]; });
++}
++- (void)useResidencySets:(const id<MTLResidencySet> __unsafe_unretained[])sets count:(NSUInteger)count
++{
++	for (NSUInteger i = 0; i < count; i++)
++		[self useResidencySet:sets[i]];
++}
++- (id<MTL4ComputeCommandEncoder>)computeCommandEncoder
++{
++	RgfxMetal4ComputeEncoder *encoder = [[RgfxMetal4ComputeEncoder alloc] initWithDevice:self.device];
++	encoder->_record = _record;
++	_record->push_back([](Player &p) {
++		p.end();
++		p.pipeline = nil;
++		p.slots = nullptr;
++		p.threadgroupMemory.clear();
++	});
++	return encoder;
++}
++- (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)from
++{
++	// The program may use the descriptor again for its next pass, so it is copied now.
++	MTLRenderPassDescriptor *to = [MTLRenderPassDescriptor renderPassDescriptor];
++	for (NSUInteger i = 0; i < 8; i++)
++		if (from.colorAttachments[i].texture != nil)
++			to.colorAttachments[i] = [from.colorAttachments[i] copy];
++	if (from.depthAttachment.texture != nil)
++		to.depthAttachment = [from.depthAttachment copy];
++	if (from.stencilAttachment.texture != nil)
++		to.stencilAttachment = [from.stencilAttachment copy];
++	to.renderTargetArrayLength = from.renderTargetArrayLength;
++	to.renderTargetWidth = from.renderTargetWidth;
++	to.renderTargetHeight = from.renderTargetHeight;
++	if (from.defaultRasterSampleCount != 0)
++		to.defaultRasterSampleCount = from.defaultRasterSampleCount;
++	to.visibilityResultBuffer = from.visibilityResultBuffer;
++	to.visibilityResultType = from.visibilityResultType;
++	to.rasterizationRateMap = from.rasterizationRateMap;
++	NSUInteger positions = [from getSamplePositions:nullptr count:0];
++	if (positions != 0) {
++		std::vector<MTLSamplePosition> all(positions);
++		[from getSamplePositions:all.data() count:positions];
++		[to setSamplePositions:all.data() count:positions];
++	}
++
++	RgfxMetal4RenderEncoder *encoder = [[RgfxMetal4RenderEncoder alloc] initWithDevice:self.device];
++	encoder->_record = _record;
++	_record->push_back([to](Player &p) {
++		p.end();
++		p.render = [p.into() renderCommandEncoderWithDescriptor:to];
++		p.waitForAll(p.render);
++		id<MTLTexture> depth = to.depthAttachment.texture, stencil = to.stencilAttachment.texture;
++		p.depth = depth != nil ? depth.pixelFormat : MTLPixelFormatInvalid;
++		p.stencil = stencil != nil ? stencil.pixelFormat : MTLPixelFormatInvalid;
++	});
++	return encoder;
++}
++- (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)descriptor
++                                                           options:(MTL4RenderEncoderOptions)options
++{
++	return [self renderCommandEncoderWithDescriptor:descriptor];
++}
++- (void)writeTimestampIntoHeap:(id<MTL4CounterHeap>)heap atIndex:(NSUInteger)index
++{
++	RgfxMetal4CounterHeap *into = (RgfxMetal4CounterHeap *)heap;
++	_record->push_back([into, index](Player &) { [into stamp:index]; });
++}
++- (void)resolveCounterHeap:(id<MTL4CounterHeap>)heap
++                 withRange:(NSRange)range
++                intoBuffer:(MTL4BufferRange)to
++                 waitFence:(id<MTLFence>)wait
++               updateFence:(id<MTLFence>)update
++{
++	RgfxMetal4CounterHeap *from = (RgfxMetal4CounterHeap *)heap;
++	_record->push_back([from, range, to](Player &p) {
++		NSData *entries = [from resolveCounterRange:range];
++		NSUInteger offset = 0;
++		id<MTLBuffer> at = bufferAt(to.bufferAddress, &offset);
++		if (at == nil || entries.length == 0)
++			return;
++		id<MTLBuffer> staged = [p.device newBufferWithBytes:entries.bytes
++		                                             length:entries.length
++		                                            options:MTLResourceStorageModeShared];
++		[p.toBlit() copyFromBuffer:staged sourceOffset:0 toBuffer:at destinationOffset:offset size:entries.length];
++	});
++}
++@end
++
++// --- the queue --------------------------------------------------------------------------------
++
++@interface RgfxMetal4Feedback : NSObject <MTL4CommitFeedback>
++@property(nonatomic, readonly, nullable) NSError *error;
++@property(nonatomic, readonly) CFTimeInterval GPUStartTime;
++@property(nonatomic, readonly) CFTimeInterval GPUEndTime;
++@end
++
++@implementation RgfxMetal4Feedback
++- (instancetype)initWithBuffer:(id<MTLCommandBuffer>)buffer start:(CFTimeInterval)start
++{
++	if ((self = [super init])) {
++		_GPUStartTime = start;
++		_GPUEndTime = buffer.GPUEndTime;
++		if (buffer.error != nil)
++			_error = [NSError errorWithDomain:@"MTL4CommandQueueErrorDomain"
++			                             code:MTL4CommandQueueErrorInternal
++			                         userInfo:@{
++				                         NSLocalizedDescriptionKey : buffer.error.localizedDescription ?: @"",
++				                         NSUnderlyingErrorKey : buffer.error
++			                         }];
++	}
++	return self;
++}
++@end
++
++@interface RgfxMetal4Queue : RgfxMetal4Object <MTL4CommandQueue> {
++@public
++	id<MTLCommandQueue> _queue;
++	std::mutex _lock;
++}
++@end
++
++@implementation RgfxMetal4Queue
++- (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained[])buffers count:(NSUInteger)count
++{
++	[self commit:buffers count:count options:nil];
++}
++- (void)commit:(const id<MTL4CommandBuffer> __unsafe_unretained[])buffers
++         count:(NSUInteger)count
++       options:(MTL4CommitOptions *)options
++{
++	NSArray<FeedbackHandler> *handlers = nil;
++	if (options != nil)
++		@synchronized(options) {
++			handlers = [objc_getAssociatedObject(options, &kHandlersKey) copy];
++		}
++	std::lock_guard<std::mutex> lock(_lock);
++	Player player;
++	player.device = self.device;
++	player.queue = _queue;
++	for (NSUInteger i = 0; i < count; i++) {
++		RgfxMetal4CommandBuffer *from = (RgfxMetal4CommandBuffer *)buffers[i];
++		if (from->_record != nullptr)
++			for (auto &command : *from->_record)
++				command(player);
++		player.end();
++	}
++	id<MTLCommandBuffer> last = player.into(); // one there is always, for the feedback
++	[last addCompletedHandler:^(id<MTLCommandBuffer> done) {
++		if (done.error != nil)
++			rgfxLogLine(@"RGFX: Metal 4: a commit failed: %@", done.error);
++		if (handlers.count == 0)
++			return;
++		RgfxMetal4Feedback *feedback = [[RgfxMetal4Feedback alloc] initWithBuffer:done start:done.GPUStartTime];
++		for (FeedbackHandler handler in handlers)
++			handler(feedback);
++	}];
++	[last commit];
++}
++- (void)signalEvent:(id<MTLEvent>)event value:(uint64_t)value
++{
++	std::lock_guard<std::mutex> lock(_lock);
++	id<MTLCommandBuffer> buffer = [_queue commandBuffer];
++	[buffer encodeSignalEvent:event value:value];
++	[buffer commit];
++}
++- (void)waitForEvent:(id<MTLEvent>)event value:(uint64_t)value
++{
++	std::lock_guard<std::mutex> lock(_lock);
++	id<MTLCommandBuffer> buffer = [_queue commandBuffer];
++	[buffer encodeWaitForEvent:event value:value];
++	[buffer commit];
++}
++// The host orders a drawable's present after what was committed before it.
++- (void)waitForDrawable:(id<MTLDrawable>)drawable
++{
++}
++- (void)signalDrawable:(id<MTLDrawable>)drawable
++{
++}
++- (void)addResidencySet:(id<MTLResidencySet>)set
++{
++	[_queue addResidencySet:set];
++}
++- (void)addResidencySets:(const id<MTLResidencySet> __unsafe_unretained[])sets count:(NSUInteger)count
++{
++	[_queue addResidencySets:sets count:count];
++}
++- (void)removeResidencySet:(id<MTLResidencySet>)set
++{
++	[_queue removeResidencySet:set];
++}
++- (void)removeResidencySets:(const id<MTLResidencySet> __unsafe_unretained[])sets count:(NSUInteger)count
++{
++	[_queue removeResidencySets:sets count:count];
++}
++@end
++
++// --- the makers -------------------------------------------------------------------------------
++
++id rgfxMetal4Queue(id<MTLDevice> device)
++{
++	if (!rgfxMetal4Wanted())
++		return nil;
++	RgfxMetal4Queue *queue = [[RgfxMetal4Queue alloc] initWithDevice:device];
++	// A commit takes several of Metal 3's buffers where it waits or signals; 64 is Metal 3's own.
++	queue->_queue = [device newCommandQueueWithMaxCommandBufferCount:512];
++	return queue->_queue != nil ? queue : nil;
++}
++
++id rgfxMetal4CommandBuffer(id<MTLDevice> device)
++{
++	return rgfxMetal4Wanted() ? [[RgfxMetal4CommandBuffer alloc] initWithDevice:device] : nil;
++}
++
++id rgfxMetal4Allocator(id<MTLDevice> device)
++{
++	return rgfxMetal4Wanted() ? [[RgfxMetal4Allocator alloc] initWithDevice:device] : nil;
++}
++
++id rgfxMetal4Compiler(id<MTLDevice> device)
++{
++	return rgfxMetal4Wanted() ? [[RgfxMetal4Compiler alloc] initWithDevice:device] : nil;
++}
++
++id rgfxMetal4ArgumentTable(id<MTLDevice> device, NSUInteger buffers)
++{
++	if (!rgfxMetal4Wanted())
++		return nil;
++	RgfxMetal4ArgumentTable *table = [[RgfxMetal4ArgumentTable alloc] initWithDevice:device];
++	table->_slots.resize(MIN(buffers, (NSUInteger)31));
++	return table;
++}
++
++id rgfxMetal4CounterHeap(id<MTLDevice> device, NSUInteger count)
++{
++	if (!rgfxMetal4Wanted())
++		return nil;
++	RgfxMetal4CounterHeap *heap = [[RgfxMetal4CounterHeap alloc] initWithDevice:device];
++	heap->_entries.resize(count);
++	return heap;
++}
++
++#endif // RgfxHasMetal4
+diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+index 536562b1c491e79d29956dca8e3cd4cb364169cd..65d5713f0b3af8c5b795711a54ce543051b889ce 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+@@ -5,6 +5,7 @@
+ #import "RgfxMetalDevice+Unsupported.h"
+ 
+ #import "RgfxBlockCall.h"
++#import "RgfxMetal4.h"
+ #import "RgfxUnsupported.h"
+ 
+ namespace {
+@@ -128,6 +129,8 @@ NSError *metal4Refusal()
+ 
+ - (id<MTL4CommandQueue>)newMTL4CommandQueue
+ {
++	if (id made = rgfxMetal4Queue(self))
++		return made;
+ 	RGFX_UNSUPPORTED(kMetal4);
+ 	return nil;
+ }
+@@ -135,18 +138,24 @@ NSError *metal4Refusal()
+ - (id<MTL4CommandQueue>)newMTL4CommandQueueWithDescriptor:(MTL4CommandQueueDescriptor *)descriptor
+                                                     error:(NSError **)error
+ {
++	if (id made = rgfxMetal4Queue(self))
++		return made;
+ 	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
+ 	return nil;
+ }
+ 
+ - (id<MTL4CommandBuffer>)newCommandBuffer
+ {
++	if (id made = rgfxMetal4CommandBuffer(self))
++		return made;
+ 	RGFX_UNSUPPORTED(kMetal4);
+ 	return nil;
+ }
+ 
+ - (id<MTL4CommandAllocator>)newCommandAllocator
+ {
++	if (id made = rgfxMetal4Allocator(self))
++		return made;
+ 	RGFX_UNSUPPORTED(kMetal4);
+ 	return nil;
+ }
+@@ -155,6 +164,8 @@ NSError *metal4Refusal()
+                                 (MTL4CommandAllocatorDescriptor *)descriptor
+                                                         error:(NSError **)error
+ {
++	if (id made = rgfxMetal4Allocator(self))
++		return made;
+ 	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
+ 	return nil;
+ }
+@@ -162,6 +173,8 @@ NSError *metal4Refusal()
+ - (id<MTL4Compiler>)newCompilerWithDescriptor:(MTL4CompilerDescriptor *)descriptor
+                                         error:(NSError **)error
+ {
++	if (id made = rgfxMetal4Compiler(self))
++		return made;
+ 	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
+ 	return nil;
+ }
+@@ -169,6 +182,8 @@ NSError *metal4Refusal()
+ - (id<MTL4ArgumentTable>)newArgumentTableWithDescriptor:(MTL4ArgumentTableDescriptor *)descriptor
+                                                   error:(NSError **)error
+ {
++	if (id made = rgfxMetal4ArgumentTable(self, descriptor.maxBufferBindCount))
++		return made;
+ 	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
+ 	return nil;
+ }
+@@ -186,6 +201,8 @@ NSError *metal4Refusal()
+ - (id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor
+                                               error:(NSError **)error
+ {
++	if (id made = rgfxMetal4CounterHeap(self, descriptor.count))
++		return made;
+ 	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
+ 	return nil;
+ }
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index 3aa802da15ba3db569b9fb55cfefa507676ef58c..7d68ca561b9a91f11ccd18050aa14bd9f15398d0 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -14,6 +14,7 @@
+ 
+ #import "RgfxBinaryArchive.h"
+ #import "RgfxBuffer.h"
++#import "RgfxMetal4.h"
+ #import "RgfxInterop.h"
+ #import "RgfxIOSurface.h"
+ #import "RgfxSharedEvent.h"
+@@ -2338,6 +2339,8 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
+ 	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
+ 	// bit the host reports among them; any other value names no family, and is no. On an
+ 	// iPhone the Apple and Mac families are the profile's (RgfxFeatureProfile.hpp).
++	if (gpuFamily == 5002 && rgfxMetal4Wanted()) // MTLGPUFamilyMetal4
++		return YES;
+ 	bool answer = false;
+ 	if (rgfx_profile::iPhoneFamily(static_cast<int64_t>(gpuFamily), &answer))
+ 		return answer;

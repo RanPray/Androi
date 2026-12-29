@@ -62,3 +62,4 @@ graphics-use-hardware-sRGB-views-for-linear-RGB-disp.patch
 cmdbuf-forward-used-color-attachment-mask-to-runtime.patch
 graphics-pass-matrix-only-display-colour-via-flat-ve.patch
 Name-the-answers-build-by-REIMS_VGPU_BUILD_ID-where-.patch
+The-Metal-4-API-over-Metal-3-for-the-programs-that-n.patch
