@@ -5,7 +5,7 @@ Android app that aims to run iOS natively on arm64 Android (first firmware: iOS 
 ## Rules from the owner
 
 - Do not commit or push until the owner approves the change in chat. Finish and test first, then ask.
-- Version is **0.4.1** (versionCode 5; both Cargo files too), set by the owner. 0.4 is the latest release (2026-12-29). Only the owner decides a new version. `VERSION` in `lib.rs` is Cargo's three numbers: a later 0.5 would show as 0.5.0.
+- Version is **0.4.1 Tester** on `andarium` (versionCode 5; both Cargo files say 0.4.1), set by the owner. 0.4 is the latest release (2026-12-29). Only the owner decides a new version. `VERSION` in `lib.rs` is Cargo's three numbers: a later 0.5 would show as 0.5.0.
 - Do not create GitHub Releases or push `v*` tags.
 - Motion follows Glasmio (Apache-2.0, iOS 27 recreation): springs from damping ratio + response, alert curve, push/pop, tab lens. Keep its constants; credit in README.
 - iDroid (GPL-3.0): the owner allows adapting its code. Credit each adapted part in a code comment and in the README Licenses table. Never use iDroid's name or picture. Bergamota (MIT): the owner allows copying too, with the same credit. Keep reading Bergamota's docs (`NOTES.md`, `docs/IOS18_PORT.md`) for this firmware.

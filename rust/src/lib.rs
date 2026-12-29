@@ -38,7 +38,7 @@ use winit::window::{Window, WindowId};
 /// The commit an APK of GitHub Actions was built from, its first seven digits: all are 0.4 until the owner says so.
 pub fn build() -> &'static str { option_env!("GITHUB_SHA").and_then(|s| s.get(..7)).unwrap_or("local") }
 /// Shown to people, the same as `versionName` in app/build.gradle.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " Tester");
 
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 

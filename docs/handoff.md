@@ -164,6 +164,15 @@ least. Also in that log: battery at 42.9 °C, the CPU's limit at 81 %.
 **PPSSPP ended as it opened** (same log): `glGetString(GL_VERSION)` was null, as no `EAGLContext` could be made. The accelerator in androk's IORegistry
 lacked the names of Apple's OpenGL ES driver (`IOGLESBundleName` and two more, `iokit.rs`; iDroid has them).
 With 274d663 it opens on the phone and presents 60 times a second, but black: one draw a frame, no pipeline refused by the host. Cause open.
+PPSSPP 2.0.2, which draws with Metal, opens and shows its menu in CI (run 52633432877): the phone's copy is another version, that
+draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has been tried in CI.
+
+**YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike), open.** The app gets its feed's
+data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
+services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause.
+
+**iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video), open.** It moves between icons and edges
+and goes when the icon rests; the dark trails in Settings (Mali-G615) may be the same.
 
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
