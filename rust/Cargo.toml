@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "androi-ci"
 path = "src/ci.rs"
 
+[features]
+default = ["ipa-tool"]
+ipa-tool = []
+
 [dependencies]
 wgpu = "31"
 winit = { version = "0.30.12", features = ["android-native-activity"] }

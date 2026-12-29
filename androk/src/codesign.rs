@@ -186,15 +186,7 @@ pub fn of(p: &std::path::Path) -> Arc<Sig> {
 pub fn read(p: &std::path::Path) -> Sig {
     let mut s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
     if p.ends_with("var/jb/usr/bin/launchctl") { add(&mut s, LOADS_JOBS); }
-    // FairPlay-decrypted apps: bypass codesign and use bundle ID as identity
-    if !has_identity(&s) {
-        if let Some(dir) = p.parent().and_then(|d| d.to_str()) {
-            if crate::fairplay::bypass_codesign(dir) {
-                let bid = crate::fairplay::bundle_id_from_path(dir);
-                if !bid.is_empty() { s.ident = bid.into_bytes(); return s; }
-            }
-        }
-    }
+    fairplay_identity(&mut s, p);
     if has_identity(&s) { return s; }
     let id = std::fs::read_to_string(p.with_file_name(UNSIGNED)).ok().or_else(|| imported(p, &s));
     match id { Some(id) => named(s, &id), None => s }
@@ -216,6 +208,23 @@ impl Sig {
             "com.apple.private.security.container-required"].iter().any(|k| self.entitlement(k).is_some_and(|v| v != "temporary-sandbox"))
     }
 }
+
+// FairPlay-decrypted apps get a bundle ID identity. This file is also compiled in the rust/ crate
+// (via ipa.rs #[path]) where `crate::fairplay` doesn't exist, so the real check lives here and the
+// rust/ crate gets a no-op.
+#[cfg(not(feature = "ipa-tool"))]
+fn fairplay_identity(s: &mut Sig, p: &std::path::Path) {
+    if !has_identity(s) {
+        if let Some(dir) = p.parent().and_then(|d| d.to_str()) {
+            if crate::fairplay::bypass_codesign(dir) {
+                let bid = crate::fairplay::bundle_id_from_path(dir);
+                if !bid.is_empty() { s.ident = bid.into_bytes(); }
+            }
+        }
+    }
+}
+#[cfg(feature = "ipa-tool")]
+fn fairplay_identity(_s: &mut Sig, _p: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {
