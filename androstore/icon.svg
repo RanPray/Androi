@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#000000"/>
+  <rect x="126" y="96" width="260" height="260" rx="66" fill="#3DDC84" transform="rotate(-10 256 226)"/>
+  <rect x="126" y="126" width="260" height="260" rx="66" fill="#FFFFFF"/>
+  <!-- Lucide's download (ISC) -->
+  <g transform="translate(172 172) scale(7)" fill="none" stroke="#000000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>
+  </g>
+</svg>

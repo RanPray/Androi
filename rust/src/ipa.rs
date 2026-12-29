@@ -29,9 +29,11 @@ fn tell(s: String) { log::info!("IPA: {s}"); *NEWS.lock().unwrap() = Some(s); }
 static BUSY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn busy() -> bool { BUSY.load(std::sync::atomic::Ordering::Acquire) > 0 }
 
+/// One package at a time: they share the folder they are unpacked in.
+static ONE: Mutex<()> = Mutex::new(());
+
 /// Installs into `fw`'s iOS in the background: `file` as it was picked.
 pub fn import(file: File, fw: &'static Firmware) {
-    static ONE: Mutex<()> = Mutex::new(());
     BUSY.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     std::thread::spawn(move || {
         let one = ONE.lock();
@@ -47,6 +49,11 @@ fn install(file: &File, fw: &Firmware) -> Result<String, String> {
     let (id, name) = unpack(file, root, fw.version, &mut |n| tell(format!("Unpacking the IPA: {n}%")))?;
     if !crate::ios::running() || fw.build != crate::firmware::current().build { return Ok(format!("{name} will be there at the next start of iOS")); }
     tell(format!("Installing {name}…"));
+    answer(root, &id, &name)
+}
+
+/// What iOS says of an app from the inbox.
+fn answer(root: &Path, id: &str, name: &str) -> Result<String, String> {
     let said = root.join(INBOX).join(format!("{id}.said"));
     for _ in 0..600 { // iOS 27 looks through all its apps for it
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -54,6 +61,43 @@ fn install(file: &File, fw: &Firmware) -> Result<String, String> {
         return if s == "ok" { Ok(format!("{name} is on the Home Screen")) } else { Err(format!("{name}: {s}")) };
     }
     Ok(format!("iOS has not answered: {name} will be there at its next start"))
+}
+
+/// Where Androi Store (androstore/Store.m), an app in iOS, puts the IPAs it downloaded.
+const DROP: &str = "private/var/db/androi-store";
+const STORE: &[u8] = include_bytes!("../../androstore/Store.ipa");
+
+/// Androi Store goes into iOS once: again only when it has changed, so one that was deleted stays away until then.
+pub fn store(root: &Path, ios: &str) -> Result<(), String> {
+    let (drop, text) = (root.join(DROP), |e: std::io::Error| e.to_string());
+    let _ = std::fs::remove_dir_all(&drop); // what an earlier start left behind
+    std::fs::create_dir_all(&drop).map_err(text)?;
+    let mark = root.join("private/var/db/.androi-store");
+    if std::fs::read(&mark).is_ok_and(|b| b == STORE) { return Ok(()); }
+    let ipa = drop.join("store");
+    std::fs::write(&ipa, STORE).map_err(text)?;
+    unpack(&File::open(&ipa).map_err(text)?, root, ios, &mut |_| {})?;
+    std::fs::rename(&ipa, &mark).map_err(text)
+}
+
+/// Installs what Androi Store downloads, one after the other, for as long as `on`. Beside X.ipa, X.said is told how far it is.
+pub fn serve(root: &Path, ios: &str, on: impl Fn() -> bool) {
+    while on() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _one = ONE.lock();
+        for e in std::fs::read_dir(root.join(DROP)).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "ipa")) {
+            let ipa = e.path();
+            // Whole or not at all: iOS reads it at any time.
+            let say = |s: &str| { let new = ipa.with_extension("new"); let _ = std::fs::write(&new, s).and_then(|()| std::fs::rename(&new, ipa.with_extension("said"))); };
+            let end = File::open(&ipa).map_err(|e| e.to_string()).and_then(|f| unpack(&f, root, ios, &mut |n| say(&n.to_string())));
+            let _ = std::fs::remove_file(&ipa);
+            let end = end.and_then(|(id, name)| { answer(root, &id, &name)?; Ok(id) });
+            match end {
+                Ok(id) => { log::info!("Androi Store: {id} is in iOS"); say(&format!("ok {id}")) }
+                Err(e) => { log::warn!("Androi Store: {e}"); say(&format!("!{}", crate::i18n::tr(&e))) }
+            }
+        }
+    }
 }
 
 /// Checks the package and puts it into the inbox: the app's identifier and name. `said` hears the percent done.
@@ -304,6 +348,36 @@ pub mod tests {
         assert!(refused(&[("Payload/X.app/Info.plist", &info("org.x", "<key>MinimumOSVersion</key><string>26.0</string>"))]).contains("needs iOS 26.0"));
         assert!(refused(&[("a", b"")]).contains("no app"));
         assert!(!root.join(super::INBOX).join(".unpack").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn androi_store_goes_in_once_and_its_downloads_are_answered() {
+        let root = std::env::temp_dir().join(format!("androi-store-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (inbox, drop) = (root.join(super::INBOX), root.join(super::DROP));
+        super::store(&root, "18.7.2").unwrap();
+        std::fs::remove_dir_all(inbox.join("com.androi.store")).unwrap();
+        super::store(&root, "18.7.2").unwrap();
+        assert!(!inbox.join("com.androi.store").exists());
+
+        let plain = info("org.y", "");
+        let copy = |n: &str, files: &[(&str, &[u8])]| { std::io::copy(&mut zipped(files), &mut std::fs::File::create(drop.join(n)).unwrap()).unwrap(); };
+        copy("good.ipa", &[("Payload/X.app/Info.plist", &plain), ("Payload/X.app/X", &program(0))]);
+        copy("bad.ipa", &[("a", b"")]);
+        let said = |n: &str| std::fs::read_to_string(drop.join(n)).unwrap_or_default();
+        let on = std::sync::atomic::AtomicBool::new(true);
+        std::thread::scope(|s| {
+            s.spawn(|| super::serve(&root, "18.7.2", || on.load(std::sync::atomic::Ordering::Relaxed)));
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if inbox.join("org.y").exists() { std::fs::write(inbox.join("org.y.said"), "ok").unwrap(); }
+                if said("good.said").starts_with("ok") && said("bad.said").starts_with('!') { break; }
+            }
+            on.store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!((&said("good.said")[..], &said("bad.said")[..]), ("ok org.y", "!This IPA has no app in it"));
+        assert!(!drop.join("good.ipa").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -13,6 +13,7 @@ each other, not with a phone. PERF=<perf> also tells which code ran while the pa
 steps.txt has the frame rates and crashes from androk's log.
 """
 import array
+import atexit
 import collections
 import glob
 import gzip
@@ -916,6 +917,8 @@ def assistive_touch():
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    store = subprocess.Popen(["rust/target/release/androi-ipa", "serve", ROOT])  # what the app does for Androi Store
+    atexit.register(store.kill)
     for n in range(1, int(os.environ.get("BOOTS", "1")) + 1):
         say(f"== boot {n}")
         if n > 1:  # as the app does before every boot

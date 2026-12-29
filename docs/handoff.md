@@ -219,6 +219,16 @@ entitlements in the signature androk makes the identity (`codesign::of`, `.andro
 **FPS line** (Settings, Display; off by default): `ios.rs::meter` counts frames and `MainActivity.overlay` shows them with
 the driver's name.
 
+**Androi Store** (`androstore/`): an iOS app without a Mac: `androstore/build.sh` makes `Store.ipa`, which `ipa.rs` holds.
+`ios::ready` puts it into the inbox once for each new `Store.ipa` (`private/var/db/.androi-store` is the copy that went in), so
+older installs get it with an APK and one that was deleted stays away. It reads AltStore sources, downloads an IPA to
+`/private/var/db/androi-store/X.ipa`, and `ipa::serve` unpacks it and answers in `X.said`: a percentage, `ok <identifier>` or
+`!<why not>`. Its texts are in `strings.json`, in the languages of Androi, and follow iOS's. After a change: `build.sh`, commit `Store.ipa`.
+Sources that spread cracked or modified paid apps are not among its first servers; anyone can add a source.
+
+**Live Photos**: `IrisSupported` in the photo formats, and hooks in `AndroiCamera.m` that keep the pictures before the shutter
+uncompressed, because Apple's JPEG hardware is missing. In CI: a JPG and a MOV of 3 s, and Photos shows LIVE.
+
 **Camera** (`androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs`): CMCapture looks for the IOKit
 classes AppleH16CamIn, H13, H10, H9, H6 and loads the plug-in of the first one that exists. `H10ISP.mediacapture` is in
 the shared cache, so androk publishes AppleH16CamIn and `H16ISP.mediacapture` is ours. It reads the capture profile (the

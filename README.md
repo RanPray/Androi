@@ -88,6 +88,7 @@ Helio G99. Other phones can differ: see [Chips](#chips).
 | ✅ | **Your photo as wallpaper** | Lock Screen and Home Screen |
 | ✅ | **Animated wallpapers** | `.tendies` files, searched for in Androi or your own |
 | ✅ | **Import IPA** | Apps that are not encrypted, such as open source ones |
+| 🟡 | **Androi Store** | New: an app in iOS that searches AltStore sources and installs what you download, in 15 languages |
 | ✅ | **Sileo and tweaks** | With the rootless bootstrap and ElleKit |
 | ✅ | **Files** | With new folders |
 | ✅ | **Languages** | Androi in 15, iOS in 39. Both follow the phone's, or your choice in Settings |
@@ -276,6 +277,7 @@ Parts and works Androi includes or builds on:
 | The sound driver, its records and the volume link | `androaudio/`, `androk/src/audio.rs`, `rust/src/sound.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/audio/`, `kernel/hostlink.cpp`, `VolumeLink` |
 | The network iOS sees (NECP answers, interface and route calls, DNS through Android, the lease for configd) and the Wi-Fi card for wifid | `androk/src/net.rs`, `config.rs`, `wifi.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/bsd_net.cpp`, `bsd_if.cpp`, `wifi.cpp`, `tools/fwprep/wifi.go` |
 | IPA import: what an app needs to be registered with iOS | `rust/src/ipa.rs`, `rust/guest/lsrebuild.c` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `Installer`, `IpaPayload`, `guest/installer/` |
+| Androi Store: the format of its servers' lists | `androstore/` (GPL-3.0; the icon has Lucide's `download`, ISC) | [AltStore](https://faq.altstore.io/developers/make-a-source) defined it; no code of AltStore's is used. The servers and their apps belong to their makers |
 | The camera: iOS's camera plug-in, the capture profile, the phone's lenses | `androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/camera/`, `tools/fwprep/camera.go`, `CameraLink` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |

@@ -91,6 +91,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
+    if let Err(e) = crate::ipa::store(root, &version(root)) { prep_log(&format!("Androi Store: not installed ({e})")); }
     reset_timezone(root)
 }
 
@@ -186,6 +187,7 @@ pub fn boot(androk: PathBuf) {
                     mine = Some(c.id() as i32);
                     BEFORE.store(FRAMES.load(Relaxed), Relaxed);
                     *CHILD.lock().unwrap() = mine;
+                    if args.iter().any(|a| a == "/sbin/launchd") { let root = root.clone(); std::thread::spawn(move || crate::ipa::serve(&root, &version(&root), running)); }
                     let err = c.stderr.take();
                     let t = std::thread::spawn(move || if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { line(&l); } });
                     if let Some(o) = c.stdout.take() { for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { line(&l); } }
@@ -268,9 +270,11 @@ pub fn remove_passcode() -> bool { std::fs::remove_file(passcode()).is_ok() }
 /// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
 /// shortcut: labels the system disabled itself are replaced; merge them if one matters.
 /// The build number of the iOS in `root`.
-fn build(root: &std::path::Path) -> String {
-    plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()
-        .and_then(|v| Some(v.as_dictionary()?.get("ProductBuildVersion")?.as_string()?.to_owned())).unwrap_or_else(|| "22H124".into())
+fn build(root: &std::path::Path) -> String { system(root, "ProductBuildVersion").unwrap_or_else(|| "22H124".into()) }
+pub fn version(root: &std::path::Path) -> String { system(root, "ProductVersion").unwrap_or_else(|| "18.7.2".into()) }
+fn system(root: &std::path::Path, key: &str) -> Option<String> {
+    let v = plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()?;
+    Some(v.as_dictionary()?.get(key)?.as_string()?.to_owned())
 }
 
 /// What a phone looks like after its first-boot setup (after iDroid's fwprep data.go, GPL-3.0):

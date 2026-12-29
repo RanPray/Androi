@@ -14,6 +14,7 @@ fn main() {
         let end = androi::tendies::install(&std::fs::File::open(&a[2]).expect("the wallpaper"), a[3].as_ref());
         return println!("{}", end.expect("a good wallpaper").1.join("\n"));
     }
+    if a[1] == "serve" { return androi::ipa::serve(a[2].as_ref(), "18.7.2", || true); } // root: Androi's side of Androi Store
     let f = std::fs::File::open(&a[1]).expect("the IPA");
     match androi::ipa::unpack(&f, a[2].as_ref(), "18.7.2", &mut |_| {}) {
         Ok((id, name)) => println!("{id} {name}"),
