@@ -258,8 +258,12 @@ const HOME: u32 = 0x0C | 0x40 << 16;
 /// iDroid's kernel/iokit.cpp (button_method).
 const HOME_DEVICE: [u8; 25] = [0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x09, 0x40, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x75, 0x07,
     0x95, 0x01, 0x81, 0x01, 0xc0];
-/// Whether a program's HID device (IOHIDResource) is one whose reports `user_home` reads.
-pub fn is_home(descriptor: &[u8]) -> bool { descriptor == HOME_DEVICE }
+/// The same in the XML that iOS 18 sends.
+const HOME_XML: &[u8] = b"<key>ReportDescriptor</key><data>BQwJAaEBCUAVACUBdQGVAYECdQeVAYEBwA==</data>";
+/// Whether a program's HID device (IOHIDResource), of these properties, is one whose reports `user_home` reads.
+pub fn is_home(descriptor: Option<&[u8]>, raw: &[u8]) -> bool {
+    descriptor.map_or_else(|| raw.windows(HOME_XML.len()).any(|w| w == HOME_XML), |d| d == HOME_DEVICE)
+}
 /// A report of that device: the process with the panel hears of it and tells backboardd's queue.
 pub fn user_home(down: bool) {
     let m = crate::ipc::motion();
@@ -366,6 +370,12 @@ mod tests {
         let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         assert_eq!((b.len(), w(24), w(28), w(32), w(44), w(52)), (MOTION, 1, 88, 1, 0x0005_FF0C, 60));
         assert_eq!((b[56], b[58], f32::from_le_bytes(b[68..72].try_into().unwrap()), f32::from_le_bytes(b[104..108].try_into().unwrap())), (3, 1, 1.0, 10.0));
+    }
+
+    #[test]
+    fn assistive_touchs_home_button_is_known() {
+        assert!(is_home(Some(&HOME_DEVICE), b"") && is_home(None, &[b"<dict>", HOME_XML, b"</dict>"].concat()));
+        assert!(!is_home(Some(b"\x05\x0d"), b"") && !is_home(None, b"<dict><key>ReportDescriptor</key><data>BQ0=</data></dict>"));
     }
 
     #[test]

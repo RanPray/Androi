@@ -772,13 +772,11 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
         ("IOHIDEventDriver", 0..=2) if conn_type == crate::hid::FAST => if sel == 2 { crate::hid::fast_copy() },
         // A program's own HID device: create, terminate, a report, register.
         ("IOHIDResource", 0) => {
-            let device = matching(&inband);
-            match device.as_ref().and_then(|p| p.get("ReportDescriptor")) {
-                Some(V::Data(d)) if crate::hid::is_home(d) => {}
-                other => {
-                    log(&format!("androk: a HID device not known: {}", device.as_ref().filter(|_| other.is_some()).map_or(String::from_utf8_lossy(&inband).chars().take(600).collect(), describe)));
-                    return Out::err(UNSUPPORTED);
-                }
+            let device = unserialize(&inband);
+            let descriptor = device.as_ref().and_then(|p| p.get("ReportDescriptor")).map(|d| if let V::Data(d) = d { d.as_slice() } else { &[] });
+            if !crate::hid::is_home(descriptor, &inband) {
+                log(&format!("androk: a HID device not known: {}", device.as_ref().map_or_else(|| String::from_utf8_lossy(&inband).chars().take(600).collect(), describe)));
+                return Out::err(UNSUPPORTED);
             }
         }
         ("IOHIDResource", 1) => crate::hid::user_home(false),

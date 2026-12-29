@@ -348,13 +348,14 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
     `the translator refused the feature Lowering(Access), needing NotImplemented, cause HandleUse`, then `ZINK: vkEndCommandBuffer failed
     (VK_ERROR_INVALID_SHADER_NV)`; the screen stays black after boot (`ready` at 124 s). KosmicKrisp prints its shaders so
     (`nir_to_msl.c`): a descriptor set's address read from a buffer, an offset added, `*(constant texture2d<float>*)address`, and a
-    sampler by index out of a table. metal2vulkan took a texture only from a member it knew. AIR written by hand in that form gave the
-    same refusal, and behind it a second one (`NestedAddress`). Now the 8 bytes at a computed address are the texture's resource ID.
-    Test: `every_device_samples_textures_at_addresses_the_kernel_computes`, right pictures on lavapipe. The phone's own shaders were not
+    sampler by index out of a table. metal2vulkan took a texture only from a member it knew. Eleven fragment shaders in that form, compiled by Apple's compiler
+    (`tools/kkmsl/`), all gave the same refusal before and none after, for five GPU profiles; behind it was a second one
+    (`NestedAddress`). Now the 8 bytes at a computed address are the texture's resource ID. Test:
+    `every_device_samples_textures_at_addresses_the_kernel_computes`, right pictures on lavapipe. The phone's own shaders were not
     seen, so another form may still be refused: this branch keeps refused shaders (`REIMS_VGPU_REFUSED_AIR_DIR`), and Share logs puts
     them in the ZIP under `refused-air/`. They are the guest's own programs: do not commit them, and do not take this switch to `main`.
   - `tools/kkmsl/` has that form in Metal source; `.github/workflows/kk-msl.yml` compiles it with Apple's compiler when either changes
-    (artifact `kk-air-*`). Not for `main`.
+    (artifact `kk-air-*`; the arm64 Mac runners were not to be had on 29 Dec, the Intel ones were). Not for `main`.
   - To run metal2vulkan's tests on Linux: `llvm-as` 21 (18 cannot read the fixtures), and for those that draw
     `RUSTFLAGS="--cfg m2v_cpu_icd"` with lavapipe and the Khronos validation layer.
   - The App Store work the owner dropped has been reverted off `andarium` too, so the branch is only the Andarium experiment, as
