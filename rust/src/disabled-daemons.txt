@@ -143,3 +143,14 @@ com.apple.assetsd.nebulad
 # Androi's own: it ends right after it starts, and launchd restarts it for ever.
 # shortcut: spaceattributiond needs APFS fsctls (iPhone Storage); add them to androk, then remove it.
 com.apple.spaceattributiond
+# Find My: searchpartyd was a top CPU user on iOS 27.3 (starving backboardd so the App Store
+# rendered for ever); it serves offline-finding beacons we have no use for. Safe per iDroid.
+com.apple.icloud.searchpartyd
+com.apple.searchpartyd
+com.apple.icloud.searchpartyuseragent
+com.apple.findmy.findmylocated
+com.apple.icloud.findmydeviced
+# Networking diagnostics (symptomsd-darwin/-diag/.helper are already off); this variant too.
+com.apple.symptomsd.distributed
+# Ad identifier: nothing here shows ads.
+com.apple.adid
