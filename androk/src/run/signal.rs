@@ -5,6 +5,7 @@
 use super::{fast::Regs, thread, vm};
 use crate::{darwin, shm};
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU32, Ordering::{Relaxed, SeqCst}};
 
 /// What sigaction takes: the handler (0 the default, 1 none), _sigtramp, the signals blocked meanwhile, SA_* flags.
@@ -42,7 +43,7 @@ thread_local! {
 
 type Answer = Result<(u64, u64), i32>;
 
-pub fn still() -> Option<impl Sized> { ACTIONS.try_lock().ok() }
+pub fn still() -> Option<impl Sized> { Some((ACTIONS.try_lock().ok()?, ALARM.try_lock().ok()?)) }
 /// In a fork's child: what was sent to its parent is not for it.
 pub fn alone(s: &thread::Stop) { PENDING.store(0, Relaxed); s.signals.pending.store(0, Relaxed); }
 
@@ -140,6 +141,60 @@ pub fn send(port: Option<u32>, sig: u64) -> Answer {
         None => { PENDING.fetch_or(bit, SeqCst); SENT.fetch_add(1, SeqCst); shm::wake_all(&SENT); }
     }
     Ok((0, 0))
+}
+
+/// setitimer's real timer: whose process, when it goes off next, and every how long after that (0: once).
+static ALARM: std::sync::Mutex<(i32, Option<Instant>, Duration)> = std::sync::Mutex::new((0, None, Duration::ZERO));
+static ALARM_SET: std::sync::Condvar = std::sync::Condvar::new();
+
+/// setitimer(which, new, old) and, without a new one, getitimer: SIGALRM to the process. Linux in Andarium lives by it until all its CPUs run.
+/// The host's own timer would take any of its threads, ours too, so one of ours keeps the time and `send` finds the thread.
+pub fn timer(which: u64, new: u64, old: u64) -> Answer {
+    if which != 0 {
+        if which > 2 { return Err(22); }
+        super::log(&format!("androk: setitimer {which} counts CPU time: never goes off"));
+        if old != 0 { unsafe { (old as *mut [u64; 4]).write_unaligned([0; 4]) }; }
+        return Ok((0, 0));
+    }
+    let mut t = ALARM.lock().unwrap();
+    let pid = unsafe { libc::getpid() };
+    let started = t.0 == pid;
+    if !started { *t = (pid, None, Duration::ZERO); } // a fork's child has no timer
+    let was = [t.2, t.1.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()).max(Duration::from_micros(1)))];
+    if new != 0 {
+        // Interval and value: seconds, then microseconds in 32 bits.
+        let v = unsafe { (new as *const [(i64, i32); 2]).read_unaligned() };
+        if v.iter().any(|v| !(0..=100_000_000).contains(&v.0) || !(0..1_000_000).contains(&v.1)) {
+            if !started { t.0 = 0; }
+            return Err(22);
+        }
+        let [every, first] = v.map(|v| Duration::new(v.0 as u64, v.1 as u32 * 1000));
+        (t.1, t.2) = ((!first.is_zero()).then(|| Instant::now() + first), every);
+    }
+    if !started { std::thread::spawn(alarms); }
+    drop(t);
+    ALARM_SET.notify_one();
+    if old != 0 { unsafe { (old as *mut [(i64, i64); 2]).write_unaligned(was.map(|d| (d.as_secs() as i64, d.subsec_micros() as i64))) }; }
+    Ok((0, 0))
+}
+
+fn alarms() {
+    thread::helper();
+    let mut t = ALARM.lock().unwrap();
+    loop {
+        let now = Instant::now();
+        match t.1 {
+            None => t = ALARM_SET.wait(t).unwrap(),
+            Some(at) if at > now => t = ALARM_SET.wait_timeout(t, at - now).unwrap().0,
+            Some(at) => {
+                // Late ones are not made up for, as on XNU.
+                t.1 = (!t.2.is_zero()).then(|| (at + t.2).max(now));
+                drop(t);
+                let _ = send(None, 14);
+                t = ALARM.lock().unwrap();
+            }
+        }
+    }
 }
 
 /// Gets a thread to look: it may be in guest code, in a call that waits, or, for a moment, between the two, where it sees
@@ -367,6 +422,25 @@ mod tests {
         back(r);
         assert_eq!((r.pc, r.sp, r.pstate, r.regs[0], r.regs[30]), (0x1_8000_1238, page + 0x1800, 0x6000_0000, 100, 130));
         assert!((0..512).all(|i| unsafe { *v(i) } == i as u8));
+    }
+
+    #[test]
+    fn a_timer_goes_off_again_and_again() {
+        let set = |v: [(i64, i64); 2], old: u64| timer(0, &v as *const _ as u64, old);
+        // Ignored: a guest's thread that another test left may take it.
+        action(14, &Action { handler: 1, ..DEFAULT } as *const Action as u64, 0).unwrap();
+        let sent = SENT.load(SeqCst);
+        assert_eq!(set([(0, 2000), (0, 1000)], 0), Ok((0, 0)));
+        let since = Instant::now();
+        while SENT.load(SeqCst).wrapping_sub(sent) < 3 {
+            assert!(since.elapsed().as_secs() < 10, "no signal");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut old = [(9i64, 9i64); 2];
+        assert_eq!(set([(0, 0); 2], old.as_mut_ptr() as u64), Ok((0, 0)));
+        assert!(old[0] == (0, 2000) && old[1].0 == 0 && (1..=2000).contains(&old[1].1), "{old:?}");
+        assert_eq!((timer(0, 0, old.as_mut_ptr() as u64), old), (Ok((0, 0)), [(0, 0); 2]));
+        assert_eq!(set([(0, 0), (0, 1_000_000)], 0), Err(22));
     }
 
     #[test]

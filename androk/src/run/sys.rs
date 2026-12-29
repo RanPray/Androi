@@ -756,6 +756,13 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
             None => 15, // KERN_INVALID_NAME
         },
+        90 => loop { // mach_wait_until(deadline): KERN_ABORTED when a signal ends it
+            let left = a[0].saturating_sub(super::commpage::absolute_time());
+            if left == 0 { break OK; }
+            if super::signal::waiting() { break 14; }
+            let ns = (left as u128 * 125 / 3).min(3_600_000_000_000) as i64;
+            unsafe { libc::nanosleep(&libc::timespec { tv_sec: ns / 1_000_000_000, tv_nsec: ns % 1_000_000_000 }, std::ptr::null_mut()) };
+        },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
         88 => 46, // exclaves_ctl: KERN_NOT_SUPPORTED, as on a device without exclaves (the XR's A12)
         40 => { // mach_port_get_attributes(task, name, flavor, info, *count)
@@ -1502,6 +1509,8 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             _ => ok(0),
         },
         46 => super::signal::action(a[0], a[1], a[2]),
+        83 => super::signal::timer(a[0], a[1], a[2]),
+        86 => if a[1] == 0 { Err(EFAULT) } else { super::signal::timer(a[0], 0, a[1]) },
         48 | 329 => super::signal::mask(a[0], a[1], a[2]),
         330 | 422 => super::signal::wait(a[0], a[1]),
         331 => ok(0), // __disable_threadsignal
