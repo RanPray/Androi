@@ -344,17 +344,25 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - **Barycentrics are done (`f1fe083`, confirmed by the phone log of build f1fe083, 29 Dec 15:26).** Turnip has no
     `VK_KHR_fragment_shader_barycentric`, which refused 69 pipelines. The weights now read zero: KosmicKrisp reads them only so that
     Metal does not merge triangles (`msl_disable_triangle_merge`). No Barycentrics refusal is left in that log.
-  - **The stop now: another refusal, and the screen stays black after boot (`ready` at 124 s).**
-    `the translator refused the feature Lowering(Access), needing NotImplemented, cause HandleUse`, vertex `e51a1e22f61903a4.metallib`,
-    fragment `32cea7464c62c01c.metallib`; then `MESA: error: ZINK: vkEndCommandBuffer failed (VK_ERROR_INVALID_SHADER_NV)`: one
-    refused pipeline loses its whole command buffer. `HandleUse` (metal2vulkan `lower/access/handle.rs`) is a texture or sampler
-    handle used in a form it has no model for. The log does not say which. This branch therefore keeps the refused shaders
-    (`REIMS_VGPU_REFUSED_AIR_DIR`), and Share logs puts them in the ZIP under `refused-air/`. Next: read them, add that form.
-    They are the guest's own programs: do not commit them, and do not take this switch to `main`.
+  - **The next refusal, `HandleUse`, has a fix that no phone has tried (29 Dec).** The same log's 63 refused pipelines:
+    `the translator refused the feature Lowering(Access), needing NotImplemented, cause HandleUse`, then `ZINK: vkEndCommandBuffer failed
+    (VK_ERROR_INVALID_SHADER_NV)`; the screen stays black after boot (`ready` at 124 s). KosmicKrisp prints its shaders so
+    (`nir_to_msl.c`): a descriptor set's address read from a buffer, an offset added, `*(constant texture2d<float>*)address`, and a
+    sampler by index out of a table. metal2vulkan took a texture only from a member it knew. AIR written by hand in that form gave the
+    same refusal, and behind it a second one (`NestedAddress`). Now the 8 bytes at a computed address are the texture's resource ID.
+    Test: `every_device_samples_textures_at_addresses_the_kernel_computes`, right pictures on lavapipe. The phone's own shaders were not
+    seen, so another form may still be refused: this branch keeps refused shaders (`REIMS_VGPU_REFUSED_AIR_DIR`), and Share logs puts
+    them in the ZIP under `refused-air/`. They are the guest's own programs: do not commit them, and do not take this switch to `main`.
+  - `tools/kkmsl/` has that form in Metal source; `.github/workflows/kk-msl.yml` compiles it with Apple's compiler when either changes
+    (artifact `kk-air-*`). Not for `main`.
   - To run metal2vulkan's tests on Linux: `llvm-as` 21 (18 cannot read the fixtures), and for those that draw
     `RUSTFLAGS="--cfg m2v_cpu_icd"` with lavapipe and the Khronos validation layer.
   - The App Store work the owner dropped has been reverted off `andarium` too, so the branch is only the Andarium experiment, as
     `androk-dev` is.
+- **AssistiveTouch's Home button (29 Dec; on `andarium`).** `assistivetouchd` makes a HID device of its own for it, and there was no
+  `IOHIDResource` ("Could not create _homeButtonUserDevice" in CI's log). `iokit.rs` and `hid.rs` have it now, after iDroid; a device with
+  another report descriptor is refused and logged ("a HID device not known"). To see it in CI: run "Build APK" on `andarium` with `do`
+  steps whose names hold "assist", which turns AssistiveTouch on. Its rotation and screen recording were not looked into.
 - **Issue #19, Chrome ends at its start (29 Dec; on `andarium`, no phone has tried it).** Chromium's `WaitableEvent` asks its port with
   `mach_port_peek` (MIG 3209) whether it is signalled and ends the program (`MACH_CHECK`, a SIGTRAP) at any answer but success or
   `KERN_FAILURE`; androk had no such call. It has now, and `machdep.virtual_address_size` (39). The issue's other crashes (signal 11 at
