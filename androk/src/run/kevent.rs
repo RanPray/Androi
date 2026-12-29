@@ -66,6 +66,7 @@ struct Knote {
     period: Option<Duration>,
     exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
     pidfd: Option<std::os::fd::OwnedFd>, // EVFILT_PROC: readable once the process has exited
+    edge: Option<std::os::fd::OwnedFd>, // READ and WRITE with EV_CLEAR: readable once something new came (edge)
     revents: i16, // what poll last said of its descriptor (refresh)
     sock: (u32, u32), // EVFILT_SOCK: what the socket has come to, and what of it was told
     file: Option<File>, // EVFILT_VNODE
@@ -286,8 +287,28 @@ fn sleep(seen: u32, (mut fds, most): Wait) {
     if fds.last().is_some_and(|p| p.revents & libc::POLLNVAL == 0) { SPARE.lock().unwrap().push(me); }
 }
 
+/// EV_CLEAR on a descriptor tells of each thing that comes to it once, whether it was read or not, which poll cannot: an
+/// epoll of its own does. Andarium's Linux asks until nothing is left, and never got to an end. None: epoll takes no files.
+fn edge(e: &Ev) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let ep = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if ep < 0 { return None; }
+    // Out of the way of the guest's own numbers.
+    let (ep, up) = unsafe { (OwnedFd::from_raw_fd(ep), libc::fcntl(ep, libc::F_DUPFD_CLOEXEC, 4096)) };
+    let ep = if up < 0 { ep } else { unsafe { OwnedFd::from_raw_fd(up) } };
+    let events = if e.filter == READ { libc::EPOLLIN | libc::EPOLLRDHUP } else { libc::EPOLLOUT } | libc::EPOLLET;
+    let mut ev = libc::epoll_event { events: events as u32, u64: 0 };
+    (unsafe { libc::epoll_ctl(ep.as_raw_fd(), libc::EPOLL_CTL_ADD, e.ident as i32, &mut ev) } == 0).then_some(ep)
+}
+
 /// The descriptor a knote waits for.
 fn pollfd(k: &Knote) -> Option<libc::pollfd> {
+    use std::os::fd::AsRawFd;
+    let p = source(k)?;
+    Some(k.edge.as_ref().map_or(p, |e| libc::pollfd { fd: e.as_raw_fd(), events: libc::POLLIN, revents: 0 }))
+}
+/// The one it is about.
+fn source(k: &Knote) -> Option<libc::pollfd> {
     use std::os::fd::AsRawFd;
     let (fd, events) = match k.ev.filter {
         // Linux calls a stream socket that never connected nor listened writable and hung up.
@@ -367,7 +388,19 @@ fn refresh(s: &mut State, kqs: &[i64]) {
     let mut told = false;
     for ((kq, i), p) in at.into_iter().zip(fds) {
         let Some(k) = s.kqs.get_mut(&kq).map(|l| &mut l[i]) else { continue };
-        k.revents = p.revents;
+        k.revents = match &k.edge {
+            None => p.revents,
+            Some(e) => {
+                use std::os::fd::AsRawFd;
+                let mut ev = libc::epoll_event { events: 0, u64: 0 };
+                let new = p.revents != 0 && unsafe { libc::epoll_wait(e.as_raw_fd(), &mut ev, 1, 0) } > 0;
+                // Something new, or not told yet; and still there.
+                match source(k).filter(|_| new || k.revents != 0) {
+                    Some(mut p) => { unsafe { libc::poll(&mut p, 1, 0) }; p.revents }
+                    None => 0,
+                }
+            }
+        };
         if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents); }
         told |= k.ev.filter == VNODE && p.revents != 0;
     }
@@ -572,7 +605,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
     };
@@ -612,7 +645,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             // Only the stored flags lose the control bits: NOTE_TRIGGER in the adding change fires below.
             let ev = if e.filter == USER { Ev { fflags: e.fflags & 0x00ff_ffff, ..e } } else { e };
             s.next += 1;
-            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
+            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -646,6 +679,8 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
         }
     }
     if k.file.is_none() { k.file = file; }
+    // Made anew by each EV_ADD, which tells again of what is there.
+    if matches!(e.filter, READ | WRITE) && e.flags & EV_ADD != 0 { k.edge = if e.flags & EV_CLEAR != 0 { edge(&e) } else { None }; k.revents = 0; }
     if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC, SOCK, VNODE].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
@@ -763,6 +798,7 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
     if f & EV_CLEAR != 0 || k.ev.filter == USER || k.ev.filter == WORKLOOP { k.triggered = false; }
     if let (true, Some(f)) = (f & EV_CLEAR != 0, &mut k.file) { f.news = 0; }
+    if k.edge.is_some() { k.revents = 0; }
     false
 }
 
@@ -1212,6 +1248,34 @@ mod workloop_tests {
 
     /// Network.framework's knote on a TCP socket: nothing before the connect, then each state once.
     #[test]
+    fn a_descriptor_with_ev_clear_tells_each_arrival_once() {
+        use std::{io::{Read, Write}, os::fd::AsRawFd};
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut s = State::default();
+        let add = |s: &mut State, filter| assert_eq!(change(s, 9, Ev { ident: a.as_raw_fd() as u64, filter, flags: EV_ADD | EV_CLEAR, ..Ev::default() }), 0);
+        add(&mut s, READ);
+        add(&mut s, WRITE);
+        let got = |s: &mut State| collect(s, 9, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.filter, if e.filter == READ { e.data } else { 0 })).collect::<Vec<_>>();
+        assert_eq!(got(&mut s), [(WRITE, 0)]);
+        assert!(got(&mut s).is_empty()); // still writable, and told
+        b.write_all(b"four").unwrap();
+        assert_eq!(got(&mut s), [(READ, 4)]);
+        assert!(got(&mut s).is_empty()); // not read, and told
+        b.write_all(b"two").unwrap();
+        assert_eq!(got(&mut s), [(READ, 7)]);
+        b.write_all(b"x").unwrap();
+        (&a).read_exact(&mut [0; 8]).unwrap();
+        assert!(got(&mut s).is_empty()); // came, and is gone
+        b.write_all(b"y").unwrap();
+        got(&mut s);
+        add(&mut s, READ);
+        assert_eq!(got(&mut s), [(READ, 1)]); // added again: told again
+        drop(b);
+        assert_eq!(got(&mut s), [(READ, 1), (WRITE, 0)]);
+        a.flush().unwrap();
+    }
+
+    #[test]
     fn a_socket_tells_each_state_once() {
         use std::io::Write;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1276,7 +1340,7 @@ mod workloop_tests {
     #[test]
     fn close_drops_the_descriptors_knotes_only() {
         let mut s = State::default();
-        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None };
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None };
         s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
         drop_fd(&mut s, 5);
         assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);
