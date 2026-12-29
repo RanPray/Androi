@@ -6,10 +6,10 @@ Subject: [PATCH] The Metal 4 API over Metal 3, for the programs that need it
 ---
  guest/bundle/src/RgfxBuffer.mm                |    5 +-
  guest/bundle/src/RgfxMetal4.h                 |   48 +
- guest/bundle/src/RgfxMetal4.mm                | 1321 +++++++++++++++++
+ guest/bundle/src/RgfxMetal4.mm                | 1330 +++++++++++++++++
  .../bundle/src/RgfxMetalDevice+Unsupported.mm |   17 +
  guest/bundle/src/RgfxMetalDevice.mm           |    3 +
- 5 files changed, 1393 insertions(+), 1 deletion(-)
+ 5 files changed, 1402 insertions(+), 1 deletion(-)
  create mode 100644 guest/bundle/src/RgfxMetal4.h
  create mode 100644 guest/bundle/src/RgfxMetal4.mm
 
@@ -100,10 +100,10 @@ index 0000000000000000000000000000000000000000..638af1650defc8df06e1c2e627d1ff23
 +#endif // RGFX_METAL4_H_
 diff --git a/guest/bundle/src/RgfxMetal4.mm b/guest/bundle/src/RgfxMetal4.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..a0b4edc66021e6072041ae1d3433656852ed7c78
+index 0000000000000000000000000000000000000000..19e4994d721d463c88bcc756e349e83c31736530
 --- /dev/null
 +++ b/guest/bundle/src/RgfxMetal4.mm
-@@ -0,0 +1,1321 @@
+@@ -0,0 +1,1330 @@
 +// The Metal 4 API over Metal 3 (RgfxMetal4.h).
 +//
 +// What differs, and what is done about it:
@@ -134,6 +134,13 @@ index 0000000000000000000000000000000000000000..a0b4edc66021e6072041ae1d34336568
 +#pragma clang diagnostic ignored "-Wprotocol"
 +#pragma clang diagnostic ignored "-Wincomplete-implementation"
 +#pragma clang diagnostic ignored "-Wobjc-protocol-property-synthesis"
++
++// To stderr as well: Androi keeps what this program prints, not its os_log.
++#define rgfxLogLine(...) \
++	do { \
++		rgfxLogLine(__VA_ARGS__); \
++		fprintf(stderr, "%s\n", [NSString stringWithFormat:__VA_ARGS__].UTF8String); \
++	} while (0)
 +
 +// --- who gets it ------------------------------------------------------------------------------
 +
@@ -450,7 +457,8 @@ index 0000000000000000000000000000000000000000..a0b4edc66021e6072041ae1d34336568
 +		said = said ?: refusal(@"a compute pipeline without a function");
 +	} else {
 +		MTLComputePipelineDescriptor *to = [MTLComputePipelineDescriptor new];
-+		to.label = from.label;
++		if (from.label != nil) // Metal ends the program over a nil label
++			to.label = from.label;
 +		to.computeFunction = function;
 +		to.maxTotalThreadsPerThreadgroup = from.maxTotalThreadsPerThreadgroup;
 +		to.threadGroupSizeIsMultipleOfThreadExecutionWidth = from.threadGroupSizeIsMultipleOfThreadExecutionWidth;
@@ -488,7 +496,8 @@ index 0000000000000000000000000000000000000000..a0b4edc66021e6072041ae1d34336568
 +		said = said ?: refusal(@"a render pipeline without a vertex function");
 +	if (vertex != nil) {
 +		MTLRenderPipelineDescriptor *to = [MTLRenderPipelineDescriptor new];
-+		to.label = from.label;
++		if (from.label != nil) // Metal ends the program over a nil label
++			to.label = from.label;
 +		to.vertexFunction = vertex;
 +		to.fragmentFunction = functionOf(from.fragmentFunctionDescriptor, &said);
 +		to.vertexDescriptor = from.vertexDescriptor;
