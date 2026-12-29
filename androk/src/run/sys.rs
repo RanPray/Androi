@@ -169,7 +169,10 @@ fn put<T: Copy>(a: u64, v: T) -> Result<(), i32> {
     Ok(())
 }
 fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
-    let p = fs().host(cstr(a)?, follow)?;
+    let g = cstr(a)?;
+    // Our video encoder ends no session it refused, and Andarium tries sizes until one is refused: it sees none.
+    if unsafe { super::ANDARIUM } && g.windows(19).any(|w| w == b"/VideoEncoders/Slim") { return Err(darwin::ENOENT); }
+    let p = fs().host(g, follow)?;
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
 use crate::ipc;
@@ -953,7 +956,7 @@ fn mmap(a: [u64; 8]) -> R {
     let len = vm::round(len);
     let fixed = flags & 0x10 != 0;
     if fixed && !vm::inside(addr, len) { return Err(EINVAL); }
-    let at = vm::place(addr, len, vm::PAGE, if fixed { 0x4000 } else { 1 }).ok_or(12)?;
+    let at = if fixed { vm::place(addr, len, vm::PAGE, 0x4000) } else { vm::at_hint(addr, len) }.ok_or(12)?;
     let anon = flags & 0x1000 != 0;
     // MAP_JIT (0x800) is shared memory: JavaScriptCore writes its code at a second address (vm::share), and
     // of private memory that can execute it got a copy, so Safari's pages ran into empty code.
@@ -1378,7 +1381,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 if ours || super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(a[2]);
             }
-            if fd < 3 && unsafe { super::PRINTS } { printed(fd, bytes(a[1], a[2])); }
+            if fd < 3 && unsafe { super::ANDARIUM } { printed(fd, bytes(a[1], a[2])); }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
@@ -1752,7 +1755,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(iov.iter().map(|v| v.iov_len as u64).sum());
             }
-            if fd < 3 && unsafe { super::PRINTS } {
+            if fd < 3 && unsafe { super::ANDARIUM } {
                 for v in unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) } { printed(fd, bytes(v.iov_base as u64, v.iov_len as u64)); }
             }
             host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)
@@ -1847,7 +1850,9 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         302 => { super::mutex::drop(a[0]); ok(0) }
         305 => { // cvwait(cv, lsgen, ugen, mutex, mugen, flags, sec, nsec): sleeps on U while it is ugen
             let u = cv_useq(a[0]);
-            let ts = libc::timespec { tv_sec: a[6] as i64, tv_nsec: a[7] as i32 as i64 };
+            // Andarium tries the phone's video encoder before its machine starts, and gives it 300 s; it goes on without.
+            let sec = if unsafe { super::ANDARIUM } && matches!(a[6], 298..=300) { 3 } else { a[6] };
+            let ts = libc::timespec { tv_sec: sec as i64, tv_nsec: a[7] as i32 as i64 };
             if a[3] != 0 { super::mutex::drop(a[3]); } // the kernel hands a contended mutex on first
             let r = unsafe { libc::syscall(libc::SYS_futex, u, libc::FUTEX_WAIT, a[2] as u32, if a[6] != 0 || a[7] != 0 { &ts as *const _ } else { std::ptr::null() }, 0, 0) };
             if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ETIMEDOUT) { return Err(60); }

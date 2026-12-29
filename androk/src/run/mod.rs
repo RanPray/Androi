@@ -31,8 +31,8 @@ pub static mut OSLOG: bool = false;
 static mut OSLOG_DEBUG: bool = false;
 /// Of the debug lines only those that tell why nothing is loaded or played.
 static mut OSLOG_TOLD: bool = false;
-/// What this program writes to its standard output and error goes into the log too (sys.rs `printed`).
-pub static mut PRINTS: bool = false;
+/// This is Andarium: what it prints goes into the log too (sys.rs `printed`), and it needs a few things of its own.
+pub static mut ANDARIUM: bool = false;
 /// Whether a line of os_log goes into the log.
 pub fn told(line: &str) -> bool {
     static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
@@ -108,7 +108,7 @@ const X1_ROOM: u64 = 1 << 20;
 
 /// The code of a library for the A20 that dyld has mapped: the longer pieces go where memory is free, which is near.
 pub fn x1_library(code: &[(u64, u64)]) -> Result<(), String> {
-    let at = vm::alloc(X1_ROOM, vm::PAGE).ok_or("no room for the A20's instructions")?;
+    let at = vm::alloc_near(X1_ROOM, code.first().map_or(0, |c| c.0)).ok_or("no room for the A20's instructions")?;
     let end = x1_rewrite(code, at);
     let from = *end.as_ref().unwrap_or(&at);
     vm::release(from, at + X1_ROOM - from);
@@ -504,7 +504,8 @@ pub fn run(o: Options) -> Result<(), String> {
         let logged = std::env::var("ANDROK_OSLOG_FOR").unwrap_or_default();
         let named = |x: &str| !x.is_empty() && o.argv.first().is_some_and(|p| p.contains(x));
         OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches(['+', '~'])));
-        PRINTS = named("/Andarium.app/");
+        ANDARIUM = named("/Andarium.app/");
+        if ANDARIUM { crate::ipc::VM_HELD = vm::held; }
         OSLOG_TOLD = !t && logged.split(',').filter_map(|x| x.strip_prefix('~')).any(named);
         OSLOG_DEBUG = OSLOG_TOLD || logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
         // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on:

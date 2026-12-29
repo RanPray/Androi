@@ -16,6 +16,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     (p != libc::MAP_FAILED).then_some(p as u64)
 };
 /// Where guest memory of an address, size, alignment and VM_FLAGS goes (androk's allocator); None: no space.
+/// Reservations without access that the program made in a range: empty where nobody asks for them.
+pub static mut VM_HELD: fn(u64, u64) -> Vec<(u64, u64)> = |_, _| Vec::new();
 pub static mut VM_PLACE: fn(u64, u64, u64, u32) -> Option<u64> = |_, _, _, _| None;
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
@@ -2664,7 +2666,7 @@ fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0,
 /// Moves after each change to the program's memory: what region_at read before is old then.
 pub static MEMORY: AtomicU32 = AtomicU32::new(0);
 /// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
-/// PROT_NONE is a reservation, not a mapping.
+/// PROT_NONE is a reservation, not a mapping, but for VM_HELD.
 /// Who goes from region to region over all of memory (TikTok's watchdog, thousands of them) is answered from one
 /// reading for 50 ms, as long as nothing changed: each reading takes over a millisecond in a big app.
 fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
@@ -2675,9 +2677,10 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
         std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|l| {
             let mut f = l.split_whitespace();
             let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
+            let (lo, hi) = (u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?);
             let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
-            (prot != 0).then_some((u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?, prot))
-        }).collect()
+            Some(if prot != 0 { vec![(lo, hi, prot)] } else { (unsafe { VM_HELD })(lo, hi).into_iter().map(|(a, b)| (a, b, 0)).collect() })
+        }).flatten().collect()
     };
     let find = |maps: &[(u64, u64, i32)]| maps.get(maps.partition_point(|r| r.1 <= addr)).copied();
     // Mapped since the reading: the reading has a hole here, and memory can be read.

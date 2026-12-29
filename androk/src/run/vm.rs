@@ -38,6 +38,27 @@ impl Ranges {
         Some(at)
     }
 
+    /// The free range of `size` bytes whose start is nearest to `near`.
+    fn alloc_near(&mut self, size: u64, near: u64) -> Option<u64> {
+        let fits = self.free.iter().filter(|r| r.1 >= size).map(|&(b, l)| (near & !(PAGE - 1)).clamp(b, b + l - size));
+        let at = fits.chain((self.next.checked_add(size)? <= COMMPAGE_RO).then_some(self.next)).min_by_key(|a| a.abs_diff(near))?;
+        self.take(at, size);
+        Some(at)
+    }
+
+    /// What of [lo, hi) is somebody's.
+    fn held(&self, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+        let (mut at, hi) = (lo.max(self.low), hi.min(self.next));
+        let mut v = vec![];
+        let first = self.free.partition_point(|&(b, l)| b + l <= at);
+        for &(b, l) in self.free[first..].iter().chain([&(hi, 0)]) {
+            if at >= hi { break; }
+            if b.min(hi) > at { v.push((at, b.min(hi))); }
+            at = at.max(b + l);
+        }
+        v
+    }
+
     /// Puts a range among the free ones, as one with all it touches or overlaps: munmap may name memory
     /// that is partly free already, and what is there twice would be handed out twice.
     fn put(&mut self, a: u64, len: u64) {
@@ -87,6 +108,25 @@ pub fn reserve() -> Result<(), String> {
 
 /// A free range of `size` bytes aligned to `align` (at least a page).
 pub fn alloc(size: u64, align: u64) -> Option<u64> { RANGES.lock().unwrap().alloc(round(size), align.clamp(PAGE, HI).next_power_of_two()) }
+
+/// The same near an address: a branch reaches 128 MB.
+pub fn alloc_near(size: u64, near: u64) -> Option<u64> { RANGES.lock().unwrap().alloc_near(round(size), near) }
+
+/// The parts of [lo, hi) that the program holds, for reservations without access: /proc/self/maps shows them as one with
+/// the free rest.
+pub fn held(lo: u64, hi: u64) -> Vec<(u64, u64)> { RANGES.lock().unwrap().held(lo, hi) }
+
+/// Where mmap goes without MAP_FIXED: to the address it names if that is free, as on XNU, or anywhere.
+pub fn at_hint(addr: u64, size: u64) -> Option<u64> {
+    {
+        let mut r = RANGES.lock().unwrap();
+        if addr & (PAGE - 1) == 0 && addr >= r.low && inside(addr, size) && addr + size <= COMMPAGE_RO && r.is_free(addr, size) {
+            r.take(addr, size);
+            return Some(addr);
+        }
+    }
+    alloc(size, PAGE)
+}
 
 /// Moves allocations above `end` (the shared region's end).
 pub fn above(end: u64) {
@@ -286,6 +326,19 @@ fn refused(_: u64, _: u64, _: i32) -> bool { false }
 #[cfg(test)]
 mod tests {
     fn ranges() -> super::Ranges { super::Ranges { free: vec![], next: 1000, low: 0 } }
+
+    #[test]
+    fn what_is_held_and_what_is_near() {
+        let mut r = super::Ranges { free: vec![], next: 1 << 40, low: 0 };
+        let p = super::PAGE;
+        for (a, len) in [(10 * p, 4 * p), (100 * p, 4 * p)] { r.put(a, len); }
+        assert_eq!(r.held(8 * p, 102 * p), [(8 * p, 10 * p), (14 * p, 100 * p)]);
+        assert_eq!(r.held(11 * p, 13 * p), []);
+        assert_eq!(r.held(20 * p, 30 * p), [(20 * p, 30 * p)]);
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(100 * p));
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(102 * p));
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(12 * p));
+    }
 
     #[test]
     fn free_ranges_are_there_once() {
