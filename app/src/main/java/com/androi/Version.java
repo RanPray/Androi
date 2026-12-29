@@ -17,7 +17,7 @@ final class Version {
 
     /** The check of the above, for the workflow: java Version.java */
     public static void main(String[] args) {
-        String[][] above = { { "v0.2", "0.1" }, { "0.10", "0.9" }, { "1.0", "0.9.9" }, { "0.1.1", "0.1" }, { "v0.4", "0.4 Finale Tester" }, { "0.4 Finale Tester", "0.3" } };
+        String[][] above = { { "v0.2", "0.1" }, { "0.10", "0.9" }, { "1.0", "0.9.9" }, { "0.1.1", "0.1" }, { "v0.4", "0.4 Finale Tester" }, { "v0.4.1", "0.4" }, { "0.5", "0.4.1" }, { "0.4 Finale Tester", "0.3" } };
         for (String[] p : above) if (!above(p[0], p[1]) || above(p[1], p[0].replace("v", ""))) throw new AssertionError(p[0] + " " + p[1]);
         if (above("0.1", "0.1") || above("0.1.0", "0.1") || above("nightly", "0.1") || above("", "0.1") || above("v0.3", "0.4 Finale Tester")) throw new AssertionError("not above");
     }
