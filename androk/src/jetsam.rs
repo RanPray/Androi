@@ -81,6 +81,80 @@ fn ticks(of: &std::path::Path) -> Option<(String, [u64; 4])> {
     Some((head.split_once('(')?.1.into(), [n(11)? + n(12)?, n(12)?, n(9)?, n(7)?]))
 }
 
+/// The mappings of a program (`/proc/pid/smaps`) with 64 kB or more of its own memory in swap, the most first. Shared ones
+/// are left out: Linux forgets there which pages were in use.
+fn swapped_maps(smaps: &str) -> Vec<(u64, u64)> {
+    let (mut out, mut at) = (vec![], None);
+    for l in smaps.lines() {
+        if let Some(kb) = l.strip_prefix("Swap:") {
+            let kb: u64 = kb.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if let Some((lo, hi)) = at.take().filter(|_| kb >= 64) { out.push((kb, lo, hi)); }
+        } else if let Some(((lo, hi), rest)) = l.split_once(' ').and_then(|(range, rest)| Some((range.split_once('-')?, rest))) {
+            let range = u64::from_str_radix(lo, 16).ok().zip(u64::from_str_radix(hi, 16).ok());
+            at = range.filter(|_| rest.starts_with('r') && rest.as_bytes().get(3) == Some(&b'p') && !rest.contains(" /dev/"));
+        }
+    }
+    out.sort_by_key(|m| std::cmp::Reverse(m.0));
+    out.into_iter().map(|m| (m.1, m.2)).collect()
+}
+/// Reads one byte of each page of another program, which brings it back to RAM; how many could be read.
+fn touch(pid: i32, pages: &[u64]) -> usize {
+    let (mut buf, mut done, mut at) = ([0u8; 512], 0, 0);
+    while at < pages.len() {
+        let there: Vec<libc::iovec> = pages[at..].iter().take(buf.len()).map(|&p| libc::iovec { iov_base: p as _, iov_len: 1 }).collect();
+        let here = libc::iovec { iov_base: buf.as_mut_ptr() as _, iov_len: there.len() };
+        let got = unsafe { libc::process_vm_readv(pid, &here, 1, there.as_ptr(), there.len() as _, 0) }.max(0) as usize;
+        done += got;
+        at += if got < there.len() { got + 1 } else { got }; // past one that is gone
+    }
+    done
+}
+/// Brings back up to `most` pages of a program that are in swap, in one go; how many came. After iDroid's swap_warm.h (GPL-3.0).
+fn warm(pid: i32, most: usize) -> usize {
+    use std::os::unix::fs::FileExt;
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let Ok(map) = std::fs::File::open(format!("/proc/{pid}/pagemap")) else { return 0 };
+    let (mut done, mut buf) = (0, [0u8; 4096]);
+    for (lo, hi) in swapped_maps(&std::fs::read_to_string(format!("/proc/{pid}/smaps")).unwrap_or_default()) {
+        let mut at = lo;
+        while at < hi && done < most {
+            let want = (((hi - at) / size) as usize * 8).min(buf.len());
+            let Ok(got @ 8..) = map.read_at(&mut buf[..want], at / size * 8) else { break };
+            // Bit 62: in swap; bit 63: in RAM.
+            let pages: Vec<u64> = buf[..got / 8 * 8].chunks_exact(8).enumerate()
+                .filter(|(_, e)| u64::from_le_bytes((*e).try_into().unwrap()) >> 62 == 1).map(|(i, _)| at + i as u64 * size).collect();
+            done += touch(pid, &pages);
+            at += (got / 8) as u64 * size;
+        }
+    }
+    done
+}
+/// Pages read back in a second from which on a program is warmed, how long it is then left alone, and the most that comes back.
+const STORM: u64 = 100;
+const REST: u64 = 10;
+const WARM: usize = 128 << 20;
+
+/// HyperOS pushes iOS to swap although there is room (a Poco F7 with 2 GB free had 8 MB of iOS in RAM and 2.1 GB in swap), and each
+/// page comes back on its own while the program waits: opening Spotify fell from 120 to 32 pictures a second. So who begins to
+/// read many back gets the rest at once. `seen`: for each program the pages it had read, and when it was warmed.
+fn warm_the_waiting(now: u64, idle: &[Idle], seen: &mut HashMap<i32, (u64, u64)>) {
+    let mine = unsafe { libc::getuid() };
+    let was = std::mem::take(seen);
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        if idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
+        let Some((name, t)) = ticks(&e.path()) else { continue };
+        let (read, mut last) = was.get(&pid).copied().unwrap_or((t[2], 0));
+        if t[2].saturating_sub(read) >= STORM && now - last >= REST {
+            last = now;
+            let start = std::time::Instant::now();
+            let kb = warm(pid, WARM / unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize) as u64 * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 >> 10;
+            if kb >= 1024 { ipc::say(&format!("androk: {name} ({pid}) read {} pages back in a second: {} MB more from swap in {} ms", t[2] - read, kb >> 10, start.elapsed().as_millis())); }
+        }
+        seen.insert(pid, (t[2], last));
+    }
+}
+
 /// One call in so many is measured.
 pub const EVERY: u32 = 64;
 /// The calls by number (Mach's from 640), then Mach messages by their id's remainder.
@@ -123,6 +197,7 @@ const AT_ONCE: u32 = 8;
 
 pub fn run() {
     let (mut waits, mut used, mut told) = (Waits::default(), HashMap::new(), ipc::monotonic().as_secs());
+    let mut seen = HashMap::new();
     let mut held: HashMap<(i32, u64), u64> = HashMap::new(); // since when one is kept for a message it has not read
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -130,7 +205,7 @@ pub fn run() {
         let idle = ipc::idle();
         held.retain(|k, _| idle.iter().any(|p| (p.pid, p.since) == *k));
         let mut daemons = 0;
-        for p in ending(idle, now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
+        for p in ending(idle.clone(), now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
             // One that leaves a message for 10 s never reads it: launchd starts it again for that if it matters.
             let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
             if !ipc::end_idle(&p, force) { held.entry((p.pid, p.since)).or_insert(now); continue; }
@@ -141,6 +216,8 @@ pub fn run() {
             }
             ipc::say(&format!("androk: jetsam: pid {}, {} for {} s, ends with {} MB free: {}", p.pid, if p.suspended { "suspended" } else { "without work" }, now - p.since, m.free, p.exe));
         }
+        // Not while memory is short: what comes back would push others out.
+        if m.free >= 1200 { warm_the_waiting(now, &idle, &mut seen); }
         if now - told >= 30 { report(&m, now - told, &mut used); told = now; }
     }
 }
@@ -267,6 +344,38 @@ mod tests {
         assert_eq!((ends(false), ends(true)), (0, 4));
         let f7 = |free| Memory { total: 11_233, free, swap: 16_384, swap_free: 8_000 };
         assert_eq!((f7(1_600).crowded(), f7(5_000).crowded()), (true, false));
+    }
+
+    #[test]
+    fn memory_in_swap_is_found_and_read() {
+        let smaps = "1000-9000 rw-p 00000000 00:00 0  [anon:a]\nSwap:  32 kB\nSwapPss: 32 kB\n10000-90000 rw-p 00000000 00:00 0\nSwap: 64 kB\n\
+            a0000-b0000 rw-s 00000000 00:01 7 /memfd:x\nSwap: 900 kB\nb0000-c0000 ---p 00000000 00:00 0\nSwap: 900 kB\n\
+            c0000-d0000 r--p 00000000 fe:01 7 /usr/lib/x y\nSwap: 80 kB\nd0000-e0000 rw-p 00000000 00:05 7 /dev/kgsl\nSwap: 80 kB\n";
+        assert_eq!(swapped_maps(smaps), [(0xc0000, 0xd0000), (0x10000, 0x90000)]);
+        // 600 pages, one of which cannot be read: the others still are.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), 600 * size as usize, libc::PROT_READ, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) } as u64;
+        unsafe { libc::mprotect((at + 7 * size) as _, size as usize, libc::PROT_NONE) };
+        let pages: Vec<u64> = (0..600).map(|i| at + i * size).collect();
+        assert_eq!(touch(std::process::id() as i32, &pages), 599);
+        unsafe { libc::munmap(at as _, 600 * size as usize) };
+        // Real swap, where the computer has some: another program's pages leave and come back.
+        if Memory::now().swap_free < 64 { return; }
+        let len = 16 << 20;
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) } as *mut u8;
+        for i in 0..len / 8 { unsafe { (at as *mut u64).add(i).write((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) }; }
+        let child = unsafe { libc::fork() };
+        if child == 0 { loop { unsafe { libc::pause() }; } }
+        unsafe { libc::madvise(at as _, len, libc::MADV_DONTNEED) };
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child, 0) };
+        let v = libc::iovec { iov_base: at as _, iov_len: len };
+        unsafe { libc::syscall(libc::SYS_process_madvise, fd, &v, 1usize, 21, 0) }; // MADV_PAGEOUT
+        let before = own(child).1;
+        let came = warm(child, len / size as usize);
+        let after = own(child).1;
+        unsafe { libc::kill(child, libc::SIGKILL); libc::waitpid(child, std::ptr::null_mut(), 0); libc::close(fd as i32); libc::munmap(at as _, len) };
+        println!("{before} MB in swap, {came} pages came back, {after} MB left");
+        assert!(before == 0 || (came > 0 && after < before / 4), "{before} {came} {after}");
     }
 
     #[test]
