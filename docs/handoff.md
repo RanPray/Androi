@@ -219,7 +219,7 @@ entitlements in the signature androk makes the identity (`codesign::of`, `.andro
 **FPS line** (Settings, Display; off by default): `ios.rs::meter` counts frames and `MainActivity.overlay` shows them with
 the driver's name.
 
-**Androi Store** (`androstore/`): an iOS app without a Mac: `androstore/build.sh` makes `Store.ipa`, which `ipa.rs` holds.
+**Androi Store** (`androstore/`; in CI Delta was installed with GET and its button became OPEN): an iOS app without a Mac: `androstore/build.sh` makes `Store.ipa`, which `ipa.rs` holds.
 `ios::ready` puts it into the inbox once for each new `Store.ipa` (`private/var/db/.androi-store` is the copy that went in), so
 older installs get it with an APK and one that was deleted stays away. It reads AltStore sources, downloads an IPA to
 `/private/var/db/androi-store/X.ipa`, and `ipa::serve` unpacks it and answers in `X.said`: a percentage, `ok <identifier>` or
@@ -232,7 +232,9 @@ An imported address that is a website: `offered()` takes the source of its "Add 
 
 **Screen recording** (Control Center): the render server copies the screen with the scaler (`iokit.rs`, AppleM2ScalerCSCDriver; seen in
 CI at 57 frames a second), and `replayd` writes the film. It asks for HEVC, which nothing here encodes (-11834 "Cannot Encode"), unless
-ReplayKit's switch `recordingHEVC` is off (`ios.rs`, `first_boot_done`, after iDroid). Whether the film then reaches Photos: see the next run of CI.
+ReplayKit's switch `recordingHEVC` is off (`ios.rs`, `first_boot_done`, after iDroid). With H.264 `replayd` then ended at "Compression
+property MaxKeyFrameInterval is not supported": `androvideo/AndroiVideo.m` now lists the settings that AVFoundation asks for
+(`encoder_supported`). Any app that writes a film with such settings ended the same way. Whether the film reaches Photos: see the next run of CI.
 
 **Live Photos**: `IrisSupported` in the photo formats, and hooks in `AndroiCamera.m` that keep the pictures before the shutter
 uncompressed, because Apple's JPEG hardware is missing. In CI: a JPG and a MOV of 3 s, and Photos shows LIVE.

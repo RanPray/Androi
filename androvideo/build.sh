@@ -27,7 +27,7 @@ lib libSystem /usr/lib/libSystem.B.dylib "___error ___stack_chk_fail ___stack_ch
     _read _send _shutdown _bzero _dispatch_queue_create _dispatch_async_f _dispatch_sync_f _dispatch_semaphore_create
     _dispatch_semaphore_wait _dispatch_semaphore_signal _dispatch_release dyld_stub_binder"
 lib libobjc /usr/lib/libobjc.A.dylib "_objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_msgSend"
-lib CoreFoundation $F/CoreFoundation.framework/CoreFoundation "_CFArrayGetValueAtIndex _CFDictionarySetValue _CFRelease _kCFBooleanTrue
+lib CoreFoundation $F/CoreFoundation.framework/CoreFoundation "_CFArrayGetValueAtIndex _CFDictionarySetValue _CFRelease _CFRetain _kCFBooleanTrue
     ___CFConstantStringClassReference _OBJC_CLASS_\$_NSDictionary"
 lib Foundation $F/Foundation.framework/Foundation "_OBJC_CLASS_\$_NSNumber"
 lib CoreMedia $F/CoreMedia.framework/CoreMedia "_CMBaseObjectGetDerivedStorage _CMDerivedObjectCreate _CMBlockBufferCreateWithMemoryBlock
@@ -42,6 +42,7 @@ lib CoreVideo $F/CoreVideo.framework/CoreVideo "_CVPixelBufferPoolCreatePixelBuf
     _kCVPixelBufferPixelFormatTypeKey _kCVPixelBufferWidthKey"
 lib VideoToolbox $F/VideoToolbox.framework/VideoToolbox "_VTVideoEncoderGetClassID _VTRegisterVideoEncoderWithInfo
     _VTEncoderSessionSetPixelBufferAttributes _VTEncoderSessionEmitEncodedFrame _kVTEncodeFrameOptionKey_ForceKeyFrame
+    _kVTPropertyReadWriteStatusKey _kVTPropertyReadWriteStatus_ReadWrite
     _VTVideoDecoderGetClassID _VTRegisterVideoDecoderWithInfo _VTDecoderSessionSetPixelBufferAttributes
     _VTDecoderSessionGetPixelBufferPool _VTDecoderSessionEmitDecodedFrame"
 

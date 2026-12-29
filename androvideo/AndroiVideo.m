@@ -30,6 +30,7 @@ extern const void* CFArrayGetValueAtIndex(CFArrayRef, long);
 extern void CFDictionarySetValue(void*, const void*, const void*);
 extern const CFTypeRef kCFBooleanTrue;
 extern const CFStringRef kCMSampleAttachmentKey_NotSync, kVTEncodeFrameOptionKey_ForceKeyFrame;
+extern const CFStringRef kVTPropertyReadWriteStatusKey, kVTPropertyReadWriteStatus_ReadWrite;
 extern dispatch_queue_t dispatch_queue_create(const char*, const void*);
 extern void dispatch_async_f(dispatch_queue_t, void*, void (*)(void*));
 extern void dispatch_sync_f(dispatch_queue_t, void*, void (*)(void*));
@@ -38,7 +39,7 @@ extern long dispatch_semaphore_wait(dispatch_semaphore_t, uint64_t);
 extern long dispatch_semaphore_signal(dispatch_semaphore_t);
 extern void dispatch_release(void*);
 
-enum { kMalfunction = -12912, kNotNow = -12915, kAsynchronous = 1, kH264 = 0x61766331, kMostBytes = 4 << 20, kWaiting = 6 };
+enum { kNotSupported = -12900, kMalfunction = -12912, kNotNow = -12915, kAsynchronous = 1, kH264 = 0x61766331, kMostBytes = 4 << 20, kWaiting = 6 };
 
 struct Encoder {
   int control;  // the connection + 1: Core Media zeroes the storage
@@ -177,14 +178,33 @@ static int encoder_complete(CFTypeRef o, CMTime until) {
   return __atomic_load_n(&e->failure, __ATOMIC_SEQ_CST);
 }
 
+// AVFoundation ends a program whose compression settings are not in this list ("Compression property ... is not supported").
+// shortcut: they are taken and change nothing, the app encodes at a rate of its own (rust/src/encoder.rs); pass them on when films get too big.
+static int encoder_supported(CFTypeRef o, CFDictionaryRef* out) {
+  NSDictionary* set = @{(id)kVTPropertyReadWriteStatusKey : (id)kVTPropertyReadWriteStatus_ReadWrite};
+  *out = CFRetain((CFTypeRef) @{
+    @"AverageBitRate" : set, @"DataRateLimits" : set, @"ExpectedFrameRate" : set, @"MaxKeyFrameInterval" : set,
+    @"MaxKeyFrameIntervalDuration" : set, @"AllowFrameReordering" : set, @"RealTime" : set, @"ProfileLevel" : set,
+    @"H264EntropyMode" : set, @"MaxFrameDelayCount" : set, @"Quality" : set,
+  });
+  return 0;
+}
+static int encoder_copy(CFTypeRef o, CFStringRef key, CFAllocatorRef a, CFTypeRef* out) {
+  if (out) *out = NULL;
+  return kNotSupported;
+}
+static int encoder_set(CFTypeRef o, CFStringRef key, CFTypeRef value) { return 0; }
+
 static const struct {
   uintptr_t version;
   int (*start)(CFTypeRef, void*, uint64_t);
   int (*encode)(CFTypeRef, void*, CVPixelBufferRef, CMTime, CMTime, CFDictionaryRef, uint32_t*);
   int (*complete)(CFTypeRef, CMTime);
-  void *supported, *properties, *serializable;
-} methods = {1, encoder_start, encoder_encode, encoder_complete, NULL, NULL, NULL};
-static const struct Base base = {.version = 1, .storage = sizeof(struct Encoder), .invalidate = encoder_invalidate, .finalize = encoder_finalize};
+  int (*supported)(CFTypeRef, CFDictionaryRef*);
+  void *properties, *serializable;
+} methods = {1, encoder_start, encoder_encode, encoder_complete, encoder_supported, NULL, NULL};
+static const struct Base base = {.version = 1, .storage = sizeof(struct Encoder), .invalidate = encoder_invalidate, .finalize = encoder_finalize,
+                                 .copy = encoder_copy, .set = encoder_set};
 static const struct Table table = {NULL, &base, &methods};
 
 static int create(uint32_t codec, CFAllocatorRef alloc, CFTypeRef* out) {
