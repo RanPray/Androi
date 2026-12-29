@@ -411,7 +411,7 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
 /// APFS's own calls, each again and again; promotedcontentd, for advertisements, has an instruction that only Apple's CPUs know; the others serve Apple Intelligence, the watch and the cellular network.
 const OFF_27: [&str; 27] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
     "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
-    "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
+    "intelligencetasksd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
     "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
 
 /// How many jobs start on demand now and did not before.

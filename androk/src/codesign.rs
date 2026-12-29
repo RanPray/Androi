@@ -187,6 +187,12 @@ pub fn read(p: &std::path::Path) -> Sig {
     let mut s = std::fs::File::open(p).and_then(|f| Mapped::new(&f, false)).ok().and_then(|f| parse(&f)).unwrap_or_default();
     if p.ends_with("var/jb/usr/bin/launchctl") { add(&mut s, LOADS_JOBS); }
     if has_identity(&s) { return s; }
+    // FairPlay-decrypted apps: .androi_decrypted marker means we decrypted this bundle.
+    if let Some(dir) = p.parent().and_then(|d| d.to_str()) {
+        if crate::fairplay::bypass_codesign(dir) {
+            if let Some(id) = imported(p, &s) { return named(s, &id); }
+        }
+    }
     let id = std::fs::read_to_string(p.with_file_name(UNSIGNED)).ok().or_else(|| imported(p, &s));
     match id { Some(id) => named(s, &id), None => s }
 }

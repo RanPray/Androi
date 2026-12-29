@@ -1580,6 +1580,8 @@ fn send(m: &Msg) -> u64 {
         log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
         return SEND_INVALID_DEST;
     }
+    // Downgrade keychain protection in securityd messages (no SEP on Android).
+    if msg.len() > 64 { let _ = crate::appleid::downgrade_keychain(&mut msg); }
     // A voucher is no more than its persona here (create_voucher), and travels as that number: `receive`.
     let how = (bits >> 16 & 0x1f) as u8;
     let persona = match kobject(me(), m.header[4]) { Some((Kobj::Voucher, p)) if how != 0 && p as u32 != NO_PERSONA => p as u32, _ => 0 };
