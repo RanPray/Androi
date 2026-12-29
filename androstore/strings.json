@@ -53,7 +53,9 @@
   "Today",
   "Apps",
   "Updates",
-  "Search"
+  "Search",
+  "Social",
+  "Official website, opens in Safari"
  ],
  "id": [
   "DAPATKAN",
@@ -109,7 +111,9 @@
   "Hari Ini",
   "App",
   "Pembaruan",
-  "Cari"
+  "Cari",
+  "Sosial",
+  "Situs resmi, dibuka di Safari"
  ],
  "ms": [
   "DAPATKAN",
@@ -165,7 +169,9 @@
   "Hari Ini",
   "App",
   "Kemas Kini",
-  "Cari"
+  "Cari",
+  "Sosial",
+  "Laman rasmi, dibuka dalam Safari"
  ],
  "de": [
   "LADEN",
@@ -221,7 +227,9 @@
   "Heute",
   "Apps",
   "Updates",
-  "Suchen"
+  "Suchen",
+  "Soziale Netze",
+  "Offizielle Website, öffnet in Safari"
  ],
  "es": [
   "OBTENER",
@@ -277,7 +285,9 @@
   "Hoy",
   "Apps",
   "Actualizaciones",
-  "Buscar"
+  "Buscar",
+  "Redes sociales",
+  "Sitio web oficial, se abre en Safari"
  ],
  "fr": [
   "OBTENIR",
@@ -333,7 +343,9 @@
   "Aujourd’hui",
   "Apps",
   "Mises à jour",
-  "Rechercher"
+  "Rechercher",
+  "Réseaux sociaux",
+  "Site officiel, s’ouvre dans Safari"
  ],
  "it": [
   "OTTIENI",
@@ -389,7 +401,9 @@
   "Oggi",
   "App",
   "Aggiornamenti",
-  "Cerca"
+  "Cerca",
+  "Social",
+  "Sito ufficiale, si apre in Safari"
  ],
  "pt-BR": [
   "OBTER",
@@ -445,7 +459,9 @@
   "Hoje",
   "Apps",
   "Atualizações",
-  "Buscar"
+  "Buscar",
+  "Redes sociais",
+  "Site oficial, abre no Safari"
  ],
  "ru": [
   "ЗАГРУЗИТЬ",
@@ -501,7 +517,9 @@
   "Сегодня",
   "Приложения",
   "Обновления",
-  "Поиск"
+  "Поиск",
+  "Соцсети",
+  "Официальный сайт, откроется в Safari"
  ],
  "tr": [
   "AL",
@@ -557,7 +575,9 @@
   "Bugün",
   "Uygulamalar",
   "Güncellemeler",
-  "Ara"
+  "Ara",
+  "Sosyal",
+  "Resmî web sitesi, Safari’de açılır"
  ],
  "vi": [
   "NHẬN",
@@ -613,7 +633,9 @@
   "Hôm nay",
   "Ứng dụng",
   "Cập nhật",
-  "Tìm kiếm"
+  "Tìm kiếm",
+  "Mạng xã hội",
+  "Trang web chính thức, mở trong Safari"
  ],
  "ja": [
   "入手",
@@ -669,7 +691,9 @@
   "Today",
   "アプリ",
   "アップデート",
-  "検索"
+  "検索",
+  "ソーシャル",
+  "公式サイト、Safariで開きます"
  ],
  "ko": [
   "받기",
@@ -725,7 +749,9 @@
   "투데이",
   "앱",
   "업데이트",
-  "검색"
+  "검색",
+  "소셜",
+  "공식 웹사이트, Safari에서 열림"
  ],
  "zh-Hans": [
   "获取",
@@ -781,7 +807,9 @@
   "Today",
   "App",
   "更新",
-  "搜索"
+  "搜索",
+  "社交",
+  "官方网站，在 Safari 中打开"
  ],
  "zh-Hant": [
   "取得",
@@ -837,6 +865,8 @@
   "Today",
   "App",
   "更新",
-  "搜尋"
+  "搜尋",
+  "社群",
+  "官方網站，在 Safari 中打開"
  ]
 }

@@ -6,6 +6,7 @@
 #include "apple.h"
 
 #define DROP @"/private/var/db/androi-store/"
+#define GALLERY @"https://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/all-apps.json"
 static NSString* const kServers = @"/changed/servers";
 static NSString* const kJobs = @"/changed/jobs";
 
@@ -14,7 +15,22 @@ static NSArray* first_servers(void) {
   return @[
     @"https://apps.altstore.io/", @"https://alt.getutm.app/", @"https://provenance-emu.com/apps.json", @"https://altstore.oatmealdome.me/",
     @"https://xitrix.github.io/iTorrent/AltStore.json", @"https://ish.app/altstore.json", @"https://pokemmo.com/altstore/",
-    @"https://alt.crystall1ne.dev/", @"https://community-apps.sidestore.io/sidecommunity.json"
+    @"https://alt.crystall1ne.dev/", @"https://community-apps.sidestore.io/sidecommunity.json", GALLERY
+  ];
+}
+/// AltGallery also lists changed copies of paid and closed apps, tools against iOS and pirate players. These are the ones
+/// that are the work of their makers and run here; nil for a server that is shown whole.
+static NSArray* only(NSString* server) {
+  if (![server isEqual:GALLERY]) return nil;
+  return @[
+    @"app.aidoku.Aidoku", @"com.suwayomi.tachideskSorayomi", @"nl.jknaapen.fladder", @"app.altriayu.jellume", @"com.dddevid.musly", @"com.nuvio.media",
+    @"com.liuliuya.PiliNative", @"com.example.piliplus", @"dev.bilisail.bilisail", @"com.coolapk.desktop", @"com.naine.doer",
+    @"org.eu.eslzzyl.Pixiv-SwiftUI", @"dev.infinityf4p.tiebapure", @"com.huamurui.ZhihuMinusMinus", @"io.github.vrcmteam.vrcm", @"com.mcxen.ZFeed",
+    @"com.weiranzhang.Hackers", @"com.dtl21.Recon-Bolt", @"com.rushhours.app", @"com.armsx2.ios", @"com.aoshuang.manicemu", @"com.neogamelab.neostation",
+    @"com.miguel.psx3ios", @"com.mafty.dukex", @"dev.linuxrunner.app", @"com.lollipopkit.toolbox", @"com.ishtiaqsyed.StatsForIOS", @"com.wm0104.RepoPocket",
+    @"MikeMichael225.qBitControl", @"com.aigch.OpenParsec", @"io.nekohasekai.screensharing", @"com.twindesk.ios", @"com.jeetraj.tdrive",
+    @"com.g8row.photosbackup", @"com.iky.dsmgr", @"org.zhaohe.MiniWatts", @"com.silverphase.editor", @"com.utmapp.UTM", @"com.xitrix.iTorrent2",
+    @"me.oatmealdome.DolphiniOS-njb-patreon-beta"
   ];
 }
 
@@ -44,6 +60,26 @@ static NSString* address(NSString* s) {
   } else if (!scheme && [s length]) s = [@"https://" stringByAppendingString:s];
   return web(s) ? s : nil;
 }
+/// The big networks give their IPAs to Apple's store alone, so these rows open their own websites.
+static NSArray* sites(void) {
+  static NSMutableArray* all;
+  if (all) return all;
+  all = [NSMutableArray array];
+  for (NSArray* s in @[
+         @[ @"Instagram", @"https://www.instagram.com/", @"https://www.instagram.com/apple-touch-icon.png" ],
+         @[ @"TikTok", @"https://www.tiktok.com/", @"https://www.tiktok.com/apple-touch-icon.png" ],
+         @[ @"YouTube", @"https://m.youtube.com/", @"https://m.youtube.com/static/apple-touch-icon-180x180-precomposed.png" ],
+         @[ @"Facebook", @"https://www.facebook.com/", @"https://www.facebook.com/apple-touch-icon.png" ],
+         @[ @"X", @"https://x.com/", @"https://x.com/apple-touch-icon.png" ],
+         @[ @"Threads", @"https://www.threads.com/", @"https://www.threads.com/apple-touch-icon.png" ],
+         @[ @"Telegram", @"https://web.telegram.org/", @"https://web.telegram.org/apple-touch-icon.png" ],
+         @[ @"Reddit", @"https://www.reddit.com/", @"https://www.reddit.com/apple-touch-icon.png" ],
+         @[ @"Pinterest", @"https://www.pinterest.com/", @"https://www.pinterest.com/apple-touch-icon.png" ],
+         @[ @"Twitch", @"https://m.twitch.tv/", @"https://www.twitch.tv/apple-touch-icon.png" ],
+         @[ @"Bluesky", @"https://bsky.app/", @"https://web-cdn.bsky.app/static/apple-touch-icon.png" ]
+       ]) [all addObject:@{@"name" : s[0], @"site" : s[1], @"url" : s[1], @"id" : s[1], @"icon" : s[2], @"by" : s[0], @"short" : tr(@"Official website, opens in Safari")}];
+  return all;
+}
 static void on_main(void (^b)(void)) { [[NSOperationQueue mainQueue] addOperationWithBlock:b]; }
 
 // ---- The servers and the downloads ----
@@ -62,7 +98,14 @@ static Store* store;
   self.jobs = [NSMutableDictionary dictionary];
   self.session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration] delegate:self delegateQueue:[NSOperationQueue mainQueue]];
   self.servers = [NSMutableArray array];
-  for (NSString* u in [[NSUserDefaults standardUserDefaults] arrayForKey:@"servers"] ?: first_servers()) [self add:u];
+  // The servers of a user's own list, and those that came with a newer Androi Store; one that the user removed stays away.
+  NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
+  NSArray *own = [d arrayForKey:@"servers"], *first = first_servers();
+  NSArray* known = [d arrayForKey:@"offered"] ?: [first subarrayWithRange:(NSRange){0, 9}];  // 0.4.1's first builds had nine
+  for (NSString* u in own ?: first) [self add:u];
+  for (NSString* u in own ? first : @[]) if (![known containsObject:u] && ![own containsObject:u]) [self add:u];
+  [d setObject:first forKey:@"offered"];
+  if (own) [self save];
   [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* t) { [self listen]; }];
   return self;
 }
@@ -119,7 +162,7 @@ static Store* store;
 - (NSArray*)sections:(NSString*)q {
   NSMutableArray* all = [NSMutableArray array];
   NSMutableSet* seen = [NSMutableSet set];
-  for (NSDictionary* s in self.servers) {
+  for (NSDictionary* s in [@[ @{@"name" : tr(@"Social"), @"apps" : sites()} ] arrayByAddingObjectsFromArray:self.servers]) {
     NSMutableArray* some = [NSMutableArray array];
     for (NSDictionary* a in s[@"apps"]) {
       if ([seen containsObject:a[@"id"]] || (q && ![a[@"name"] localizedCaseInsensitiveContainsString:q] && ![a[@"by"] localizedCaseInsensitiveContainsString:q] && ![a[@"short"] localizedCaseInsensitiveContainsString:q])) continue;
@@ -140,8 +183,15 @@ static Store* store;
     id all = data && code == 200 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     NSMutableArray* apps = [NSMutableArray array];
     NSString* name = text(all, @"name") ?: s[@"name"];
+    NSArray* only_these = only(s[@"url"]);
+    NSString* ios = [[UIDevice currentDevice] systemVersion];
     for (id a in list(all, @"apps")) {
-      id v = [list(a, @"versions") firstObject] ?: a;  // the newest stands first
+      id v = nil;  // the newest that runs on this iOS; the newest stands first
+      for (id one in [list(a, @"versions") count] ? list(a, @"versions") : @[ a ]) {
+        NSString* min = text(one, @"minOSVersion");
+        if (!v && (!min || [ios compare:min options:64] != -1)) v = one;  // 64: numbers as numbers
+      }
+      if (!v || (only_these && ![only_these containsObject:text(a, @"bundleIdentifier") ?: @""])) continue;
       NSString *url = text(v, @"downloadURL") ?: text(a, @"downloadURL"), *ident = text(a, @"bundleIdentifier"), *title = text(a, @"name");
       // A supporter's download at Patreon is a page to sign in to, not an app.
       if (!web(url) || !ident || !title || [[[NSURL URLWithString:url] host] hasSuffix:@"patreon.com"]) continue;
@@ -176,7 +226,7 @@ static Store* store;
     NSMutableArray* news = [NSMutableArray array];
     for (id n in list(all, @"news")) {
       NSString *title = text(n, @"title"), *image = text(n, @"imageURL"), *link = text(n, @"url");
-      if (!title) continue;
+      if (!title || [news count] == 4 || (only_these && ![only_these containsObject:text(n, @"appID") ?: @""])) continue;
       NSMutableDictionary* story = [NSMutableDictionary dictionary];
       story[@"title"] = title;
       story[@"small"] = name;
@@ -202,6 +252,7 @@ static Store* store;
 
 /// What the button of an app says.
 - (NSString*)button:(NSDictionary*)app {
+  if (app[@"site"]) return tr(@"OPEN");
   NSDictionary* job = self.jobs[app[@"url"]];
   if (job) return job[@"error"] ? tr(@"RETRY") : job[@"said"];
   return ![self installed:app] ? tr(@"GET") : [self outdated:app] ? tr(@"UPDATE") : tr(@"OPEN");
@@ -217,6 +268,7 @@ static Store* store;
 }
 
 - (void)press:(NSDictionary*)app {
+  if (app[@"site"]) return [[UIApplication sharedApplication] openURL:[NSURL URLWithString:app[@"site"]] options:@{} completionHandler:nil];
   NSDictionary* job = self.jobs[app[@"url"]];
   if (job[@"task"]) {  // its task ends with an error, which ends the job
     [(NSURLSessionTask*)job[@"task"] cancel];
@@ -639,8 +691,10 @@ static void sheet(UIViewController* from, UIViewController* page) {
 }
 - (void)tableView:(UITableView*)t didSelectRowAtIndexPath:(NSIndexPath*)p {
   [t deselectRowAtIndexPath:p animated:YES];
+  NSDictionary* app = self.shown[[p section]][@"apps"][[p row]];
+  if (app[@"site"]) return [store press:app];
   AppPage* a = [AppPage new];
-  a.app = self.shown[[p section]][@"apps"][[p row]];
+  a.app = app;
   sheet(self, a);
 }
 @end
@@ -756,7 +810,7 @@ static void sheet(UIViewController* from, UIViewController* page) {
 /// One section, whose "apps" are the cards.
 - (NSArray*)sections {
   NSMutableArray *cards = [NSMutableArray array], *news = [NSMutableArray array], *apps = [NSMutableArray array];
-  for (NSDictionary* s in [store sections:nil]) for (NSDictionary* a in s[@"apps"]) if (a[@"icon"]) [apps addObject:a];
+  for (NSDictionary* s in [store sections:nil]) for (NSDictionary* a in s[@"apps"]) if (a[@"icon"] && !a[@"site"]) [apps addObject:a];
   if ([apps count]) {
     NSDictionary* a = apps[(NSUInteger)([[NSDate date] timeIntervalSince1970] / 86400) % [apps count]];
     [cards addObject:@{@"small" : tr(@"App of the day"), @"title" : a[@"name"], @"text" : a[@"short"], @"icon" : a[@"icon"], @"tint" : a[@"tint"] ?: @"", @"app" : a}];

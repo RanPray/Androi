@@ -39,7 +39,7 @@ lib CFNetwork $F/CFNetwork.framework/CFNetwork "$(classes 'NSURLSession NSURLSes
 lib CoreServices $F/CoreServices.framework/CoreServices "$(classes LSApplicationWorkspace)"
 lib UIKit $F/UIKit.framework/UIKit "_UIApplicationMain $(classes 'UIColor UIFont UIImage UIView UIImageView UILabel UIScrollView UIButton UITableViewCell
     UISheetPresentationControllerDetent UISearchController UIBarButtonItem UIViewController UINavigationController UITableViewController
-    UIRefreshControl UITabBarItem UITabBarController UIAlertAction UIAlertController UIScreen UIWindow UIApplication')"
+    UIRefreshControl UITabBarItem UITabBarController UIAlertAction UIAlertController UIDevice UIScreen UIWindow UIApplication')"
 
 lib UserNotifications $F/UserNotifications.framework/UserNotifications "$(classes 'UNUserNotificationCenter UNMutableNotificationContent UNNotificationRequest')"
 

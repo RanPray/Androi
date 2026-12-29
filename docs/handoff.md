@@ -225,6 +225,8 @@ older installs get it with an APK and one that was deleted stays away. It reads 
 `/private/var/db/androi-store/X.ipa`, and `ipa::serve` unpacks it and answers in `X.said`: a percentage, `ok <identifier>` or
 `!<why not>`. Its texts are in `strings.json`, in the languages of Androi, and follow iOS's. After a change: `build.sh`, commit `Store.ipa`.
 `apple.h` declares only what `Store.m` uses. `NSObject` needs its `isa` there: without it the first build crashed at its start.
+AltGallery (148 apps) is shown through `only()` in `Store.m`: 40 identifiers checked by hand, without its changed copies of closed apps and its tools against iOS.
+Instagram, TikTok and the like give no IPA to anybody, so the "Social" rows open their websites. `offered` in the defaults lets a new built-in server reach a user who has a list already.
 Sources that spread cracked or modified paid apps are not among its first servers; anyone can add a source.
 
 **Live Photos**: `IrisSupported` in the photo formats, and hooks in `AndroiCamera.m` that keep the pictures before the shutter

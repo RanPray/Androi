@@ -48,6 +48,7 @@ __attribute__((objc_root_class)) // Without isa clang puts a subclass's first pr
 - (NSString*)uppercaseString;
 - (const char*)UTF8String;
 - (NSInteger)compare:(NSString*)s;
+- (NSInteger)compare:(NSString*)s options:(NSUInteger)o;
 - (NSArray*)componentsSeparatedByCharactersInSet:(id)s;
 - (NSString*)stringByTrimmingCharactersInSet:(id)s;
 - (NSString*)stringByAppendingString:(NSString*)s;
@@ -61,9 +62,12 @@ __attribute__((objc_root_class)) // Without isa clang puts a subclass's first pr
 + (NSNumber*)numberWithInt:(int)v;
 - (long long)longLongValue;
 @end
+typedef struct { NSUInteger location, length; } NSRange;
 @interface NSArray<T> : NSObject
 + (NSArray*)array;
 + (NSArray*)arrayWithObjects:(const id*)o count:(NSUInteger)n;
+- (NSArray*)subarrayWithRange:(NSRange)r;
+- (NSArray*)arrayByAddingObjectsFromArray:(NSArray*)a;
 - (NSUInteger)count;
 - (T)firstObject;
 - (T)objectAtIndexedSubscript:(NSUInteger)i;
@@ -352,6 +356,10 @@ __attribute__((objc_root_class)) // Without isa clang puts a subclass's first pr
 - (void)addAction:(UIAlertAction*)a;
 - (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField*))b;
 - (NSArray<UITextField*>*)textFields;
+@end
+@interface UIDevice : NSObject
++ (UIDevice*)currentDevice;
+- (NSString*)systemVersion;
 @end
 @interface UIScreen : NSObject
 + (UIScreen*)mainScreen;
