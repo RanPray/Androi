@@ -1315,25 +1315,25 @@ mod workloop_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a"), b"one").unwrap();
         let (file, folder) = (std::fs::File::open(dir.join("a")).unwrap(), std::fs::File::open(&dir).unwrap());
-        let mut s = State::default();
-        for (kq, f) in [(8, &file), (9, &file), (9, &folder)] {
+        let mut s = State::default(); // its queues' numbers are no file's here: drop_fd would drop the queue too
+        for (kq, f) in [(8008, &file), (9009, &file), (9009, &folder)] {
             assert_eq!(change(&mut s, kq, Ev { ident: f.as_raw_fd() as u64, filter: VNODE, flags: EV_ADD | EV_CLEAR, fflags: 0x3f, ..Ev::default() }), 0);
         }
         let mut told = |kq: i64| collect(&mut s, kq, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.ident as i32, e.fflags)).collect::<Vec<_>>();
         let (a, d) = (file.as_raw_fd(), folder.as_raw_fd());
-        assert!(told(9).is_empty());
+        assert!(told(9009).is_empty());
         std::fs::write(dir.join("a"), b"longer").unwrap(); // cut to nothing, then written: nothing to the folder
-        assert_eq!(told(9), [(a, WRITTEN | EXTENDED)]);
-        assert!(told(9).is_empty());
-        assert_eq!(told(8), [(a, WRITTEN | EXTENDED)]); // the other queue's knote, of the same watch
+        assert_eq!(told(9009), [(a, WRITTEN | EXTENDED)]);
+        assert!(told(9009).is_empty());
+        assert_eq!(told(8008), [(a, WRITTEN | EXTENDED)]); // the other queue's knote, of the same watch
         std::fs::create_dir(dir.join("b")).unwrap();
-        assert_eq!(told(9), [(d, WRITTEN | LINK)]);
+        assert_eq!(told(9009), [(d, WRITTEN | LINK)]);
         std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
-        assert_eq!(told(9), [(a, RENAMED), (d, WRITTEN)]);
+        assert_eq!(told(9009), [(a, RENAMED), (d, WRITTEN)]);
         std::fs::remove_file(dir.join("c")).unwrap();
-        assert_eq!(told(9), [(a, DELETED | LINK), (d, WRITTEN)]);
+        assert_eq!(told(9009), [(a, DELETED | LINK), (d, WRITTEN)]);
         drop_fd(&mut s, a);
-        assert_eq!((s.kqs[&8].len(), s.kqs[&9].len()), (0, 1));
+        assert_eq!((s.kqs[&8008].len(), s.kqs[&9009].len()), (0, 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
