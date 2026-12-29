@@ -58,7 +58,19 @@ static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Sig>>> = Mutex::new(None)
 pub fn of(p: &std::path::Path) -> Sig {
     let mut c = CACHE.lock().unwrap();
     let c = c.get_or_insert_with(HashMap::new);
-    c.entry(p.to_path_buf()).or_insert_with(|| std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default()).clone()
+    c.entry(p.to_path_buf()).or_insert_with(|| {
+        let mut sig = std::fs::read(p).ok().and_then(|f| parse(&f)).unwrap_or_default();
+        // FairPlay-decrypted apps: .androi_decrypted marker means we decrypted this bundle.
+        if sig.ident.is_empty() {
+            if let Some(dir) = p.parent().and_then(|d| d.to_str()) {
+                if crate::fairplay::bypass_codesign(dir) {
+                    let bid = crate::fairplay::bundle_id_from_path(dir);
+                    if !bid.is_empty() { sig.ident = bid.into_bytes(); }
+                }
+            }
+        }
+        sig
+    }).clone()
 }
 
 #[cfg(test)]

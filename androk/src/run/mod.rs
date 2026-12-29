@@ -38,7 +38,9 @@ pub struct Options { pub root: std::path::PathBuf, pub trace: bool, pub log: Opt
 struct Loaded { mh: u64, entry: u64, end: u64 }
 
 /// Maps one Mach-O at `slide` and rewrites its code. Returns its header address and entry point.
-fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Result<Loaded, String> {
+fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Result<Loaded, String> { map_with(file, img, slide, pac, "") }
+
+fn map_with(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool, guest_path: &str) -> Result<Loaded, String> {
     let (mut mh, mut end) = (0, 0);
     for s in img.segments.iter().filter(|s| s.vmsize > 0 && s.vmaddr + slide >= vm::LO) {
         let a = s.vmaddr + slide;
@@ -60,6 +62,15 @@ fn map(file: &std::fs::File, img: &macho::Image, slide: u64, pac: bool) -> Resul
             unsafe { std::ptr::write_bytes((a + filesize) as *mut u8, 0, (mapped - filesize).min(s.vmsize - filesize) as usize) };
         }
         end = end.max(a + s.vmsize);
+    }
+    // Decrypt FairPlay-encrypted segments (App Store apps).
+    if mh != 0 {
+        let header = unsafe { std::slice::from_raw_parts(mh as *const u8, (end - mh).min(0x1_0000) as usize) };
+        if crate::fairplay::is_encrypted(header) {
+            let region = unsafe { std::slice::from_raw_parts_mut(mh as *mut u8, (end - mh) as usize) };
+            let bid = crate::fairplay::bundle_id_from_path(guest_path);
+            let _ = crate::fairplay::decrypt_in_place(region, &bid);
+        }
     }
     let mut changed = 0;
     for &(addr, size) in &img.code {
@@ -326,7 +337,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let (lo, hi) = eimg.span(vm::LO);
     let slide = if eimg.flags & macho::MH_PIE != 0 { vm::PAGE * (1 + (std::process::id() as u64 % 1024)) } else { 0 };
     let _ = (lo, hi);
-    let exe = map(&ef, &eimg, slide, pac)?;
+    let exe = map_with(&ef, &eimg, slide, pac, &o.argv[0])?;
     log(&format!("androk: {} at {:#x} (slide {slide:#x})", o.argv[0], exe.mh));
     let mut entry = exe.entry;
     if let Some(dl) = &eimg.dylinker {
@@ -363,6 +374,12 @@ pub fn run(o: Options) -> Result<(), String> {
     // Drawn on the CPU, Core Animation's asynchronous layers can stall or abort backboardd (iDroid's Kernel.java).
     if std::env::var("ANDROI_GPU").map_or(true, |g| g.is_empty()) && !env.iter().any(|e| e.starts_with("CA_DISABLE_ASYNCHRONOUS=")) {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
+    }
+    if o.argv[0] == "/sbin/launchd" {
+        let data_dir = o.root.join("private/var/mobile/Library/Androi");
+        let _ = std::fs::create_dir_all(&data_dir);
+        crate::storeauth::start(&data_dir);
+        crate::fairplay::start(&data_dir);
     }
     let sp = stack(&exe, &o.argv, &env)?;
     handlers();

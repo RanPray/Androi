@@ -713,6 +713,9 @@ fn send(m: &Msg) -> u64 {
         log(&format!("androk: mach_msg id {id} ({}) to port {remote:#x}: no such port", crate::names::mig(id)));
         return SEND_INVALID_DEST;
     }
+    // Downgrade keychain protection in securityd messages (no SEP on Android).
+    if msg.len() > 64 { let _ = crate::appleid::downgrade_keychain(&mut msg); }
+
     let p = &k().ports[dest as usize];
     if p.kobj == Kobj::None && p.recv_task == DEAD { return SEND_INVALID_DEST; }
     if p.kobj != Kobj::None {

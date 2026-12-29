@@ -193,8 +193,8 @@ impl Builder {
             "chosen" => {
                 props.set("display-scale", u32d(2)); // the XR draws at @2x
                 // A demoted production device: the state in which the firmware skips activation.
-                for (k, v) in [("certificate-production-status", 1), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
-                    ("effective-production-status-sep", 1), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
+                for (k, v) in [("certificate-production-status", 0), ("certificate-security-mode", 1), ("effective-production-status-ap", 0),
+                    ("effective-production-status-sep", 0), ("effective-security-mode-ap", 1), ("effective-security-mode-sep", 1)] { props.set(k, u32d(v)); }
             }
             // One Data volume holds everything: no separate User volume to announce.
             "filesystems" => props.del("e-apfs"),
