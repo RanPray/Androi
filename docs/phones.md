@@ -41,7 +41,7 @@ itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still check
 
 | GPU | Chips | Driver |
 | --- | --- | --- |
-| Adreno | Snapdragon | The phone's own or Turnip. The best tested. On the Adreno 710 (Snapdragon 6 Gen 3) there can be black blocks |
+| Adreno | Snapdragon | The phone's own or Turnip. The best tested |
 | Mali | MediaTek Helio G and Dimensity, Exynos, Google Tensor | The phone's own where it can do enough, else PanVK. Tested on the Helio G99 (Mali-G57); others little or not at all |
 | PowerVR | some MediaTek Dimensity, such as the Moto G54's | None yet: the CPU draws iOS, without Safari's pages and the camera. Planned for 0.5 |
 
