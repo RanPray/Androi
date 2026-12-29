@@ -1,0 +1,31 @@
+# Andarium experiment: shaders in the form Mesa's KosmicKrisp prints, through Apple's compiler, for
+# metal2vulkan to read. Not for main.
+name: KosmicKrisp shader forms
+
+on:
+  push:
+    paths: ['tools/kkmsl/**', '.github/workflows/kk-msl.yml']
+
+jobs:
+  air:
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-15, macos-26]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+          xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+          mkdir -p air
+          for f in tools/kkmsl/*.metal; do
+            n=$(basename "$f" .metal)
+            xcrun --sdk iphoneos metal -std=metal3.2 -mios-version-min=18.0 -c "$f" -o "air/$n.air" 2> "air/$n.txt" &&
+            xcrun --sdk iphoneos metallib "air/$n.air" -o "air/$n.metallib" &&
+            xcrun --sdk iphoneos metal -std=metal3.2 -mios-version-min=18.0 -S -emit-llvm "$f" -o "air/$n.ll" || cat "air/$n.txt"
+          done
+          ls -l air
+      - uses: actions/upload-artifact@v4
+        with: { name: 'kk-air-${{ matrix.mac }}', path: air }
