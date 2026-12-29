@@ -280,6 +280,8 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
                 ("PrimaryUsagePage", num(page)), ("PrimaryUsage", num(usage)), ("DisplayIntegrated", V::Bool(page == 0x0D)),
                 ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(page)), ("DeviceUsage", num(usage))])])), ("ReportInterval", num(8333))]), Some(pf));
     }
+    // Where a program makes a HID device of its own: AssistiveTouch's Home button (hid.rs).
+    b.service("IOHIDResource", "IOHIDResource", &[], pf);
     // What the motion coprocessor makes of the sensors, which iOS 27's wallpapers follow (hid.rs, after iDroid's registry.go).
     if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) {
         b.add("devicemotion", "IOHIDEventDriver", &["IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"], 1,
@@ -768,6 +770,21 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     match (cls, sel) {
         // IOHIDLib's FastPath: open, close, the latest event into its memory.
         ("IOHIDEventDriver", 0..=2) if conn_type == crate::hid::FAST => if sel == 2 { crate::hid::fast_copy() },
+        // A program's own HID device: create, terminate, a report, register.
+        ("IOHIDResource", 0) => {
+            let device = matching(&inband);
+            match device.as_ref().and_then(|p| p.get("ReportDescriptor")) {
+                Some(V::Data(d)) if crate::hid::is_home(d) => {}
+                other => {
+                    log(&format!("androk: a HID device not known: {}", device.as_ref().filter(|_| other.is_some()).map_or(String::from_utf8_lossy(&inband).chars().take(600).collect(), describe)));
+                    return Out::err(UNSUPPORTED);
+                }
+            }
+        }
+        ("IOHIDResource", 1) => crate::hid::user_home(false),
+        ("IOHIDResource", 2) if inband.len() == 1 => crate::hid::user_home(inband[0] & 1 != 0),
+        ("IOHIDResource", 4) => {}
+        ("IOHIDResource", _) => return Out::err(UNSUPPORTED),
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
         // An error without one, as XNU: backboardd takes an empty answer for the last one it got.
         ("IOHIDEventDriver", 2) => {
