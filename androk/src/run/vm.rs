@@ -223,35 +223,35 @@ pub fn whereabouts(addr: u64) -> String {
 /// mach_vm_remap without copy: the pages of [src, src + len) at dst too, so a write at either
 /// address is read at the other. AttributeGraph grows its table so and goes on using pointers into
 /// the old one: with a copy every SwiftUI program stopped at "attribute failed to set an initial
-/// value". Private anonymous memory first becomes shared memory of this process. False, with dst
+/// value". Private anonymous memory first becomes shared memory of this process. The protection at src; none, with dst
 /// to be filled another way, where part of the range is neither. After iDroid's share_range and
 /// make_shareable (GPL-3.0).
-pub fn share(src: u64, len: u64, dst: u64) -> bool {
+pub fn share(src: u64, len: u64, dst: u64) -> Option<i32> {
     let _one = SHARING.lock().unwrap();
-    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return false };
     let mut parts = vec![]; // start, length, protection, shared
     let mut at = src;
-    for l in maps.lines() {
-        if at >= src + len { break; }
+    for l in crate::ipc::maps() {
         let mut f = l.split_whitespace();
-        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return false };
-        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return false };
+        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return None };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return None };
         if hi <= at { continue; }
         let path = f.nth(3).unwrap_or("");
         let shared = p.as_bytes()[3] == b's';
-        if lo > at || !p.starts_with('r') || (!shared && (p.as_bytes()[2] == b'x' || !(path.is_empty() || path.starts_with('[')))) { return false; }
+        if lo > at || !p.starts_with('r') || (!shared && (p.as_bytes()[2] == b'x' || !(path.is_empty() || path.starts_with('[')))) { return None; }
         let prot = libc::PROT_READ | if p.as_bytes()[1] == b'w' { libc::PROT_WRITE } else { 0 } | if p.as_bytes()[2] == b'x' { libc::PROT_EXEC } else { 0 };
         let end = hi.min(src + len);
         parts.push((at, end - at, prot, shared));
         at = end;
+        if at >= src + len { break; }
     }
-    at >= src + len && parts.into_iter().all(|(p, n, prot, shared)| {
+    let prot = parts.first()?.2;
+    (at >= src + len && parts.into_iter().all(|(p, n, prot, shared)| {
         (shared || make_shared(p, n, prot)) && {
             // An old size of 0 maps a shared mapping's pages again and leaves it where it is.
             let r = unsafe { libc::syscall(libc::SYS_mremap, p, 0usize, n as usize, 3, dst + (p - src)) }; // MAYMOVE | FIXED
             r != -1
         }
-    })
+    })).then_some(prot)
 }
 
 /// Private anonymous memory becomes a memfd's, read-only while its bytes move (write_held).
@@ -431,14 +431,14 @@ mod tests {
             if libc::syscall(libc::SYS_mremap, probe, 0usize, N, 3, map(N)) == -1 { return; }
             let (old, new, third) = (map(N), map(2 * N), map(4 * N));
             *old.add(5) = 7;
-            assert!(super::share(old as u64, N as u64, new as u64));
+            assert!(super::share(old as u64, N as u64, new as u64).is_some());
             assert_eq!(*new.add(5), 7);
             *old.add(0x4001) = 8;
             *new.add(6) = 9;
             assert_eq!((*new.add(0x4001), *old.add(6)), (8, 9));
             // Grown again: a shared part and a private one, as AttributeGraph's table is then.
             *new.add(N + 3) = 1;
-            assert!(super::share(new as u64, 2 * N as u64, third as u64));
+            assert!(super::share(new as u64, 2 * N as u64, third as u64).is_some());
             *third.add(5) = 77;
             *third.add(N + 3) = 2;
             assert_eq!((*old.add(5), *new.add(N + 3)), (77, 2));

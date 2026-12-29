@@ -2695,6 +2695,11 @@ fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0,
 
 /// Moves after each change to the program's memory: what region_at read before is old then.
 pub static MEMORY: AtomicU32 = AtomicU32::new(0);
+/// The lines of /proc/self/maps, read as they are asked for: a big app has thousands, and most callers stop early.
+pub fn maps() -> impl Iterator<Item = String> {
+    use std::io::BufRead;
+    std::fs::File::open("/proc/self/maps").into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
+}
 /// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
 /// PROT_NONE is a reservation, not a mapping, but for VM_HELD.
 /// Who goes from region to region over all of memory (TikTok's watchdog, thousands of them) is answered from one
@@ -2703,14 +2708,14 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     struct Walk { next: u64, steps: u32, at: Option<(std::time::Instant, u32)>, maps: Vec<(u64, u64, i32)> }
     static WALK: std::sync::Mutex<Walk> = std::sync::Mutex::new(Walk { next: 0, steps: 0, at: None, maps: Vec::new() });
     let changes = MEMORY.load(SeqCst); // before the reading: a change during it makes it old
-    let read = || -> Vec<(u64, u64, i32)> {
-        std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|l| {
+    let regions = || {
+        maps().filter_map(|l| {
             let mut f = l.split_whitespace();
             let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
             let (lo, hi) = (u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?);
             let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
             Some(if prot != 0 { vec![(lo, hi, prot)] } else { (unsafe { VM_HELD })(lo, hi).into_iter().map(|(a, b)| (a, b, 0)).collect() })
-        }).flatten().collect()
+        }).flatten()
     };
     let find = |maps: &[(u64, u64, i32)]| maps.get(maps.partition_point(|r| r.1 <= addr)).copied();
     // Mapped since the reading: the reading has a hole here, and memory can be read.
@@ -2721,10 +2726,9 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     w.steps = if addr != 0 && addr == w.next { w.steps + 1 } else { 0 };
     let kept = if w.steps > 4 && w.at.is_some_and(|(t, n)| n == changes && t.elapsed().as_millis() < 50) { Some(find(&w.maps)).filter(|r| !new(*r)) } else { None };
     let found = kept.unwrap_or_else(|| {
-        let maps = read();
-        let r = find(&maps);
-        if w.steps >= 4 { (w.at, w.maps) = (Some((std::time::Instant::now(), changes)), maps); } else { (w.at, w.maps) = (None, Vec::new()); }
-        r
+        if w.steps < 4 { (w.at, w.maps) = (None, Vec::new()); return regions().find(|r| r.1 > addr); }
+        (w.at, w.maps) = (Some((std::time::Instant::now(), changes)), regions().collect());
+        find(&w.maps)
     });
     w.next = found.map_or(0, |r| r.1);
     found
@@ -2778,14 +2782,19 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (addr, size, flags, src, copy) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28), get32(d, 36) != 0);
     if task != me() || size == 0 { log(&format!("androk: vm_remap size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    let cur = prot_at(src);
-    if cur == 0 { log(&format!("androk: vm_remap of unmapped {src:#x}")); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let Some(at) = (unsafe { VM_PLACE(addr, size, 0, flags) }) else { return Reply::simple(3, &[]) };
     #[cfg(target_arch = "aarch64")]
-    let shared = !copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at) && crate::run::vm::share(src, size, at);
+    let shared = (!copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at)).then(|| crate::run::vm::share(src, size, at)).flatten();
     #[cfg(not(target_arch = "aarch64"))]
-    let shared = false; // no guest runs here
-    if !shared {
+    let shared = None; // no guest runs here
+    let cur = shared.unwrap_or_else(|| prot_at(src));
+    if cur == 0 {
+        log(&format!("androk: vm_remap of unmapped {src:#x}"));
+        #[cfg(target_arch = "aarch64")]
+        if flags & 1 != 0 { crate::run::vm::release(at, size); }
+        return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+    }
+    if shared.is_none() {
         if !copy { log(&format!("androk: vm_remap {src:#x}+{size:#x} asked to share, copied")); }
         let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
         if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
