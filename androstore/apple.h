@@ -70,6 +70,7 @@ typedef struct { NSUInteger location, length; } NSRange;
 + (NSArray*)array;
 + (NSArray*)arrayWithObjects:(const id*)o count:(NSUInteger)n;
 - (NSArray*)subarrayWithRange:(NSRange)r;
+- (NSString*)componentsJoinedByString:(NSString*)s;
 - (NSArray*)arrayByAddingObjectsFromArray:(NSArray*)a;
 - (NSUInteger)count;
 - (T)firstObject;

@@ -265,6 +265,7 @@ Instagram, TikTok and the like give no IPA to anybody, so the "Social" rows open
 Sources that spread cracked or modified paid apps are not among its first servers; anyone can add a source.
 Its first server is ours, "Androi Store": `apps.json` of the branch `androi-store` (no code there, empty at first; its README tells how to add an app). A change there
 needs no APK. An entry's `translations` hold its texts by language (`said()` in `Store.m`). `index.html` beside it is an empty white page for GitHub Pages, whose source names the list, so the page's address can be imported too.
+raw.githubusercontent.com answered 429 in CI (many ask from one address), so a list there that does not come is asked of jsDelivr (`mirror()`), at most 12 hours old.
 An imported address that is a website: `offered()` takes the source of its "Add to AltStore" button (`altstore://source?url=`), else the row says it is a website.
 
 **Screen recording** (Control Center): the render server copies the screen with the scaler (`iokit.rs`, AppleM2ScalerCSCDriver; seen in

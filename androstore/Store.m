@@ -98,6 +98,16 @@ static NSString* offered(NSData* page) {
   }
   return nil;
 }
+/// The same file from jsDelivr, for a list on raw.githubusercontent.com: GitHub refuses (429) when many ask from one address, as
+/// behind a mobile network's, and some networks block it. Up to 12 hours old, so only the second choice. nil for other servers.
+static NSString* mirror(NSString* url) {
+  NSString* raw = @"https://raw.githubusercontent.com/";
+  NSMutableArray* p = [url hasPrefix:raw] ? [[[url substringFromIndex:[raw length]] componentsSeparatedByString:@"/"] mutableCopy] : nil;
+  if ([p count] > 5 && [p[2] isEqual:@"refs"]) [p removeObjectAtIndex:2], [p removeObjectAtIndex:2];
+  if ([p count] < 4) return nil;
+  NSString* repo = [NSString stringWithFormat:@"https://cdn.jsdelivr.net/gh/%@/%@@%@/", p[0], p[1], p[2]];
+  return [repo stringByAppendingString:[[p subarrayWithRange:(NSRange){3, [p count] - 3}] componentsJoinedByString:@"/"]];
+}
 static void on_main(void (^b)(void)) { [[NSOperationQueue mainQueue] addOperationWithBlock:b]; }
 
 // ---- The servers and the downloads ----
@@ -192,12 +202,14 @@ static Store* store;
   return all;
 }
 
-- (void)load:(NSMutableDictionary*)s {
+- (void)load:(NSMutableDictionary*)s { [self load:s from:s[@"url"]]; }
+- (void)load:(NSMutableDictionary*)s from:(NSString*)url {
   s[@"state"] = tr(@"Connecting…");
   s[@"wait"] = @"";
-  NSURLRequest* r = [NSURLRequest requestWithURL:[NSURL URLWithString:s[@"url"]] cachePolicy:0 timeoutInterval:25];
+  NSURLRequest* r = [NSURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:0 timeoutInterval:25];
   [[[NSURLSession sharedSession] dataTaskWithRequest:r completionHandler:^(NSData* data, NSURLResponse* answer, NSError* error) {
     NSInteger code = answer ? [(NSHTTPURLResponse*)answer statusCode] : 0;
+    if (code != 200 && mirror(url)) return on_main(^{ [self load:s from:mirror(url)]; });
     id all = data && code == 200 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     NSMutableArray* apps = [NSMutableArray array];
     NSString* name = text(all, @"name") ?: s[@"name"];
