@@ -1,5 +1,5 @@
 // YouTube shows a loading circle or an error and does not say why: tells the steps of its player, the errors it makes and
-// what the server says of the video. It changes nothing. androk puts it into YouTube alone (proc.rs, inject). No address,
+// what the server says of the video. It changes nothing but the network code of the version that CI tests. androk puts it into YouTube alone (proc.rs, inject). No address,
 // token or account goes into the log: of a message only its name, of a video's status its first words.
 typedef void *id;
 typedef const char *SEL;
@@ -158,6 +158,9 @@ static void *hook(const char *class, const char *method, void *with) {
   return m ? method_setImplementation(m, with) : 0;
 }
 
+// YouTube 21 loads its videos with Envoy, the 20 that CI has with NSURLSession: 3 is Envoy there too.
+static int envoy(id self, SEL s) { return 3; }
+
 __attribute__((constructor)) static void loaded(void) {
   if (!objc_getClass("GPBMessage")) return;
   for (unsigned i = 0; _dyld_get_image_name(i); ++i)
@@ -173,5 +176,7 @@ __attribute__((constructor)) static void loaded(void) {
   id bundle = SEND(id)(objc_getClass("NSBundle"), sel_registerName("mainBundle"));
   id info = SEND(id)(bundle, sel_registerName("infoDictionary"));
   id key = SEND(id, const char *)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "CFBundleShortVersionString");
-  dprintf(2, "app-tell: YouTube %s, messages %d, errors %d\n", text(SEND(id, id)(info, sel_registerName("objectForKey:"), key)), real_merge != 0, real_error != 0);
+  const char *version = text(SEND(id, id)(info, sel_registerName("objectForKey:"), key));
+  if (strncmp(version, "20.", 3) == 0) dprintf(2, "app-tell: Envoy %d\n", hook("YTIHamplayerUrlSessionDataLoaderConfig", "networkStackType", envoy) != 0);
+  dprintf(2, "app-tell: YouTube %s, messages %d, errors %d\n", version, real_merge != 0, real_error != 0);
 }

@@ -625,6 +625,8 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
 
 /// Applies one change; the error code (0 for none).
 fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
+    // libevent asks for descriptor -1 when it starts and waits, with no end, for the error: YouTube's video loader hung there.
+    if matches!(e.filter, READ | WRITE | SOCK | VNODE) && e.flags & EV_ADD != 0 && unsafe { libc::fcntl(e.ident as i32, libc::F_GETFD) } < 0 { return 9; } // EBADF
     if e.filter == READ && e.flags & EV_ADD != 0 && e.ident as i64 != kq { nest(s, e.ident as i64); }
     if e.flags & EV_ADD != 0 && matches!(e.filter, READ | WRITE | SOCK | PROC) { s.files += 1; }
     let file = if e.filter == VNODE && e.flags & EV_ADD != 0 { watch(s, e.ident as i32, e.fflags) } else { None };
@@ -1119,6 +1121,21 @@ pub fn returned(changes: u64, n: u64) {
 
 #[cfg(test)]
 mod proc_tests {
+    /// As libevent's kq_init: one EV_ADD of descriptor -1, room for events, no timeout.
+    #[test]
+    fn a_descriptor_that_is_not_open_comes_back_as_an_error() {
+        use super::*;
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let (kq, mut out) = (queue(), [0u64; 8]);
+        let ask = [u64::MAX, READ as u16 as u64 | (EV_ADD as u64) << 16, 0, 0];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send((kevent(363, [kq as u64, ask.as_ptr() as u64, 1, out.as_mut_ptr() as u64, 2, 0, 0, 0]), out)));
+        let (n, out) = rx.recv_timeout(Duration::from_secs(5)).expect("it waits");
+        assert_eq!((n, out[0], out[2]), (Ok(1), u64::MAX, 9));
+        assert_ne!(out[1] as u32 >> 16 & EV_ERROR as u32, 0);
+    }
+
     #[test]
     fn proc_gone_sees_live_and_exited() {
         assert!(!super::proc_gone(std::process::id() as i32));

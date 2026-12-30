@@ -167,17 +167,20 @@ With 274d663 it opens on the phone and presents 60 times a second, but black: on
 PPSSPP 2.0.2, which draws with Metal, opens and shows its menu in CI (run 52633432877): the phone's copy is another version, that
 draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has been tried in CI.
 
-**YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike), open.** The app gets its feed's
+**YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike): cause found, fix not yet tried on a phone.** The app gets its feed's
 data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
 services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. `tools/apptell`, a library
 that androk puts into YouTube alone (`proc.rs`, `inject`), tells the steps of its player (`app-tell:` lines). Phone log of 50466a7: Google says the
-video is playable, the player asks the video's server over QUIC, about 4 KB go out, nothing comes back, and after 60 s the player gives up
-(`hamplayer 6001`, never seen in CI). TCP works meanwhile. Now QUIC is refused to YouTube (`net.rs`, `refused`), and IP_DONTFRAG, which was only
-accepted, is set. Neither is proven on the phone. Why QUIC stops there is open.
+video is playable, the player's requests for the video get no answer, and after 60 s it gives up (`hamplayer 6001`). No server of googlevideo.com
+is ever looked up, so the requests stay in the app. (An earlier note here blamed QUIC: wrong, the silent address was s.youtube.com, for statistics.)
+Cause: the errors carry `dl=e`: YouTube 21 loads videos with Envoy, the 20.21.6 of CI with NSURLSession. Envoy's libevent tests a new
+kqueue with `EV_ADD` of descriptor -1 and waits, with no timeout, for the error that XNU gives (EBADF). androk took the descriptor, so Envoy's
+thread waited there for ever (thread dump: always in kevent, from the same place in YouTube). `kevent.rs`, `change` gives EBADF now. The teller
+turns Envoy on in YouTube 20 (`networkStackType` 3), so CI goes the same way as the phone.
 In CI the server itself asks YouTube to load again (first Short) or answers "This content isn't available" after 2.5 s of play: Google does not
 trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
-devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either: look at the keychain and the JavaScript.
+devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either.
 
 **iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video), open.** It moves between icons and edges
 and goes when the icon rests; the dark trails in Settings (Mali-G615) may be the same.
