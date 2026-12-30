@@ -106,6 +106,10 @@ if p.poll() is None:
     screen.tilt()  # the wallpaper follows it, as far as it can
     screen.shot("tilted")
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
+    # Control Center's brightness slider: "androk: brightness" in the log tells what came of it. Where it stands is a guess.
+    ui.step(screen, p, "control-center", 390, 4, 390, 450, quiet=8, limit=40)
+    ui.step(screen, p, "brightness", 250, 400, 250, 250, 0.6, quiet=8, limit=30)
+    ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     ui.step(screen, p, "general", 101, 577, quiet=8, limit=40)
     # Where the row "About" stands is a guess: the second tap is for a page whose first one missed.

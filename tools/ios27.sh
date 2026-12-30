@@ -81,6 +81,7 @@ export ANDROI_TWEAKS=1
 GPU_HOST=tools/gpu-linux/out/gpu-host timeout 1700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 600 | tee logs27/watch.txt
 pkill -KILL androk; pkill -KILL gpu-host
 rm -f logs27/*.sock; ls -la logs27
+echo '== brightness'; grep -a 'androk: brightness' logs27/boot1.log | cut -d: -f2- | tail -n 40
 echo '== tweaks'; grep -a -o 'androi-tweak: .*' logs27/boot1.log | sort | uniq -c | head -40; grep -a 'tweaks go into' logs27/boot1.log | cut -d: -f2- | sort | uniq -c; ls -la iosroot/private/var/mobile/.eksafemode 2>/dev/null
 gzip -f logs27/*.log
 exit 0

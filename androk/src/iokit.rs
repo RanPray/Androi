@@ -317,6 +317,20 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
     }
+    // Without its driver CoreBrightness keeps the brightness slider to itself. After iDroid's registry.go (backlightService, GPL-3.0): the range is
+    // the product's own from the tree, in nits (16.16), and only where the node has its table, without which backboardd ends.
+    if let Some(l) = b.nodes.iter().position(|n| n.name == "backlight" && n.planes & 2 != 0 && n.props.get("backlight-marketing-table").is_some()) {
+        let of = |k: &str| match b.nodes[l].props.get(k) { Some(V::Data(d)) if d.len() == 4 => u32::from_le_bytes(d[..].try_into().unwrap()) as u64, _ => 0 };
+        let (most, mid, least, amps, amp) = (of("LmaxProduct"), of("LmidProduct"), of("LminProduct"), of("calibratedMaxCurrent"), of("calibratedMidCurrent"));
+        let level = |min, max, v| dict(&[("min", num(min)), ("max", num(max)), ("value", num(v))]);
+        let milli = |f: u64| f * 1000 >> 16;
+        let props = dict(&[("IOClass", st("AppleARMBacklight")), ("IOProviderClass", st("AppleARMIODevice")), ("backlight-control", V::Bool(true)),
+            ("IODisplayParameters", dict(&[("brightness", level(0, 0x10000, 0x8000)), ("BrightnessMilliNits", level(milli(least), milli(most), milli(mid))),
+                ("BrightnessMicroAmps", level(0, milli(amps), milli(amp)))])),
+            ("backlight-calibration-parameters", dict(&[("lMaxProduct", num(most)), ("lMidProduct", num(mid)), ("lMinProduct", num(least)),
+                ("lMaxPanel", num(most)), ("lMidPanel", num(mid)), ("lMinPanel", num(least)), ("milliAmps2NitsScaleFactor", num(1 << 16))]))]);
+        b.add("AppleARMBacklight", "AppleARMBacklight", &["AppleARMBacklight", "IOService", "IORegistryEntry", "OSObject"], 1, props, Some(l));
+    }
     // The framebuffer service sits on the display pipe, where IOMobileFramebuffer looks for it.
     if let Some(d) = b.nodes.iter().position(|n| n.name == "disp0" && n.planes & 2 != 0) {
         b.add("disp0", "IOMobileFramebufferShim", &["IOMobileFramebufferShim", "IOMobileFramebuffer", "IOService", "IORegistryEntry", "OSObject"], 1,
@@ -665,8 +679,13 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
     }
 }
 
-/// io_connect_set_properties, io_registry_entry_set_properties: how often iOS wants a motion sensor's samples.
+/// io_connect_set_properties, io_registry_entry_set_properties: how often iOS wants a motion sensor's samples, and where its
+/// brightness slider is (16.16; after iDroid's service_properties).
 pub fn set_properties(n: usize, raw: &[u8]) {
+    if reg()[n].cls == "AppleARMBacklight" {
+        if let Some(&V::Num(v @ 0..=65536, _)) = matching(raw).as_ref().and_then(|p| p.get("DisplayBrightnessSliderPosition")) { crate::hid::brightness(v as u32); }
+        return;
+    }
     if !conforms(&reg()[n], "IOHIDEventService") { return; }
     if let Some(us) = matching(raw).as_ref().and_then(|p| p.get("ReportInterval")) { crate::hid::rate(&reg()[n].name, us.n() as u32); }
 }

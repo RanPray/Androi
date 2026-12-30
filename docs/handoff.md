@@ -189,6 +189,10 @@ on that phone yet.** It moves between icons and edges and goes when the icon res
 it had the two in-place read workarounds, which our patch kept from the Adreno 6xx; `Runtime-Turnip-on-the-Adreno-6xx-…` gives them those too. Costs a
 subpass and barriers there, not measured. No log of that phone: if it runs on Qualcomm's own driver it had them already. The dark trails in Settings (Mali-G615) are another driver.
 
+**Brightness**: iOS's slider dims iOS's own window (`IosActivity`), not Android's setting. CoreBrightness only tells where the slider is to a service
+`AppleARMBacklight` under the tree's `backlight` node (`iokit.rs`, after iDroid); the position goes over the panel socket as `IDSR` 6. The app follows it
+only after a finger was on iOS's screen, so a start does not change the phone's brightness.
+
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
 a workloop that is being served wakes nobody. `the_cost_of_a_look` (ignored) measures it.

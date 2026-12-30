@@ -165,6 +165,8 @@ pub fn media_volume() -> Option<(i32, i32)> {
     Some((step.parse().ok()?, max.parse().ok()?))
 }
 pub fn set_media_volume(step: i32) { call_s(jni_str!("setMediaVolume"), &step.to_string()); }
+/// 0..1, for iOS's window; Android's own setting stays.
+pub fn brightness(level: f32) { call_s(jni_str!("brightness"), &level.to_string()); }
 /// The phone's own volume, while iOS is not on screen.
 pub fn volume(up: bool) { call_s(jni_str!("volume"), if up { "up" } else { "down" }); }
 pub fn share_text(t: &str) { call_s(jni_str!("shareText"), t); }

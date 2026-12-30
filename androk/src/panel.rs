@@ -2,7 +2,7 @@
 //! the app gives in ANDROI_PANEL (every androk process inherits it). After iDroid's hostlink
 //! (GPL-3.0): a frame is u32 'IDFB', u32 width, u32 height, u32 sequence, all little-endian,
 //! then width * height * 4 bytes of RGBA. 'IDSR', a motion sensor (hid.rs) and the microseconds between its samples that iOS
-//! wants (0: none), and 0, comes when that changes; as sensor 4 the display itself: 1 on, 2 off. The process that
+//! wants (0: none), and 0, comes when that changes; as sensor 4 the display itself: 1 on, 2 off; as 6 the brightness slider: 1 to 65537, 0 not known. The process that
 //! presents (backboardd) serves it.
 
 use std::io::Write;
@@ -12,7 +12,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 pub const MAGIC: u32 = u32::from_le_bytes(*b"IDFB");
 
 /// The newest frame, and how often iOS wants each sensor's samples; last, the display.
-struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 5])>, ready: Condvar }
+struct Panel { news: Mutex<(Option<Vec<u8>>, [u32; 6])>, ready: Condvar }
 
 /// Opens the socket. Touches need it even when the GPU host shows every frame and present never runs.
 pub fn serve() { panel(); }
@@ -24,7 +24,7 @@ fn panel() -> Option<&'static Panel> {
         let path = std::env::var_os("ANDROI_PANEL")?;
         let _ = std::fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| crate::ipc::log(&format!("androk: panel {path:?}: {e}"))).ok()?;
-        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0, 0, 0, 1, 0])), ready: Condvar::new() }));
+        let p: &'static Panel = Box::leak(Box::new(Panel { news: Mutex::new((None, [0, 0, 0, 1, 0, 0])), ready: Condvar::new() }));
         crate::ipc::log("androk: panel socket open");
         // locationd is another process than this one: what it wants of the sensors comes through the shared memory.
         #[cfg(target_arch = "aarch64")]
@@ -42,7 +42,7 @@ fn panel() -> Option<&'static Panel> {
 
 /// Writes each newest frame; a slow viewer skips frames, never part of one.
 fn send(p: &Panel, mut c: UnixStream) {
-    let mut told = [0; 5];
+    let mut told = [0; 6];
     loop {
         let (mut out, rates) = {
             let mut g = p.news.lock().unwrap();
@@ -63,7 +63,7 @@ pub fn power(on: bool) {
     rate(4, if on { 1 } else { 2 });
 }
 
-/// Tells the app how often iOS wants samples of a sensor (1 to 3 and 5, hid.rs). Only in the process with the panel.
+/// Tells the app how often iOS wants samples of a sensor (1 to 3 and 5, hid.rs; 6: the brightness). Only in the process with the panel.
 fn rate(kind: usize, us: u32) {
     let Some(p) = panel() else { return };
     p.news.lock().unwrap().1[kind - 1] = us;

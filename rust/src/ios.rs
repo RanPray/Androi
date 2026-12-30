@@ -977,7 +977,22 @@ pub fn touch(finger: u64, phase: u8, x: f32, y: f32) -> bool {
     let mut b = Vec::with_capacity(20);
     for v in [u32::from_le_bytes(*b"IDTC"), (finger % 5) as u32, phase as u32, x.to_bits(), y.to_bits()] { b.extend(v.to_le_bytes()); }
     if c.write_all(&b).is_err() { *g = None; }
+    TOUCHED.store(true, Relaxed);
     true
+}
+
+/// iOS's brightness slider, 1 to 65537, once the user moved it; 0: the phone keeps its own brightness.
+static BRIGHTNESS: AtomicU32 = AtomicU32::new(0);
+/// Since iOS started, a finger was on its screen: from then on a new position is the user's, before it is what iOS begins with.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+fn brightness(slider: u32) {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    if LAST.swap(slider, Relaxed) != slider && slider != 0 && TOUCHED.load(Relaxed) { BRIGHTNESS.store(slider, Relaxed); show_brightness(); }
+}
+/// For iOS's own window only: Android's setting stays as it is.
+pub fn show_brightness() {
+    #[cfg(target_os = "android")]
+    if let Some(s) = BRIGHTNESS.load(Relaxed).checked_sub(1) { crate::android::brightness(s as f32 / 65536.0); }
 }
 
 /// Sends words on the panel socket; false while backboardd is not there.
@@ -1116,6 +1131,8 @@ pub fn take_frame() -> Option<Screen> { SCREEN.lock().unwrap().take() }
 /// Reads frames from the panel socket while iOS runs, connecting again when backboardd restarts.
 fn watch(path: PathBuf) {
     use std::io::Read;
+    TOUCHED.store(false, Relaxed);
+    BRIGHTNESS.store(0, Relaxed);
     while busy() {
         let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(std::time::Duration::from_millis(250)); continue };
         *TOUCH.lock().unwrap() = c.try_clone().ok();
@@ -1123,7 +1140,7 @@ fn watch(path: PathBuf) {
         while c.read_exact(&mut h).is_ok() {
             let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
             let (w, hh, seq) = (v(1), v(2), v(3));
-            if v(0) == u32::from_le_bytes(*b"IDSR") { if w == 4 { display_power(hh == 1); } else { crate::motion::want(w, hh); } continue; }
+            if v(0) == u32::from_le_bytes(*b"IDSR") { if w == 4 { display_power(hh == 1); } else if w == 6 { brightness(hh); } else { crate::motion::want(w, hh); } continue; }
             if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
             let mut px = vec![0u8; (w * hh * 4) as usize];
             if c.read_exact(&mut px).is_err() { break; }
