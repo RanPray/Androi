@@ -15,6 +15,7 @@ steps.txt has the frame rates and crashes from androk's log.
 import array
 import atexit
 import collections
+import cmath
 import glob
 import gzip
 import json
@@ -412,11 +413,15 @@ def wait_ui(scr, p, t0):
     return False
 
 
+TONES = 100, 200, 400, 800, 1600, 3200, 6400, 12800  # as tools/webtest/movies.sh makes them
+
+
 class Speaker:
     """The app's end of iOS's sound (rust/src/sound.rs): how much came, how loud, and iOS's volumes."""
 
     def __init__(self, p):
         self.p, self.sock, self.frames, self.peak, self.volumes = p, None, 0, 0, []
+        self.last = array.array("h")  # the left channel's last second
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -433,6 +438,7 @@ class Speaker:
                         x = array.array("h", b[:len(b) // 2 * 2])
                         self.frames += len(x) // 2
                         self.peak = max(self.peak, max(x), -min(x))
+                        self.last = (self.last + x[::2])[-48000:]
             except OSError:
                 pass
             time.sleep(0.5)
@@ -443,6 +449,17 @@ class Speaker:
             self.sock.sendall(b"IDVL" + struct.pack("<f", v))
         except OSError as e:
             say(f"volume {v}: not sent ({e})")
+
+    def tones(self, name, v):
+        """How loud each tone of tones.wav comes at iOS's volume `v`, in dB below its level in the file."""
+        self.volume(v)
+        time.sleep(4)
+        x, out = self.last, []
+        for hz in TONES:
+            w = [cmath.exp(-1j * math.tau * hz * i / 48000) for i in range(480)]  # each fits 480 samples
+            a = abs(sum(sum(x[k::480]) * w[k] for k in range(480))) * 2 / max(len(x), 1) / 3276.7
+            out.append(f"{hz}: {20 * math.log10(max(a, 1e-6)):.1f}")
+        say(f"{name}: volume {v}, dB by Hz {', '.join(out)}")
 
     def heard(self, name):
         say(f"{name}: {self.frames / 48000:.1f} s of sound, peak {self.peak} of 32767, volumes from iOS {self.volumes}")
@@ -816,6 +833,9 @@ def do(scr, p, n, steps, speaker):
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
         if name == "import":  # of the ui-ipa job: "import RetroArch"
             ipas(scr, p, n, way)
+            continue
+        if name == "volume":  # "volume 0.5", while hi.com's tones play
+            speaker.tones(f"b{n}", float(way))
             continue
         if found and name[0] == "?" or [m for m in more if m.startswith("boot=") and m != f"boot={n}"]:
             continue

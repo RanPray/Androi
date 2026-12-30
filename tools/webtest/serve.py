@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-TYPES = {".html": "text/html; charset=utf-8", ".mp4": "video/mp4"}
+TYPES = {".html": "text/html; charset=utf-8", ".mp4": "video/mp4", ".wav": "audio/wav"}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
