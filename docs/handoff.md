@@ -184,7 +184,7 @@ trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
 devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either.
 
-**iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video, Snapdragon 720G, Adreno 618), fix not tried
+**iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video, Snapdragon 720G, Adreno 618), gone on 30 December, the owner says; before that: fix not tried
 on that phone yet.** It moves between icons and edges and goes when the icon rests. The Poco F7 lost blocks of 16x4 pixels the same way under Turnip until
 it had the two in-place read workarounds, which our patch kept from the Adreno 6xx; `Runtime-Turnip-on-the-Adreno-6xx-…` gives them those too. Costs a
 subpass and barriers there, not measured. No log of that phone: if it runs on Qualcomm's own driver it had them already. The dark trails in Settings (Mali-G615) are another driver.
