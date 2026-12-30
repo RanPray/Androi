@@ -226,6 +226,8 @@ def boot(n, gpu):
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROI_GPU_ONLY=app_const("GPU_ONLY") if gpu and os.environ.get("NO_GPU") == "apps" else "", ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROK_SELINUX="1", ANDROI_CAMERA=CAMERA, ANDROI_MIC=MIC, ANDROI_HAPTIC=HAPTIC, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1;" + os.environ.get("ANDROI_SYSTEM_ENV", ""), ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
+    if "backboardd" in env["ANDROK_OSLOG_FOR"]:  # asked for by hand: the brightness slider, off in the app (iokit.rs)
+        env["ANDROK_BACKLIGHT"] = "1"
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
