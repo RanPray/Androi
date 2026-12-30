@@ -619,6 +619,15 @@ smoothly on the same phones. No phone has tried any of this yet.
   - Imports of iOS's memory are refused on the owner's Adreno too, which is smooth: not the cause.
 - PanVK lost the device on the 8350 after three minutes (`vkWaitSemaphores`, render pipeline of the wallpaper). Its host lived on and the
   screen stood still; `ios.rs`, `keep_gpu` ends such a host now, and iOS's screen starts anew, at most five times. Why it was lost is open.
+- **iOS 27.3's screen could stand still for good, with no crash and a green job** (runs s27, s27e and 52767895251: 27 to 32 steps in a
+  row without a new picture, from the moment an app is left). backboardd's render thread waits in `commitAndWaitUntilSubmitted`, a
+  second at a time for ever. Each time runningboardd had just suspended `MercuryPosterExtension` (the wallpaper), whose picture had come
+  back from the GPU less than a second before: its own threads tell the render server so, and `stand_still` stopped them first. The
+  release signals of our own swaps were all given. A suspended program now runs 3 seconds more (`GRACE`, `ipc.rs`). This is concluded
+  from the logs; `tools/ios27.sh` fails now at 8 steps in a row without a picture (a good run has 5 at most), and three runs go at once.
+  Do not take that workflow's older green ticks for a proof. A fourth run (s27d) stood still elsewhere, in a ulock 0x1000002: open.
+- The CI's phone never got "crowded" (`jetsam.rs`): matrix `"crowded":1` (`ANDROK_CROWDED`) makes it so. In run lag2 the watchdog ended
+  Camera as its video viewer was left (a slow software GPU, or a hang: the dump was empty, as 50 ms were too few; it is 400 now).
 - Open: YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026

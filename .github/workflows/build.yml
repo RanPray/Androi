@@ -264,6 +264,7 @@ jobs:
       ANDROK_NOPAC: ${{ matrix.nopac }}
       ANDROI_CPU_ICONS: ${{ matrix.icons }}
       ANDROI_SYSTEM_ENV: ${{ matrix.env }}
+      ANDROK_CROWDED: ${{ matrix.crowded }}
       GPU_HIDE: ${{ matrix.hide }}
       NO_GPU: ${{ matrix.cpu }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}

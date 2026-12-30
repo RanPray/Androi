@@ -25,7 +25,8 @@ impl Memory {
     fn short(&self) -> bool { self.total != 0 && (self.free < 700 || self.free < 1200 && self.swap_free * 10 < self.swap) }
     /// Android pushes iOS's pages to swap and SpringBoard waits for them: a Poco F7 with 1.6 of 11.2 GB free and 8 GB in
     /// swap read 1,800 pages back a second. iDroid's limits (35 % free, a quarter of the RAM in swap).
-    fn crowded(&self) -> bool { self.free * 100 < self.total * 35 && self.swapped() * 100 >= self.total * 25 }
+    /// ANDROK_CROWDED: the CI's machines never come to it.
+    fn crowded(&self) -> bool { self.free * 100 < self.total * 35 && self.swapped() * 100 >= self.total * 25 || std::env::var_os("ANDROK_CROWDED").is_some_and(|v| !v.is_empty()) }
 }
 
 /// When each program was ended last (seconds), and how often in a row it came back within minutes.

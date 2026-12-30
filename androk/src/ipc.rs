@@ -591,12 +591,18 @@ pub fn suspend(pid: i32, on: bool) -> bool {
     true
 }
 
+/// The seconds a suspended program still runs. Its own threads tell the render server that its last picture is done; iOS 27's
+/// wallpaper, stopped between the picture and the telling, left the screen waiting for that for good.
+const GRACE: u64 = 3;
 /// Before this thread goes back to guest code: waits while the process is suspended. Widgets and wallpapers that iOS 27 had
 /// suspended drew on and took the CPU from the screen. Nowhere else, so that none stands still with a lock of the kernel's
 /// (after iDroid's wait_task_hold, GPL-3.0).
 pub fn stand_still() {
-    let Some(held) = k().tasks.get(me()).map(|t| &t.held) else { return };
-    while held.load(SeqCst) != 0 { shm::wait(held, 1, None); }
+    let Some(t) = k().tasks.get(me()) else { return };
+    while t.held.load(SeqCst) != 0 {
+        if monotonic_seconds() < t.suspended + GRACE { return; }
+        shm::wait(&t.held, 1, None);
+    }
 }
 
 /// proc_info's dirty control (bsd/kern/kern_memorystatus.c): a daemon that tracks says when it has work, so the
@@ -2841,6 +2847,8 @@ pub(crate) mod tests {
         k().tasks[task].pid = pid;
         stand_still(); // not suspended: at once
         assert!(suspend(pid, true) && suspend(pid, true));
+        stand_still(); // not yet: it tells of its last picture
+        k().tasks[task].suspended = monotonic_seconds().saturating_sub(GRACE);
         let start = Instant::now();
         let t = std::thread::spawn(move || { stand_still(); start.elapsed() });
         std::thread::sleep(Duration::from_millis(30));

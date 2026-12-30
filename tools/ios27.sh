@@ -88,4 +88,11 @@ echo '== brightness'; grep -a 'androk: brightness' logs27/boot1.log | cut -d: -f
 echo '== sound'; grep -E '^(settings|tones):' logs27/steps.txt | tee -a logs27/speaker.txt
 echo '== tweaks'; grep -a -o 'androi-tweak: .*' logs27/boot1.log | sort | uniq -c | head -40; grep -a 'tweaks go into' logs27/boot1.log | cut -d: -f2- | sort | uniq -c; ls -la iosroot/private/var/mobile/.eksafemode 2>/dev/null
 gzip -f logs27/*.log
-exit 0
+# Up to 5 steps in a row show nothing new in a good run; a screen that stood still for good made 18 and more, with no crash.
+python3 - <<'EOF'
+import itertools, sys
+told = [("NO new" in l) for l in open("logs27/steps.txt", errors="replace") if "NO new" in l or "first picture after" in l]
+most = max((len(list(g)) for none, g in itertools.groupby(told) if none), default=0)
+print(f"== {len(told)} steps, {most} in a row without a new picture")
+if most >= 8 or not told: sys.exit("THE SCREEN STOOD STILL")
+EOF
