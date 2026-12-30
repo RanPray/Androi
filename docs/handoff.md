@@ -617,8 +617,9 @@ smoothly on the same phones. No phone has tried any of this yet.
   - The QUIC fix (`come_to`) left a datagram socket's error in the poll set, which answered for ever (`source`).
   - A video's first picture was green. The GPU now hears of each write's end (`written`); `write_ends` is gone. Not reproduced in CI.
   - Imports of iOS's memory are refused on the owner's Adreno too, which is smooth: not the cause.
-- Open: PanVK lost the device on the 8350 after three minutes (`vkWaitSemaphores`, render pipeline of the wallpaper), and nothing makes it
-  again; YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
+- PanVK lost the device on the 8350 after three minutes (`vkWaitSemaphores`, render pipeline of the wallpaper). Its host lived on and the
+  screen stood still; `ios.rs`, `keep_gpu` ends such a host now, and iOS's screen starts anew, at most five times. Why it was lost is open.
+- Open: YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 

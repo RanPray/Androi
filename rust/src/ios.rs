@@ -922,10 +922,19 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
 /// Starts the GPU's host again where it ends while iOS runs. iOS's screen server ends with it and
 /// starts anew, and androk's processes wait for the new one (androk/src/gpu.rs, `device`): the user
 /// sees iOS come back as after a respring. Its socket goes when it is given up: no one waits then.
+/// A host whose device is lost (PanVK on a Mali-G615) lives on and draws nothing more: it is ended here.
 fn keep_gpu(androk: &std::path::Path) {
+    let log = crate::data_dir().join("gpu-host.log");
     for again in 0..=5 {
+        let mut at = std::fs::metadata(&log).map_or(0, |m| m.len());
+        let mut looks = 0u32;
         let ended = loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
+            looks += 1;
+            if looks % 10 == 0 && device_lost(&log, &mut at) {
+                line("the GPU's device was lost: its host starts again");
+                if let Some(c) = GPU.lock().unwrap().as_mut() { let _ = c.kill(); }
+            }
             match GPU.lock().unwrap().as_mut() { None => return, Some(c) => if let Ok(Some(s)) = c.try_wait() { break s } }
         };
         *GPU.lock().unwrap() = None;
@@ -934,6 +943,16 @@ fn keep_gpu(androk: &std::path::Path) {
         if !running() { return stop_gpu(); }
     }
     let _ = std::fs::remove_file(crate::data_dir().join("gpu/gpu.sock"));
+}
+
+/// Whether the host has told of its device's loss since `at`, which moves on past the whole lines read.
+fn device_lost(log: &std::path::Path, at: &mut u64) -> bool {
+    use std::io::{Read, Seek};
+    let mut new = Vec::new();
+    let read = std::fs::File::open(log).and_then(|mut f| { f.seek(std::io::SeekFrom::Start(*at))?; f.read_to_end(&mut new) });
+    let Some(end) = read.ok().and_then(|_| new.iter().rposition(|b| *b == b'\n')) else { return false };
+    *at += end as u64 + 1;
+    new[..end].windows(16).any(|w| w == b"(rt-device-lost)")
 }
 
 /// SIGTERM first: the host takes it as a quiesce and writes its pipeline cache (up to 2.5 s), so
@@ -1262,6 +1281,17 @@ mod tests {
             assert_eq!(net["Service"].as_dictionary().unwrap().len(), 1);
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_lost_device_is_seen_once_and_only_in_whole_lines() {
+        let f = std::env::temp_dir().join(format!("androi-lost-{}", std::process::id()));
+        let mut at = 0;
+        let mut look = |text: &str| { std::fs::write(&f, text).unwrap(); super::device_lost(&f, &mut at) };
+        assert!(!look("up\nwas lost (rt-dev"));
+        assert!(look("up\nwas lost (rt-device-lost)\n"));
+        assert!(!look("up\nwas lost (rt-device-lost)\nlost in flight (rt-device-lost-in-flight)\n"));
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
