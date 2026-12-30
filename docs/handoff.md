@@ -605,6 +605,21 @@ smoothly on the same phones. No phone has tried any of this yet.
 - The `mali_gralloc: ... invalid write locks` lines of that phone come from Android's own codec. Our decoder reads stride,
   slice height and crop from the output format and was right in every size logged there.
 
+- **Both testers tried d9d1376: still slow, zammm's phone slower than before.** What their logs say, and what follows it (no phone has
+  tried the changes yet):
+  - The GPU is not the limit (14 to 441 ms of work a second). `method 0x107` of many seconds is the wait for completions, not a slow call.
+  - launchd used a median of 31 % of a CPU (6 % in zammm's older log), from the fourth minute on, also while it started nothing. 9 to 19
+    messages waited for it, and iOS's watchdog ended Instagram, whose threads waited there; TikTok, Photos and Camera went the same way.
+    `kevent.rs` looked at all of launchd's knotes and descriptors up to 200 times a second; it is told now. **CI never showed the
+    load** (0 to 1 % when idle, before and after), so that this was all of it is not proven: the health report names launchd's threads.
+  - 300 idle daemons ended in half an hour with 3 GB free, some up to 17 times, the icon service each time it had no work: no icon was
+    drawn. `needless` keeps iDroid's times now, and `CORE` never ends.
+  - The QUIC fix (`come_to`) left a datagram socket's error in the poll set, which answered for ever (`source`).
+  - A video's first picture was green. The GPU now hears of each write's end (`written`); `write_ends` is gone. Not reproduced in CI.
+  - Imports of iOS's memory are refused on the owner's Adreno too, which is smooth: not the cause.
+- Open: PanVK lost the device on the 8350 after three minutes (`vkWaitSemaphores`, render pipeline of the wallpaper), and nothing makes it
+  again; YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
+
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 
 None of it is confirmed on that phone: ask for a try of each with a new build, and Share logs at once.

@@ -296,9 +296,9 @@ fn waits_told(was: &HashMap<i32, [u64; 4]>, now: &HashMap<i32, [u64; 4]>, secs: 
         v.sort_by_key(|t| std::cmp::Reverse(t.1[by]));
         v.iter().take(3).map(|(t, [ran, waited, times, read])| format!("{t}{} ran {ran} ms, waited {waited} ms, {times} times, read {read} pages, nice {}", named(*t), unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect::<Vec<_>>().join("; ")
     };
-    let (waited, read) = (most(1), most(3));
+    let (ran, waited, read) = (most(0), most(1), most(3));
     let sum = |i: usize| v.iter().map(|t| t.1[i]).sum::<u64>();
-    format!("{} ms a second, all its threads together; {waited}. Pages read back: {} a second; {read}", sum(1), sum(3))
+    format!("{} ms a second, all its threads together; {waited}. They ran {} ms; {ran}. Pages read back: {} a second; {read}", sum(1), sum(0), sum(3))
 }
 
 /// One line on what the phone has left and who uses it: without it a slow phone's log said that all was late, not why.
