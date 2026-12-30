@@ -93,11 +93,28 @@ fn ns_of(mach: u64) -> u64 { let (n, m) = (now_ns(), mach_now()); if m > mach { 
 /// A swap as SwapEnd gave it, at `given` (ns); `asked`: the presentation time it asks for (mach).
 /// `waits`, `signals`: the events it names and their values.
 struct Swap { id: u32, surface: u32, asked: u64, given: u64, waits: Vec<(u64, u64)>, signals: Vec<(u64, u64)> }
-struct Queue { started: bool, next: VecDeque<Swap>, busy: bool }
-static QUEUE: Mutex<Queue> = Mutex::new(Queue { started: false, next: VecDeque::new(), busy: false });
+/// `given`: while the app reads a surface's pages, the signals given for it.
+struct Queue { started: bool, next: VecDeque<Swap>, busy: bool, given: Vec<(u64, u64)> }
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { started: false, next: VecDeque::new(), busy: false, given: vec![] });
 /// How long a swap waits for its picture before it is shown as it is (ms).
 const PICTURE_WAIT: u64 = 1000;
 static CHANGED: Condvar = Condvar::new();
+
+impl Queue {
+    /// The signals of the swaps in the queue that show the picture being read once more: they wait for no value past the ones given.
+    /// The read waits for the frame iOS has posted into the surface next, and that one for these: behind the read, iOS 27 stood still for good.
+    fn repeated(&mut self) -> Vec<(u64, u64)> {
+        let mut now = vec![];
+        for s in &mut self.next {
+            let again = |given: &[(u64, u64)], (e, v): (u64, u64)| given.iter().any(|g| g.0 == e && g.1 > v);
+            if !s.waits.is_empty() && s.waits.iter().all(|&w| again(&self.given, w)) {
+                self.given.extend(&s.signals);
+                now.append(&mut s.signals);
+            }
+        }
+        now
+    }
+}
 
 /// SwapEnd: queues the surface for the screen. Without the kernel lock: it can wait.
 pub fn swap_end(id: u32, surface: u32, asked: u64, waits: Vec<(u64, u64)>, signals: Vec<(u64, u64)>) {
@@ -111,6 +128,7 @@ pub fn swap_end(id: u32, surface: u32, asked: u64, waits: Vec<(u64, u64)>, signa
     if !events { q = CHANGED.wait_timeout_while(q, Duration::from_millis(100), |q| !q.next.is_empty() || q.busy).unwrap().0; }
     let late = if events { None } else { q.next.pop_back_if(|s| s.waits.is_empty() && s.signals.is_empty()) };
     q.next.push_back(Swap { id, surface, asked, given: now_ns(), waits, signals });
+    for (e, value) in q.repeated() { gpu::event_signal(e, value); } // with the lock: an event's values go up
     drop(q);
     CHANGED.notify_all();
     // Held here, iOS draws its next frame for the time it is then; a queue would show each stale one, ever later. Two, as one holds
@@ -184,8 +202,15 @@ fn show_swaps() {
                 // Its signals go first: reading the pages waits for all the work posted on the surface, and iOS 27
                 // has posted the next frame into it by then, which waits for them.
                 // shortcut: the view can show that frame in place of this one, keep a copy of each if it matters
-                for (e, value) in owed.drain(..).chain(s.signals.drain(..)) { gpu::event_signal(e, value); }
+                {
+                    let mut q = QUEUE.lock().unwrap();
+                    q.given = owed.drain(..).chain(s.signals.drain(..)).collect();
+                    let again = q.repeated();
+                    let first = q.given.len() - again.len();
+                    for &(e, value) in q.given[..first].iter().chain(&again) { gpu::event_signal(e, value); }
+                }
                 show(s.surface, s.id);
+                QUEUE.lock().unwrap().given.clear();
             }
         }
         if shown.is_none() || info().untold { tell(Shown { swap: s.id, glass: 0, lead: 0, age: 0, transit: 0 }); }
@@ -432,6 +457,20 @@ mod tests {
             p.shown(&Shown { swap: i, glass, lead: LEAD, age: glass - beat, transit: work });
             (glass - asked) as i64 / period() as i64
         }).collect()
+    }
+
+    #[test]
+    fn a_picture_swapped_twice_gives_both_signals_before_it_is_read() {
+        let swap = |id, wait, signal| Swap { id, surface: 1, asked: 0, given: 0, waits: vec![wait], signals: vec![signal] };
+        // As iOS 27.3 froze: 2940 is read, 2941 shows the same picture, 2942 another surface's; 2943 is a new picture of the first.
+        let next = [swap(2941, (1, 2854), (1, 2856)), swap(2942, (2, 2933), (2, 2934)), swap(2943, (1, 2857), (1, 2858))].into();
+        let mut q = Queue { started: true, next, busy: true, given: vec![(1, 2855)] };
+        assert_eq!(q.repeated(), [(1, 2856)]);
+        assert_eq!(q.repeated(), []);
+        assert_eq!(q.next.iter().map(|s| s.signals.len()).collect::<Vec<_>>(), [0, 1, 1]);
+        q.given.clear(); // nothing is read
+        q.next.push_back(swap(2944, (1, 2857), (1, 2859)));
+        assert_eq!(q.repeated(), []);
     }
 
     #[test]

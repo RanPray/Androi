@@ -654,6 +654,10 @@ smoothly on the same phones. No phone has tried any of this yet.
   none of those, but four dumps each of a screen that stood still for seconds after a swipe (four is the most a log takes) and then went on; two of
   each phone's four show backboardd in a 0x107 wait. Whether it is the same fault is not known.
   The next dump lists the last swaps with their events (`display::tell_last`).
+- That freeze, at 6cd2141 (run 52797391666: 1 and 2 froze, 3 went through): the display's own thread stood in swap 2940 (4402 in the other). iOS had
+  swapped the same surface twice in a row; the app's view reads the first one's pages, which waits for the next frame posted into the surface,
+  which waits for the second swap's signal, which was queued behind the read. Those signals now go before or during it (`Queue::repeated`). Only
+  where the app's view shows the picture (no Vulkan layer, CI): both Dimensity logs have "copied", so their short standstills are another fault.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
