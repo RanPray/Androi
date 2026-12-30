@@ -146,6 +146,9 @@ pub fn started(fd: i32) { known(fd, |m| m.idle = false); }
 pub fn is_system(fd: i32) -> bool { known(fd, |m| m.events.is_some()).unwrap_or(false) }
 pub fn is_route(fd: i32) -> bool { known(fd, |m| m.route).unwrap_or(false) }
 
+/// How many SYNs Linux may send again so that a connect ends no sooner than after `limit` seconds: the first goes after 1 s, each
+/// next after twice the time, at most 120 s. After iDroid's bsd_net.cpp (GPL-3.0).
+fn syn_retries(limit: i32) -> i32 { (1..127).find(|&r| if r <= 6 { (2 << r) - 1 } else { 127 + (r - 6) * 120 } >= limit).unwrap_or(127) }
 fn int_option(fd: i32, level: i32, opt: i32) -> Option<i32> {
     let (mut v, mut n) = (0i32, 4u32);
     (unsafe { libc::getsockopt(fd, level, opt, &mut v as *mut i32 as _, &mut n) } == 0).then_some(v)
@@ -736,8 +739,8 @@ fn how(level: i32, opt: i32) -> Option<How> {
         (6, 0x101) => Host(6, libc::TCP_KEEPINTVL),
         (6, 0x102) => Host(6, libc::TCP_KEEPCNT),
         (6, 0x201) => Host(6, 25), // TCP_NOTSENT_LOWAT
-        // NOPUSH, NOOPT, CONNECTIONTIMEOUT, RXT_CONNDROPTIME, RXT_FINDROP, KEEPALIVE_OFFLOAD, SENDMOREACKS, ENABLE_ECN, FASTOPEN, ..
-        (6, 0x4 | 0x8 | 0x20 | 0x80 | 0x81 | 0x100 | 0x103 | 0x104 | 0x105 | 0x108 | 0x202 | 0x203) => Accept,
+        // NOPUSH, NOOPT, RXT_CONNDROPTIME, RXT_FINDROP, KEEPALIVE_OFFLOAD, SENDMOREACKS, ENABLE_ECN, FASTOPEN, ..
+        (6, 0x4 | 0x8 | 0x80 | 0x81 | 0x100 | 0x103 | 0x104 | 0x105 | 0x108 | 0x202 | 0x203) => Accept,
         (41, 4) => Host(41, libc::IPV6_UNICAST_HOPS),
         (41, 10) => Host(41, libc::IPV6_MULTICAST_HOPS),
         (41, 11) => Host(41, libc::IPV6_MULTICAST_LOOP),
@@ -840,6 +843,10 @@ pub fn option(fd: i32, level: i32, opt: i32, val: u64, len: u64, get: bool) -> R
         }
         (0, 0x25e0, true) => return int(if name_of(fd, true).is_ok() { EN0 as i32 } else { 0 }), // IP_OUT_IF: ties a socket to its path
         (6, 0x106 | 0x200, true) => return answer(&tcp_info(fd, opt == 0x106)?),
+        // TCP_CONNECTIONTIMEOUT, which an app's own time limit becomes: without it a server that is not there took two minutes.
+        // shortcut: reads 0, and 0 leaves the limit as it is; keep the seconds when an app asks for them back
+        (6, 0x20, true) => return int(0),
+        (6, 0x20, false) => return match word()? { ..=0 => Ok(0), s => set(6, libc::TCP_SYNCNT, &syn_retries(s).to_le_bytes()) },
         _ => {}
     }
     match how(level, opt) {
@@ -1227,6 +1234,14 @@ mod tests {
         closed(fd);
         assert_eq!(necp_action(fd, 1, Some(&mut id), &mut [1]), Err(EBADF));
         unsafe { libc::close(fd) };
+    }
+
+    #[test]
+    fn a_connect_ends_no_sooner_than_its_limit() {
+        assert_eq!([1, 3, 4, 30, 60, 75, 127, 128, i32::MAX].map(super::syn_retries), [1, 1, 2, 4, 5, 6, 6, 7, 127]);
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap(); // no TCP: an error, no panic
+        let v = 10i32;
+        assert!(super::option(std::os::fd::AsRawFd::as_raw_fd(&s), 6, 0x20, &v as *const i32 as u64, 4, false).is_err());
     }
 
     #[test]

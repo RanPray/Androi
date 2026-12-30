@@ -216,7 +216,10 @@ fn now_ns() -> u64 {
 pub fn write_held(addr: u64) -> bool {
     if addr < HELD[0].load(Ordering::Acquire) || addr >= HELD[1].load(Ordering::Acquire) { return false; }
     while HELD[2].load(Ordering::Acquire) == u64::MAX { unsafe { libc::usleep(50) }; }
-    now_ns() < HELD[2].load(Ordering::Acquire)
+    // A thread has one such fault at most: the next is its own, and went round for two seconds here (after iDroid's vm.cpp).
+    thread_local! { static AGAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    let until = HELD[2].load(Ordering::Acquire);
+    now_ns() < until && AGAIN.replace(until) != until
 }
 
 /// Whether what faulted at `addr` is allowed by now: another thread had the page closed for a moment (`share`, or its own

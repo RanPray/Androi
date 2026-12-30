@@ -579,7 +579,12 @@ smoothly on the same phones. No phone has tried any of this yet.
 - With PanVK a frame went through an ImageReader and a CPU wait for its fence on the window's thread. The host of 30 December hands
   its own buffers over and waits on a thread of its own. The phones that were slow had the old one.
 - The CPUs ran at about half their clocks while frames were late, although both hint sessions stood; this kernel refuses a utilization
-  floor. The sessions are the same as iDroid's, only its launch boost (`launch_boost.h`, 1.5 s of an app's start) is not here.
+  floor. The sessions are the same as iDroid's, an app's start included (`gpu.rs`, `frame_thread`).
+- A swap was queued however far behind the screen was; at most two wait now (`display.rs`, `swap_end`, since `fc26c71`). iDroid measured
+  it on a Mali-G615 MC2 at 120 Hz: opening a page fell from 75 ms behind to 19. Neither tester's build had it.
+- A killed process left its uses of a surface behind, and the pool made new buffers for them (`iosurface.rs`, `end_uses`).
+- TCP_CONNECTIONTIMEOUT was ignored: an unanswered connect took two minutes whatever the app had asked for (`net.rs`, `syn_retries`).
+- `io_iterator_next ... no such port` in the logs is a search for HID devices that are not there; CI's good runs have it too.
 - Looked at and not the cause of YouTube's faults: stop signals filling the signal stack (iDroid 6e190c4; ours do not nest), malloc's
   reclaim ring (4c00901; androk has none), reads into protected memory (b3989e0; only memory mapped twice is held, and briefly).
 - Open: YouTube's memory faults on the 8300, and what the 8 GB phone's swap and restarting widgets cost.

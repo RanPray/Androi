@@ -7,7 +7,7 @@
 
 use crate::iokit::V;
 use crate::shm;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 pub const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
 pub const NO_MEMORY: i32 = 0xe00002bdu32 as i32;
@@ -59,7 +59,9 @@ struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu:
 /// `held`: the references of each task, which go with it. `top`: the slots ever used. `dying`: how
 /// many slots wait for the GPU, looked at from `cursor` on. `gone_events`: the events of surfaces that are gone, for the host.
 #[repr(C)]
-pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, gone_events: [u64; 256], s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX] }
+pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, gone_events: [u64; 256], s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX],
+    /// How many of a surface's uses (ST_USE) each task added: they go with its last reference.
+    used: [[AtomicU16; crate::ipc::MAXT]; MAX] }
 
 fn table() -> &'static mut Table { crate::ipc::surfaces() }
 
@@ -253,6 +255,7 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     s.uses = s.uses.wrapping_add(1) % (1 << 19); // ids stay under 2^31
     (s.id, s.refs, s.kv, s.on_gpu, s.ports, s.p) = (s.uses * MAX as u32 + slot as u32 + 1, 1, 0, false, 0, p);
     t.held[slot] = [0; crate::ipc::MAXT];
+    t.used[slot] = [const { AtomicU16::new(0) }; crate::ipc::MAXT];
     *mine(t, slot) = 1;
     let s = &t.s[slot];
     unsafe { *((s.at + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((s.at + ST_DISPLAYABLE) as *mut u8) = 1; }
@@ -324,12 +327,20 @@ pub fn event_named(id: u32, taken: bool) { let _g = table().lock.lock(); if let 
 
 pub fn release(id: u32) -> bool { let _g = table().lock.lock(); drop_refs(table(), id, 1) }
 
+/// Takes back the uses of a task that has no reference left: one that was killed ends none itself, and a buffer pool made a new
+/// buffer each time for one that looked used for ever. After iDroid's iosurface.cpp (GPL-3.0).
+fn end_uses(t: &mut Table, slot: usize, task: usize) {
+    let n = t.used[slot][task].swap(0, AcqRel) as u64;
+    if n != 0 && t.s[slot].id != 0 { let _ = uses(&t.s[slot]).fetch_update(AcqRel, Acquire, |v| Some(v.saturating_sub(n))); }
+}
+fn uses(s: &Surf) -> &'static AtomicU64 { unsafe { &*((s.at + ST_USE) as *const AtomicU64) } }
+
 /// The references a task that ended still had.
 pub fn task_gone(task: usize) {
     let _g = table().lock.lock();
     for slot in 0..table().top as usize {
         let n = std::mem::take(&mut table().held[slot][task]);
-        if n != 0 { let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
+        if n != 0 { end_uses(table(), slot, task); let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
     }
 }
 
@@ -534,8 +545,14 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
     match index {
         0 | 1 => { // the global use count up or down
             let Some(s) = held(id) else { return NOT_FOUND };
-            let n = unsafe { &*((s.at + ST_USE) as *const AtomicU64) };
-            if index == 0 { n.fetch_add(1, AcqRel); } else { let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); }
+            let (n, own) = (uses(s), &table().used[slot_of(id)][crate::ipc::task().max(0) as usize]);
+            if index == 0 {
+                n.fetch_add(1, AcqRel);
+                let _ = own.fetch_update(AcqRel, Acquire, |v| v.checked_add(1));
+            } else {
+                let _ = own.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); // it may end another's use
+                let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1));
+            }
             0
         }
         2 | 3 => { // lock / unlock (id, options, seed*): a writer's unlock changes the seed
@@ -558,6 +575,7 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
             {
                 let _g = table().lock.lock();
                 let t = table();
+                if *mine(t, slot_of(id)) == 1 { end_uses(t, slot_of(id), crate::ipc::task().max(0) as usize); }
                 if *mine(t, slot_of(id)) == 0 || !drop_refs(t, id, 1) { return NOT_FOUND; }
                 *mine(t, slot_of(id)) -= 1;
             }
@@ -606,6 +624,23 @@ mod tests {
         while event_name(id).is_some() { release(id); }
         assert_eq!((gone_events(), gone_events()), (vec![93], vec![]));
         assert!(!reserve_event(id, 94));
+    }
+
+    #[test]
+    fn a_killed_tasks_uses_end_with_it() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        assert!(retain(id)); // another holds it too
+        let count = || uses(find(table(), id).unwrap()).load(Acquire);
+        for i in [0, 0, 0, 1] { assert_eq!(trap(i, &[id as u64, 0, 0]), 0); }
+        uses(find(table(), id).unwrap()).fetch_add(1, AcqRel); // the other's use
+        assert_eq!(count(), 3);
+        assert_eq!(trap(5, &[id as u64, 0, 0]), 0); // this task's last reference
+        assert_eq!(count(), 1);
+        assert!(release(id));
     }
 
     /// The call as iOS 27.3's IOSurfaceClientSetBulkAttachments makes it (0xa0 bytes).
