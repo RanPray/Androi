@@ -510,6 +510,13 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **androk uses the CPU's own atomic instructions** (`androk/.cargo/config.toml`, LSE); before, 716 loops of `ldxr`/`stxr`. Its gain on a phone is not measured.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
 
+## Drivers brought up to iDroid's (29 December 2026)
+
+- Turnip: `tu-fix-rasterization-order-attachment-access-on-a7xx.patch`. iDroid saw icons cut diagonally and tiles in a checkerboard on an
+  Adreno 840 without it. The Poco F7 (Adreno 825, through Turnip) had icons with a notch in iOS 27.3: maybe this, to be looked at there.
+- PanVK: the tile heap of older kernels (Mali-G610, r32p1), depth and stencil state for each rendering (takes the place of our own patch for
+  the tile reads' formats), and less memory kept by command pools. No phone has tried them with Androi.
+
 ## Safari is white with the CPU renderer (for 0.4.1)
 
 - With `ANDROI_GPU_ONLY` (`7d8a0a1`) the camera shows its picture, but a web page stays white (issue #18, the `ui-apps` test).
