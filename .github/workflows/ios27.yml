@@ -2,6 +2,7 @@
 # Runs when tools/ios27.sh changes; build.yml leaves such a push out.
 name: iOS 27
 on:
+  workflow_dispatch:
   push:
     branches: [androk-dev, andarium]
     paths: [tools/ios27.sh, .github/workflows/ios27.yml]
