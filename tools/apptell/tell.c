@@ -1,6 +1,6 @@
-// For the CI's trial of one app (the workflow's `ipa` input) that shows an error and does not say why: tells the errors
-// it makes, with the code that made them, and the short protocol buffer messages it reads. It changes nothing.
-// androk loads it as the tweak injector, so it is in every app; it speaks up only in one with GPBMessage.
+// YouTube shows a loading circle or an error and does not say why: tells the steps of its player, the errors it makes and
+// what the server says of the video. It changes nothing. androk puts it into YouTube alone (proc.rs, inject). No address,
+// token or account goes into the log: of a message only its name, of a video's status its first words.
 typedef void *id;
 typedef const char *SEL;
 extern unsigned long long clock_gettime_nsec_np(int);
@@ -11,7 +11,7 @@ extern const void *_dyld_get_image_header(unsigned);
 extern const char *_dyld_get_image_name(unsigned);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern char *strstr(const char *, const char *);
-extern unsigned long strlen(const char *);
+extern int strcmp(const char *, const char *);
 extern id objc_getClass(const char *);
 extern SEL sel_registerName(const char *);
 extern id objc_msgSend(void);
@@ -25,6 +25,8 @@ static const char *text(id o) {
   const char *s = d ? SEND(const char *)(d, sel_registerName("UTF8String")) : 0;
   return s ? s : "";
 }
+
+static const char *plain(const char *s) { return strstr(s, "://") ? "(has an address)" : s; }
 
 static int errors, messages;
 static const char *base;  // of the app: image 0 is this library, dyld put it in
@@ -50,7 +52,7 @@ static struct { const char *class, *method; int show; id c; SEL s; void *real; }
   {"MLHAMQueuePlayer", "updateActiveTrackRenderers:", 1}, {"MLHAMQueuePlayer", "outputRouteDidChange"},
   {"MLHAMQueuePlayer", "outputDeviceDidBecomeUnavailable"}, {"MLHAMQueuePlayer", "maybeSwitchToAVPlayer"},
   {"MLHAMQueuePlayer", "didReceiveAudioSessionInterruptionWithType:options:"}, {"MLHAMQueuePlayer", "setupAudio"},
-  {"MLHAMQueuePlayer", "playerItem:didFailWithError:", 2}, {"MLHAMQueuePlayer", "playerItem:requestPlayerReloadWithContext:", 2},
+  {"MLHAMQueuePlayer", "playerItem:didFailWithError:", 2}, {"MLHAMQueuePlayer", "playerItem:requestPlayerReloadWithContext:"},
   {"MLHAMPlayerItem", "terminateWithStoppageReason:"}, {"MLHAMPlayerItem", "load"},
   {"HAMPlayerInternal", "prepare"}, {"HAMPlayerInternal", "terminate"}, {"HAMPlayerInternal", "terminateWithError:", 1},
   {"HAMPlayerInternal", "setStatus:"}, {"HAMPlayerInternal", "setActiveTrackRenderers:", 1},
@@ -59,7 +61,24 @@ static struct { const char *class, *method; int show; id c; SEL s; void *real; }
   {"HAMSBARAudioTrackRenderer", "rendererWasFlushedAutomatically:", 1}, {"HAMSBARAudioTrackRenderer", "statusDidChange:renderer:"},
   {"HAMSBARAudioTrackRenderer", "onAudioSessionInterruption:", 1}, {"HAMSBARAudioTrackRenderer", "onAudioSessionMediaServicesReset:", 1},
   {"MLAudioSession", "onAudioSessionRouteChange:", 1}, {"MLAudioSession", "onAudioSessionInterruption:", 1},
-  {"MLAudioSession", "onAudioSessionMediaServicesReset:", 1}, {"YTSingleVideoController", "reloadPlayerWithContext:", 1},
+  {"MLAudioSession", "onAudioSessionMediaServicesReset:", 1}, {"YTSingleVideoController", "reloadPlayerWithContext:"},
+  {"YTSingleVideoController", "failWithError:", 1}, {"YTSingleVideoController", "play"},
+  {"YTVideoResolver", "resolveVideoWithPrefetchContext:"}, {"YTVideoResolver", "changeToState:"}, {"YTVideoResolver", "resolvePlayability"},
+  {"YTVideoResolver", "didLoadVideoWithPlaybackData:"}, {"YTVideoResolver", "cancelVideoResolution"}, {"YTVideoResolver", "restartFetch"},
+  {"YTPlaybackDataLoader", "startLoading"}, {"YTPlayerService", "makePlayerRequest:responseBlock:errorBlock:"},
+  {"YTPlayerService", "makePlaybackRequest:responseBlock:errorBlock:"}, {"YTPlayerService", "makePrefetchPlayerRequest:responseBlock:errorBlock:"},
+  {"YTPlayerService", "playbackDidFailWithPlayerResponse:"}, {"YTPlayerServiceTask", "start"}, {"YTPlayerServiceTask", "cancel"},
+  {"YTPlayerServiceTask", "sendRequest"}, {"YTPlayerServiceTask", "retryOrFailWithError:", 1},
+  {"YTLocalPlaybackController", "startPlaybackWithVideoResolver:"}, {"YTLocalPlaybackController", "play"},
+  {"YTLocalPlaybackController", "videoResolver:didChangeFromState:toState:"},
+  {"YTLocalPlaybackController", "embargoActionManager:stateDidChange:"}, {"YTLocalPlaybackController", "embargoActionManager:didFailWithError:", 2},
+  {"YTIOSGuardSnapshotControllerImpl", "constructPlaybackAttestationSnapshotWithCPN:identityID:visitorData:videoID:retry:completionHandler:"},
+  {"YTIOSGuardSnapshotControllerImpl", "handleAttestationChallengeResponse:error:videoID:identityID:completionHandler:", 2},
+  {"IGDManager", "initializePORequirementsWithFailFast:completionQueue:completionHandler:"}, {"IGDManager", "mintPOTokenImmediately:"},
+  {"IGDManager", "mintPOTokenAfterUpdate:completionQueue:completionHandler:"}, {"IGDManager", "runChallenge:withSetup:"},
+  {"IGDPOTokenMinter", "initializeAndCall:onQueue:failFast:waitForProtectedData:"},
+  {"IGDPOTokenMinter", "executeInitializeCompletionHandler:onQueue:withIntegrityTokenDescriptor:"},
+  {"IGDIntegrityTokenManager", "performNetworkCall:requestedApi:completionHandler:"},
 };
 static int told;
 
@@ -73,7 +92,7 @@ __attribute__((used)) static void *note(unsigned long *x) {
         char from[200];
         places(from, sizeof from);
         dprintf(2, "app-tell: %llu ms %lx %s %s %lx %lx from%s %.300s\n", clock_gettime_nsec_np(8) / 1000000, x[0] & 0xffffff, calls[i].class,
-                calls[i].method, x[2], x[3], from, calls[i].show ? text((id)x[1 + calls[i].show]) : "");
+                calls[i].method, x[2], x[3], from, calls[i].show ? plain(text((id)x[1 + calls[i].show])) : "");
         busy = 0;
       }
       return calls[i].real;
@@ -100,9 +119,7 @@ static id error(id self, SEL s, id domain, long code, id info) {
   ++errors;
   char from[400];
   places(from, sizeof from);
-  const char *said = text(info);
-  unsigned long len = strlen(said);  // the reason follows a request's long address
-  dprintf(2, "app-tell: error %.80s %ld from%s: %.200s ... %s\n", text(domain), code, from, said, len > 200 ? said + (len > 900 ? len - 700 : 200) : "");
+  dprintf(2, "app-tell: %llu ms error %.80s %ld from%s: %.250s\n", clock_gettime_nsec_np(8) / 1000000, text(domain), code, from, plain(text(info)));
   busy = 0;
   return e;
 }
@@ -111,10 +128,13 @@ static void (*real_merge)(id, SEL, id, id, unsigned);
 static void merge(id self, SEL s, id stream, id registry, unsigned end) {
   real_merge(self, s, stream, registry, end);
   const char *name = object_getClassName(self);
-  if (busy || messages >= 400 || !(strstr(name, "Playability") || strstr(name, "PlaybackError") || strstr(name, "ErrorMessage") || strstr(name, "Attestation") || strstr(name, "Protection") || strstr(name, "Sabr") || strstr(name, "SABR"))) return;
+  static const char *const kinds[] = {"Playability", "PlaybackError", "ErrorMessage", "Attestation", "Protection", "Sabr", "PlayerResponse", "StreamingData"};
+  unsigned k = 0;
+  while (k < sizeof kinds / sizeof *kinds && !strstr(name, kinds[k])) ++k;
+  if (busy || messages >= 400 || k == sizeof kinds / sizeof *kinds) return;
   busy = 1;
   ++messages;
-  dprintf(2, "app-tell: message %s: %.900s\n", name, text(self));
+  dprintf(2, "app-tell: %llu ms message %.180s\n", clock_gettime_nsec_np(8) / 1000000, strcmp(name, "YTIPlayabilityStatus") ? name : text(self));
   busy = 0;
 }
 
@@ -136,5 +156,8 @@ __attribute__((constructor)) static void loaded(void) {
   }
   real_merge = hook("GPBMessage", "mergeFromCodedInputStream:extensionRegistry:endingTag:", merge);
   real_error = hook("NSError", "initWithDomain:code:userInfo:", error);
-  dprintf(2, "app-tell: in %s, messages %d, errors %d\n", _dyld_get_image_name(0), real_merge != 0, real_error != 0);
+  id bundle = SEND(id)(objc_getClass("NSBundle"), sel_registerName("mainBundle"));
+  id info = SEND(id)(bundle, sel_registerName("infoDictionary"));
+  id key = SEND(id, const char *)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "CFBundleShortVersionString");
+  dprintf(2, "app-tell: YouTube %s, messages %d, errors %d\n", text(SEND(id, id)(info, sel_registerName("objectForKey:"), key)), real_merge != 0, real_error != 0);
 }

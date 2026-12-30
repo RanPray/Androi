@@ -258,7 +258,7 @@ jobs:
       ONLY: ${{ inputs.only }}
       DO: ${{ inputs.do }}
       ANDROK_OSLOG_FOR: ${{ inputs.oslog || matrix.name == 'ui-ipa' && 'Bundle/Application' || matrix.name == 'ui-tweaks' && 'SpringBoard.app,Preferences.app,Sileo' || '' }}
-      ANDROI_TWEAKS: ${{ (matrix.name == 'ui-tweaks' || matrix.name == 'ui-ipa' && inputs.ipa) && 1 || 0 }}
+      ANDROI_TWEAKS: ${{ matrix.name == 'ui-tweaks' && 1 || 0 }}
       ANDROI_LANGUAGE: ${{ inputs.language || matrix.name == 'ui-120' && 'id ID' || matrix.name == 'ui-tweaks' && 'id ID' || '' }}
       ANDROK_TRACE_FOR: ${{ inputs.trace }}
       ANDROK_NOPAC: ${{ matrix.nopac }}
@@ -375,11 +375,6 @@ jobs:
             time rust/target/release/androi-ipa sileo parts iosroot androk/target/release/androk
             tools/testtweak/build.sh && cp tools/testtweak/out/AndroiTest.{dylib,plist} iosroot/private/var/jb/usr/lib/TweakInject/
             cp tools/testtweak/com.androi.test.plist iosroot/private/var/jb/Library/LaunchDaemons/
-          fi
-          if [ -e ipas/0-App.ipa ]; then  # it tells why it shows an error
-            tools/apptell/build.sh && mkdir -p iosroot/private/var/jb/usr/lib/TweakInject
-            cp tools/apptell/out/tell.dylib iosroot/private/var/jb/usr/lib/TweakInject.dylib
-            cp tools/apptell/out/tell.dylib iosroot/private/var/jb/usr/lib/TweakInject/
           fi
           # A photo to make a wallpaper of.
           mkdir -p iosroot/private/var/mobile/Media/DCIM/100APPLE && cp tools/wallpaper.jpg iosroot/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.JPG
