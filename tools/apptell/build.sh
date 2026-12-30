@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")"
 rm -rf out && mkdir out
-clang -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -O2 -Wall -Werror -c tell.c -o out/tell.o
+# -fexceptions: an exception of the app passes through these functions to the app's own handler; without it the app ends.
+clang -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -fexceptions -funwind-tables -O2 -Wall -Werror -c tell.c -o out/tell.o
 lib() {
     printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '%s'\nexports:\n  - targets: [ arm64-ios ]\n    symbols: [ %s ]\n...\n" "$2" "$3" > "out/$1.tbd"
 }
