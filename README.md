@@ -3,7 +3,8 @@
 The server of Androi Store, the app in iOS under [Androi](https://github.com/RanPray/Androi). It reads `apps.json` when it opens; `index.html` is
 an empty white page.
 
-To add an app, put its IPA into a GitHub release (not into this branch) and an entry into `apps`:
+To add an app, put its IPA into the GitHub release with the tag `store` (not into this branch) and an entry into `apps`. That release must be marked
+**"Set as a pre-release"**: Androi takes the latest full release of this repository for its own update.
 
 ```json
 {
