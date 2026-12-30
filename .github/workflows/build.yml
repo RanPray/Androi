@@ -285,7 +285,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: tools/gpu-linux/out
-          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*.rs', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
       - name: GPU host for Linux
         if: steps.gpu.outputs.cache-hit != 'true'
         run: |

@@ -199,7 +199,8 @@ def gpu_host(n):
     # GPU_HIDE: extensions lavapipe is to be without, so that the host takes the way it takes on PanVK.
     if icd and os.environ.get("GPU_HIDE"):
         shim, lib = os.path.abspath(os.path.join(OUT, "shim.json")), json.load(open(icd[0]))["ICD"]["library_path"]
-        so = os.path.join(os.path.dirname(os.path.abspath(exe)), "libno_feedback_loop_icd.so")
+        # "incoherent": lavapipe with a Mali's memory instead, where a missed flush shows (gpu-linux/incoherent_icd.rs).
+        so = os.path.join(os.path.dirname(os.path.abspath(exe)), "libcached_types_incoherent_icd.so" if os.environ["GPU_HIDE"] == "incoherent" else "libno_feedback_loop_icd.so")
         json.dump({"file_format_version": "1.0.1", "ICD": {"library_path": so, "api_version": "1.3.0"}}, open(shim, "w"))
         vk = dict(VK_DRIVER_FILES=shim, M2V_SHIM_DRIVER=lib, M2V_SHIM_HIDE=os.environ["GPU_HIDE"], M2V_SMALL_FLOOR="1")
     # A phone's GPU works beside its CPU: here iOS's threads must not take the software GPU's turn.

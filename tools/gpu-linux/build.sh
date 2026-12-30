@@ -15,8 +15,10 @@ strip --strip-debug "$O/libreims_vgpu.so"
 M=$G/work/src/metal2vulkan
 sed -i "s/&& (also.is_none() || name.and_then(|n| n.to_str().ok()) != also.as_deref())/\&\& !also.iter().flat_map(|a| a.split(',')).any(|a| name.and_then(|n| n.to_str().ok()) == Some(a))/" \
     "$M/crates/metal2vulkan-devtools/examples/icd_shim/hide.rs"
-(cd "$R" && cargo build --manifest-path "$M/Cargo.toml" --target-dir "$R/target" -p metal2vulkan-devtools --example no_feedback_loop_icd)
-cp "$R/target/debug/examples/libno_feedback_loop_icd.so" "$O/"
+# Its driver with a type that only says it is not coherent becomes one whose missed flushes show.
+cp tools/gpu-linux/incoherent_icd.rs "$M/crates/metal2vulkan-devtools/examples/cached_types_incoherent_icd.rs"
+(cd "$R" && cargo build --manifest-path "$M/Cargo.toml" --target-dir "$R/target" -p metal2vulkan-devtools --example no_feedback_loop_icd --example cached_types_incoherent_icd)
+cp "$R/target/debug/examples/libno_feedback_loop_icd.so" "$R/target/debug/examples/libcached_types_incoherent_icd.so" "$O/"
 g++ -std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -I tools/gpu-linux -I "$R/crates/reims-vgpu-graphics/include" \
     -I "$R/crates/reims-vgpu-c/include" -I "$R/guest/kext/src" -I "$G/kernel" "$G/gpu/host/gpu-host.cpp" \
     -o "$O/gpu-host" -L "$O" -lreims_vgpu -Wl,-rpath,'$ORIGIN'
