@@ -391,7 +391,7 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - The G99's cache was past that: 0.3's second start had finished and marked it done, so db46400 still ended with 139. A done
     cache is now looked at once (`rebased_twice`, about 2 s, `.androk-prepared-checked`): pointers past the cache's end.
     Preparing again removes the spoilt iOS before it writes the new one, as such a phone seldom has space for both.
-- **Mali-G52 (Helio G88 as the tester says, MT8786V/CT, 4 GB, Android 15, release 0.4, iOS 27.3)**: every driver is refused, so the CPU draws iOS.
+- **Mali-G52 (a tablet, Helio G88 as the tester says, MT8786V/CT, 4 GB; the same tester has the Redmi Note 9 Pro with the Snapdragon 720G and the icon glitch, Android 15, release 0.4, iOS 27.3)**: every driver is refused, so the CPU draws iOS.
   PanVK, also on its small floor, has no update-after-bind descriptors on this GPU (all its limits are 0), and the runtime keeps its textures in
   such a set; the phone's own r49p1 lacks more. iDroid pins the same PanVK, so there is nothing to take over. It needs either
   update-after-bind for Bifrost in PanVK or another way to bind textures in the runtime. The device check still says "iOS draws with the GPU".
