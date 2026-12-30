@@ -180,6 +180,13 @@ const STORM: u64 = 100;
 const REST: u64 = 10;
 const LONGEST: u64 = 160;
 const WARM: usize = 128 << 20;
+/// What a finger waits for. The phone's system swaps these out as well, the keyboard first, which rests between two uses (Dimensity 8300
+/// and 8350, with 1.7 to 3 GB free): from this many MB in swap on they come back before anybody asks, every so many seconds at most.
+const TOUCHED: [&str; 4] = ["SpringBoard", "backboardd", "kbd", "InputUI"];
+const AWAY: u64 = 12;
+const TOUCHED_REST: u64 = 20;
+/// Whether one of them comes back now.
+fn comes_back(name: &str, now: u64, until: u64, away: impl FnOnce() -> u64) -> bool { TOUCHED.contains(&name) && now >= until && away() >= AWAY }
 
 /// HyperOS pushes iOS to swap although there is room (a Poco F7 with 2 GB free had 8 MB of iOS in RAM and 2.1 GB in swap), and each
 /// page comes back on its own while the program waits: opening Spotify fell from 120 to 32 pictures a second. So who begins to
@@ -189,12 +196,17 @@ const WARM: usize = 128 << 20;
 fn warm_the_waiting(now: u64, idle: &[Idle], seen: &mut HashMap<i32, (u64, u64, u64)>) {
     let (mine, me) = (unsafe { libc::getuid() }, std::process::id() as i32); // what this program brings back for others counts as its own
     let was = std::mem::take(seen);
+    let touched: HashMap<i32, String> = ipc::tasks().into_iter().filter_map(|t| Some((t.0, TOUCHED.iter().find(|n| t.3.rsplit('/').next() == Some(n))?.to_string()))).collect();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        if pid == me || idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
+        let first = touched.get(&pid);
+        if pid == me || first.is_none() && idle.iter().any(|p| p.pid == pid) || !e.metadata().is_ok_and(|d| std::os::unix::fs::MetadataExt::uid(&d) == mine) { continue; }
         let Some((name, t)) = ticks(&e.path()) else { continue };
         let (read, mut until, mut rest) = was.get(&pid).copied().unwrap_or((t[2], 0, 0));
-        if t[2].saturating_sub(read) >= STORM && now >= until {
+        if first.is_some_and(|n| comes_back(n, now, until, || own(pid).1)) {
+            until = now + TOUCHED_REST;
+            warm(pid, WARM / unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize);
+        } else if first.is_none() && t[2].saturating_sub(read) >= STORM && now >= until {
             let name = ipc::tasks().into_iter().find(|t| t.0 == pid).map_or(name, |t| t.3.rsplit('/').next().unwrap_or("").to_string());
             if !seen_on_screen(ipc::band(pid), &name) { seen.insert(pid, (t[2], until, rest)); continue; }
             // One that was calm for long begins anew.
@@ -420,6 +432,12 @@ mod tests {
         assert_eq!((ends(false), ends(true)), (0, 4));
         let f7 = |free| Memory { total: 11_233, free, swap: 16_384, swap_free: 8_000 };
         assert_eq!((f7(1_600).crowded(), f7(5_000).crowded()), (true, false));
+    }
+
+    #[test]
+    fn the_keyboard_comes_back_from_swap_before_it_is_asked_for() {
+        assert!(comes_back("kbd", 5, 0, || 12) && comes_back("InputUI", 20, 20, || 80));
+        assert!(!comes_back("kbd", 5, 0, || 11) && !comes_back("kbd", 5, 20, || 80) && !comes_back("chronod", 5, 0, || 80));
     }
 
     #[test]

@@ -554,6 +554,10 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   Android's kernel), 9.6 GB swapped, 200 programs, 130 of them without work. Daemons without work ended only while memory is short, so none did.
   Now two a second end after a minute without work, where Android swaps and more than 80 run (`needless`, after iDroid). Not tried on a phone yet.
   iDroid starts iOS 27.2.1 of the iPhone 14 as its default, Androi 27.3 of the iPhone 18 Pro: the two are not the same load.
+- zammm (8300, 12 GB, build d9d1376) reports a slow keyboard and drops in pictures a second. Both Dimensity logs: 1.7 to 3 GB free, yet 1.0 to
+  1.9 GB of iOS in swap, 500 to 7300 pages a second read back, SpringBoard 0.3 to 1.2 s a second in line for a CPU. `warm_the_waiting` came only
+  after the reading began, passed over a keyboard at rest and waited up to 160 s. SpringBoard, backboardd, kbd and InputUI now come back
+  before they are asked for (`TOUCHED`, jetsam.rs). No phone has tried it.
 - **Frame generation** (`rust/src/ahead.rs`, switch `ahead`, off at first): Adreno's driver guesses a picture half a step after the last
   (`GL_QCOM_frame_extrapolation`; the Poco F7's driver has it). It never holds iOS's own pictures back. It runs on the Poco F7 (40 to 126 guesses in 10 s beside 300 to 700 pictures of iOS); how it looks is not told yet. androi.log says
   "frame generation: N guessed and M of iOS" every 10 s, or why it is off. It does not help where iOS itself is late.
