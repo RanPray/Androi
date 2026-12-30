@@ -567,7 +567,8 @@ Two testers (Dimensity 8300 Ultra with 12 GB, iOS 18.7.2; Dimensity 8350 with 8 
 smoothly on the same phones. No phone has tried any of this yet.
 
 - `gpu/host`, reims-vgpu, metal2vulkan and the drivers are iDroid's of 30 December. Host and `reims-graphics.bundle` belong together: the
-  bundle is made by hand (`gpu-bundle.yml` on a Mac, then committed). An APK of `fc26c71` or later without the new bundle must not be given out.
+  bundle is made by hand (`gpu-bundle.yml` on a Mac, then committed). An APK from `fc26c71` up to
+  the commit that brings the bundle of 30 December must not be given out.
 - Every import of iOS's memory was a copy on that driver (`copy: 111` in gpu-host.log). The Shared pool avoids them for shared buffers.
 - iOS ended on the 8350 because the diagnostic stack dump read a thread that had just ended; it reads with `process_vm_readv` now, and the
   dumps every 12 s to 5 min, which stopped the programs, are off on phones.
