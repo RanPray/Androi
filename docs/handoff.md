@@ -17,7 +17,8 @@ Follow these rules exactly. Most wasted days came from guessing.
 4. **Crash recipe.** Crash pc goes into `tools/re/dsc.py` (which library). If it is a `brk` trap,
    disassemble 0x60 bytes before it with `mcdis.py`, follow the ADRP+ADD to the message string,
    read the string. The message almost always names the real cause.
-5. **Hang recipe.** Add the process to `ANDROK_DUMP_FOR` (rust/src/ios.rs). In the dump,
+5. **Hang recipe.** Set `ANDROK_DUMP_FOR=name:secs` where rust/src/ios.rs starts androk, in a test build only: the dump stops every
+   thread of the process, and once ended SpringBoard on a phone (iOS 27.3, Dimensity 8350: it read the stack of a thread that had just ended; fixed). In the dump,
    the main thread's `guest call N` is the syscall it waits in; symbolize its `frames:`
    to see who waits for whom. No guest call on the main thread means it is idle and waiting for
    another process: find that process.
@@ -170,15 +171,16 @@ draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has b
 **YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike): fixed, the owner says that videos play on the phone now (2026-12-30, link of 6798cec, YTKACE; no log of it).** The app gets its feed's
 data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
 services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. `tools/apptell`, a library
-that androk puts into YouTube alone (`proc.rs`, `inject`), tells the steps of its player (`app-tell:` lines). Phone log of 50466a7: Google says the
+that androk put into YouTube alone, told the steps of its player (`app-tell:` lines; removed on 30 December, last in 3140bfb). Phone log of 50466a7: Google says the
 video is playable, the player's requests for the video get no answer, and after 60 s it gives up (`hamplayer 6001`). No server of googlevideo.com
 is ever looked up, so the requests stay in the app. (An earlier note here blamed QUIC: wrong, the silent address was s.youtube.com, for statistics.)
 Cause: the errors carry `dl=e`: YouTube 21 loads videos with Envoy, the 20.21.6 of CI with NSURLSession. Envoy's libevent tests a new
 kqueue with `EV_ADD` of descriptor -1 and waits, with no timeout, for the error that XNU gives (EBADF). androk took the descriptor, so Envoy's
 thread waited there for ever (thread dump: always in kevent, from the same place in YouTube). `kevent.rs`, `change` gives EBADF now. The teller
-turns Envoy on in YouTube 20 (`networkStackType` 3), so CI goes the same way as the phone.
+turned Envoy on in YouTube 20 (`networkStackType` 3), so CI went the same way as the phone; without it CI tests NSURLSession again.
 Open: with Envoy YouTube 20 crashed in 3 of 6 CI runs ("memory corruption of free block", once before any video): 8 zero bytes are written
-at +8 of a freed block, by whom is not known; not seen on the phone so far. The teller stays until that is found; in CI it runs with libmalloc's guard (`inject`).
+at +8 of a freed block, by whom is not known; libmalloc's guard did not catch it. On zammm's phone (build 869fd47, 30 December) YouTube 21 ended four times at the
+same check of malloc's (`_xzm_xzone_malloc_tiny_outlined`), twice at other places. The teller was in there each time: whether it is the cause is not known, a log without it will tell.
 In CI the server itself asks YouTube to load again (first Short) or answers "This content isn't available" after 2.5 s of play: Google does not
 trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without

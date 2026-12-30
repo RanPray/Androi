@@ -259,7 +259,8 @@ pub fn frames(mut fp: u64) -> String {
     let mut s = String::from("\nframes:");
     for _ in 0..24 {
         if fp & 7 != 0 || !vm::inside(fp, 16) { break; }
-        let (next, lr) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        // A thread that ended meanwhile takes its stack along: SpringBoard ended here once (iOS 27.3, a report of threads that wait).
+        let (Some(next), Some(lr)) = (peek(fp), peek(fp + 8)) else { break };
         if lr == 0 { break; }
         s += &format!(" {:#x}", lr & 0xff_ffff_ffff);
         if next <= fp { break; }
