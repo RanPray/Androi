@@ -36,7 +36,7 @@ fi
 [ "$GITHUB_REF_NAME" != andarium ] || { mkdir -p /tmp/androi; echo no_widgets=1 > /tmp/androi/settings; }
 rust/target/release/androi-ci ready iosroot
 # The speaker's tunings that ios.rs, plain_speaker bypasses: the model's names
-ls iosroot/Library/Audio/Tunings/*/VAD | grep -i speaker
+ls iosroot/Library/Audio/Tunings/*/VAD | grep -i speaker | tee logs27/speaker.txt
 python3 - iosroot/System/Library/PrivateFrameworks/CMCapture.framework/V63 <<'EOF'
 import os, plistlib, sys
 for f in ("AVCaptureSession.apple.plist", "AVCaptureSession.plist"):

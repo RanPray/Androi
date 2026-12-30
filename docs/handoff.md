@@ -229,6 +229,13 @@ After a change: `./build.sh && cp -R out/AndroiAudio.driver ../rust/ios-drivers/
 **Volume**: `/dev/androi-volume` carries `IDVL` records both ways, `audio.sock` passes them to the app, which sets
 Android's media volume and tells iOS when the phone's changes (`rust/src/sound.rs`, once a second).
 
+**Loudness** (30 December): iOS lowered the sound by its volume (18 dB at a half, 47 dB at a tenth) and the phone's media volume did it again,
+so only 100 % was loud; the sound also went through the iPhone XR's speaker tuning. `ios.rs`, `plain_speaker` takes the tuning out of
+`/Library/Audio/Tunings/N841/VAD/n841_speaker_*.austrip`: with it a tone on the left comes at 0.0 dB on the left and not at all on the right, at
+every frequency. iOS's step down that is left, 57.15 (v^0.34 - 1) dB, `sound.rs`, `undone` takes back. The effects' list itself is in iOS's code:
+a file without an effect gives that effect its default settings, some of which are worse than the XR's. iOS 18 only: iOS 27.3's iPhone 18 Pro is
+not measured. To measure: a step `volume 0.5` in `do` while hi.com's Tones play (`tools/webtest`).
+
 **Test**: `only` as an input of the workflow runs the UI jobs alone (one boot; unlock, typing, camera, volume) in
 about ten minutes. `steps.txt` also tells the seconds of sound, their peak and the volumes iOS sent. The test's GPU
 has no ASTC, so app snapshots, and whole frames that use them, are missing there; the phone has them.

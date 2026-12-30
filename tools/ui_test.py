@@ -221,25 +221,6 @@ def app_const(name):
     return re.search(r'const %s: &str = "([^"]*)"' % name, src).group(1)
 
 
-def variant():  # TEMPORARY: which of AUXTC's settings lowers the sound
-    import plistlib
-    name = os.environ.get("UI_TEST", "")
-    for f in glob.glob(f"{ROOT}/Library/Audio/Tunings/*/VAD/*_speaker_*.austrip"):
-        d = plistlib.load(open(f, "rb"))
-        for strip in d["strips"]:
-            for e in list(strip["effects"]):
-                if e["unit"]["subtype"] != int.from_bytes(b"axtc", "big"):
-                    continue
-                if name.endswith("-gone"):
-                    strip["effects"].remove(e)
-                elif m := re.search("-p([0-9]+)$", name):
-                    b = bytearray(e["aupreset"]["data"])
-                    struct.pack_into(">f", b, 12 + 8 * int(m[1]) + 4, 0)
-                    e["aupreset"]["data"] = bytes(b)
-        plistlib.dump(d, open(f, "wb"), fmt=plistlib.FMT_BINARY)
-    say(f"variant {name}")
-
-
 def boot(n, gpu):
     gpu_env = app_const("GPU_ENV")
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
@@ -978,7 +959,6 @@ def main():
         # The GPU's own YCbCr textures (AndroiCamera.m) are tried in one of the two jobs.
         if os.environ.get("ANDROI_HZ") == "120":
             open(f"{ROOT}/private/var/db/androi-camera-nv12", "w").close()
-        variant()
         p = boot(n, gpu)
         if n == 1:
             profile("start", 60)

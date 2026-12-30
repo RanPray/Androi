@@ -11,20 +11,45 @@ use std::time::{Duration, Instant};
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// Plays while iOS runs, connecting again when the audio server restarts.
-pub fn play(path: PathBuf) {
+/// What takes back iOS's own step down for its volume, which the phone's media volume makes again. Measured at five volumes with
+/// ui_test.py's `tones`, once ios.rs, `plain_speaker` is done with iOS 18's settings.
+fn undone(volume: f32) -> f32 { 10f32.powf(57.15 / 20.0 * (1.0 - volume.clamp(0.0, 1.0).powf(0.34))) }
+
+/// The samples of 16 bits by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
+fn louder(pcm: &mut [u8], gain: f32) {
+    let of = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]) as f32;
+    let peak = pcm.chunks_exact(2).map(|b| of(b).abs()).fold(1.0, f32::max);
+    let gain = gain.min(i16::MAX as f32 / peak);
+    for b in pcm.chunks_exact_mut(2) { let v = (of(b) * gain).round() as i16; b.copy_from_slice(&v.to_le_bytes()); }
+}
+
+#[test]
+fn the_volume_counts_once() {
+    for (volume, down) in [(1.0, 0.0), (0.75, -5.3), (0.5, -12.0), (0.25, -21.5), (0.1, -31.1f32)] {
+        assert!((20.0 * undone(volume).log10() + down).abs() < 0.1, "{volume}");
+    }
+    let of = |v: [i16; 3]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let by = |v, gain| { let mut b = of(v); louder(&mut b, gain); b };
+    assert_eq!(by([100, -200, 0], 4.0), of([400, -800, 0]));
+    assert_eq!(by([100, i16::MIN, 0], 4.0), of([100, -32767, 0]));
+    assert_eq!(by([0, 0, 0], 700.0), of([0, 0, 0]));
+}
+
+/// Plays while iOS runs, connecting again when the audio server restarts. `undo`: iOS's step down for its volume is taken back.
+pub fn play(path: PathBuf, undo: bool) {
     while crate::ios::busy() {
         let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(Duration::from_millis(500)); continue };
         // A record comes in one piece, so only the wait for the next one ends early.
         let _ = c.set_read_timeout(Some(SECOND));
         let (mut format, mut out, mut tried) = (None, None, None::<Instant>);
-        let (mut asked, mut known) = (None::<Instant>, -1);
+        let (mut asked, mut known, mut gain) = (None::<Instant>, -1, 1.0);
         let (mut n, mut buf) = ([0u8; 4], Vec::new());
         while crate::ios::busy() {
             if asked.is_none_or(|t| t.elapsed() >= SECOND) {
                 asked = Some(Instant::now());
                 if let Some((step, max)) = media_volume().filter(|v| v.0 != known && v.1 > 0) {
                     known = step;
+                    gain = undone(step as f32 / max as f32);
                     if c.write_all(&[b"IDVL".as_slice(), &(step as f32 / max as f32).to_le_bytes()].concat()).is_err() { break; }
                 }
             }
@@ -41,6 +66,7 @@ pub fn play(path: PathBuf) {
                 (format, out) = (Some((v(1), v(2))).filter(|f| v(3) == 16 && (1..=8).contains(&f.1)), None);
                 log::info!("audio: {} Hz, {} channels, {} bits", v(1), v(2), v(3));
             } else if buf.len() == 8 && buf.starts_with(b"IDVL") {
+                gain = undone(f32::from_bits(v(1)));
                 if let Some((step, max)) = media_volume() {
                     known = (f32::from_bits(v(1)).clamp(0.0, 1.0) * max as f32).round() as i32;
                     if known != step { set_media_volume(known); }
@@ -50,6 +76,7 @@ pub fn play(path: PathBuf) {
                     tried = Some(Instant::now());
                     out = Out::open(rate, ch);
                 }
+                if undo { louder(&mut buf, gain); }
                 // Unplugged headphones end the stream: the next record opens the new route's.
                 if out.as_ref().is_some_and(|o| !o.write(&buf, ch)) { (out, tried) = (None, None); }
             }

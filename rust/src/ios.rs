@@ -89,7 +89,8 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     }
     network_service(root);
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
-    if plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
+    // iOS 27's iPhone has other speakers, which nobody has measured yet.
+    if build(root) == "22H124" && plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
     if looks(root, LOOKS.map(|l| setting(l.0, false))).is_err() { prep_log("looks: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
@@ -121,7 +122,7 @@ pub fn boot(androk: PathBuf) {
         crate::gallery::settle(&root);
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
-        std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
+        std::thread::spawn({ let p = audio.clone(); let undo = build(&root) == "22H124"; move || crate::sound::play(p, undo) });
         let haptic = crate::data_dir().join("haptic.sock");
         let _ = std::fs::remove_file(&haptic);
         std::thread::spawn({ let p = haptic.clone(); move || crate::haptics::play(p) });
@@ -686,8 +687,9 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
 }
 
 /// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
-/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). All
-/// effects are bypassed; iOS switches the ones that follow its volume on again, so what those do is taken out of their settings.
+/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more. All effects
+/// are bypassed. iOS switches the two that follow its volume on again: the crosstalk filter goes, and the equalizer gets flat settings. What is
+/// left is one even step down for each volume, which sound.rs, `undone` takes back.
 fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let tunings = root.join("Library/Audio/Tunings");
     for model in std::fs::read_dir(&tunings)?.flatten() {
@@ -697,12 +699,17 @@ fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error
             let mut v = plist::Value::from_file(f.path())?;
             let mut changed = false;
             for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
-                for effect in strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()).into_iter().flatten() {
+                let Some(effects) = strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()) else { continue };
+                let kind = |e: &plist::Value| e.as_dictionary()?.get("aupreset")?.as_dictionary()?.get("subtype")?.as_unsigned_integer().map(|n| (n as u32).to_be_bytes());
+                let all = effects.len();
+                effects.retain(|e| kind(e) != Some(*b"axtc"));
+                changed |= effects.len() != all;
+                for effect in effects {
+                    let equalizer = kind(effect) == Some(*b"vrq2");
                     let Some(e) = effect.as_dictionary_mut() else { continue };
                     changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
                     let Some(preset) = e.get_mut("aupreset").and_then(|p| p.as_dictionary_mut()) else { continue };
-                    if preset.get("subtype").and_then(plist::Value::as_unsigned_integer) != Some(u32::from_be_bytes(*b"vrq2") as u64) { continue; }
-                    if let Some(plist::Value::Data(d)) = preset.get_mut("data") { changed |= flat(d); }
+                    if let Some(plist::Value::Data(d)) = preset.get_mut("data").filter(|_| equalizer) { changed |= flat(d); }
                 }
             }
             if changed { v.to_file_binary(f.path())?; }
@@ -733,7 +740,7 @@ fn the_speaker_has_no_tuning() {
     let root = std::env::temp_dir().join(format!("androi-speaker-{}", std::process::id()));
     let vad = root.join("Library/Audio/Tunings/N841/VAD");
     std::fs::create_dir_all(&vad).unwrap();
-    let strip = "<plist version=\"1.0\"><dict><key>strips</key><array><dict><key>effects</key><array><dict><key>bypass</key><integer>0</integer></dict><dict/></array></dict></array></dict></plist>";
+    let strip = "<plist version=\"1.0\"><dict><key>strips</key><array><dict><key>effects</key><array><dict><key>bypass</key><integer>0</integer></dict><dict/><dict><key>aupreset</key><dict><key>subtype</key><integer>1635284067</integer></dict></dict></array></dict></array></dict></plist>";
     for f in ["n841_speaker_general.austrip", "n841_bottom_mic_general.austrip"] { std::fs::write(vad.join(f), strip).unwrap(); }
     plain_speaker(&root).unwrap();
     let bypass = |f: &str| {
@@ -742,7 +749,7 @@ fn the_speaker_has_no_tuning() {
         effects.iter().map(|e| e.as_dictionary().unwrap().get("bypass").and_then(plist::Value::as_signed_integer)).collect::<Vec<_>>()
     };
     assert_eq!(bypass("n841_speaker_general.austrip"), [Some(1), Some(1)]);
-    assert_eq!(bypass("n841_bottom_mic_general.austrip"), [Some(0), None]);
+    assert_eq!(bypass("n841_bottom_mic_general.austrip"), [Some(0), None, None]);
     let settings = |gain: f32, off: f32| [0u32, 0, 1, 1, 0.5f32.to_bits(), 4, 1, 3, 0, gain.to_bits(), 1000, off.to_bits(), 2000, 7f32.to_bits()].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
     let mut d = settings(-12.0, 0.0);
     assert!(flat(&mut d) && d == settings(0.0, 1.0) && !flat(&mut d));
