@@ -8,7 +8,7 @@
       "caption": "Thank you for using Androi, and for every report and test this year.",
       "date": "2026-12-30",
       "tintColor": "6B2A1E",
-      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/christmas.jpg",
+      "imageURL": "https://cdn.jsdelivr.net/gh/RanPray/Androi@androi-store/images/christmas.jpg",
       "translations": {
         "id": {
           "title": "Selamat Natal dan Tahun Baru!",
@@ -73,7 +73,7 @@
       "caption": "Runs on more phones, with a GPU driver for Mali, animated wallpapers and Sileo on iOS 27.3. Tap to see what is new.",
       "date": "2026-12-29",
       "tintColor": "145C39",
-      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/androi.jpg",
+      "imageURL": "https://cdn.jsdelivr.net/gh/RanPray/Androi@androi-store/images/androi.jpg",
       "url": "https://github.com/RanPray/Androi/releases/latest",
       "translations": {
         "id": {
@@ -139,7 +139,7 @@
       "caption": "iOS 18.7.2 is the lighter one. If iOS 27.3 is not smooth, choose 60 Hz in Androi: Settings, Refresh rate.",
       "date": "2026-12-28",
       "tintColor": "17489C",
-      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/ios.jpg",
+      "imageURL": "https://cdn.jsdelivr.net/gh/RanPray/Androi@androi-store/images/ios.jpg",
       "url": "https://github.com/RanPray/Androi/blob/main/docs/ios27.md",
       "translations": {
         "id": {

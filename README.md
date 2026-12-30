@@ -32,6 +32,6 @@ The newest version stands first. A notice goes into `news`: `{ "title": "", "cap
 
 The store shows the first 4 notices. A caption has room for three lines.
 
-Pictures: `images/christmas.jpg` is a photo from [Unsplash](https://unsplash.com/license) (Unsplash License); the others are screenshots of Androi.
+Pictures come from jsDelivr, which keeps a file for 12 hours: give a changed picture a new name. `images/christmas.jpg` is a photo from [Unsplash](https://unsplash.com/license) (Unsplash License); the others are screenshots of Androi.
 
 Only apps that may be passed on: your own, open source, or with their maker's permission.
