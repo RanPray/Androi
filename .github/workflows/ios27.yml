@@ -3,7 +3,7 @@
 name: iOS 27
 on:
   push:
-    branches: [androk-dev]
+    branches: [androk-dev, andarium]
     paths: [tools/ios27.sh, .github/workflows/ios27.yml]
 
 concurrency:

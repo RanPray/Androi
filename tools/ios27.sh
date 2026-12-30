@@ -32,6 +32,8 @@ if [ ! -e iosroot/Applications/PosterBoard.app/PosterBoard ]; then
     rust/target/release/androi-ci apps os.dmg iosroot
   rm -f os.aea os.dmg; ls iosroot/Applications | wc -l; df -h / | tail -1
 fi
+# On andarium: with Settings' "Without widgets".
+[ "$GITHUB_REF_NAME" != andarium ] || { mkdir -p /tmp/androi; echo no_widgets=1 > /tmp/androi/settings; }
 rust/target/release/androi-ci ready iosroot
 python3 - iosroot/System/Library/PrivateFrameworks/CMCapture.framework/V63 <<'EOF'
 import os, plistlib, sys
