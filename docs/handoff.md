@@ -184,8 +184,10 @@ trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
 devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either.
 
-**iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video), open.** It moves between icons and edges
-and goes when the icon rests; the dark trails in Settings (Mali-G615) may be the same.
+**iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video, Snapdragon 720G, Adreno 618), fix not tried
+on that phone yet.** It moves between icons and edges and goes when the icon rests. The Poco F7 lost blocks of 16x4 pixels the same way under Turnip until
+it had the two in-place read workarounds, which our patch kept from the Adreno 6xx; `Runtime-Turnip-on-the-Adreno-6xx-…` gives them those too. Costs a
+subpass and barriers there, not measured. No log of that phone: if it runs on Qualcomm's own driver it had them already. The dark trails in Settings (Mali-G615) are another driver.
 
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to
@@ -546,7 +548,7 @@ YouTube 20 in CI: three more runs with libmalloc's guard did not crash, so what 
 ## Drivers brought up to iDroid's (29 December 2026)
 
 - Turnip: `tu-fix-rasterization-order-attachment-access-on-a7xx.patch`. iDroid saw icons cut diagonally and tiles in a checkerboard on an
-  Adreno 840 without it. The Poco F7 (Adreno 825, through Turnip) had icons with a notch in iOS 27.3: maybe this, to be looked at there.
+  Adreno 840 without it. It does not touch the Adreno 6xx.
 - PanVK: the tile heap of older kernels (Mali-G610, r32p1), depth and stencil state for each rendering (takes the place of our own patch for
   the tile reads' formats), and less memory kept by command pools. No phone has tried them with Androi.
 
