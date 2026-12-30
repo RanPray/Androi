@@ -85,7 +85,7 @@ final class LogShare {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
         File zip = File.createTempFile("androi-logs-" + stamp + "-", ".zip", dir);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\nFrame generation: " + frameGeneration() + "\n\n" + listing(home));
+            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\nFrame generation: " + frameGeneration() + "\n\n" + exits(c) + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
@@ -108,6 +108,17 @@ final class LogShare {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         send.setClipData(ClipData.newRawUri(zip.getName(), uri));  // the grant reaches the chooser's pick
         try { a.startActivity(Intent.createChooser(send, "Share logs")); } catch (Exception ignored) { }
+    }
+
+    /** Why Android says the app's last processes ended: memory, a crash or the user. The logs only stop there. */
+    private static String exits(Activity c) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return "";
+        StringBuilder s = new StringBuilder("Last ends of the app, by Android:\n");
+        try {
+            for (android.app.ApplicationExitInfo e : c.getSystemService(android.app.ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 8))
+                s.append("  ").append(new Date(e.getTimestamp())).append(": ").append(e).append('\n');
+        } catch (RuntimeException e) { s.append("  ").append(e).append('\n'); }
+        return s.append('\n').toString();
     }
 
     /** What files/ holds, one level down, with sizes and when each file was last written. */
