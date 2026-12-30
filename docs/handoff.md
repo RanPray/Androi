@@ -193,9 +193,11 @@ subpass and barriers there, not measured. No log of that phone: if it runs on Qu
 `AppleARMBacklight` under the tree's `backlight` node (`iokit.rs`, after iDroid); the position goes over the panel socket as `IDSR` 6. The app follows it
 only after a finger was on iOS's screen, so a start does not change the phone's brightness. Build 6655692 cannot start iOS 18: CoreBrightness
 (`DisplayCreateWithCapabilitiesAndID`) read three currents of the LCD's calibration that iDroid's list does not have, and backboardd ended.
-**Off for now** (`ANDROK_BACKLIGHT` turns it on; `ui_test.py` sets it when `oslog` names backboardd): build c9f4f03 starts, but moving the slider
-ends iOS 18's backboardd on an unrecognized selector in `-[CBSliderCommitTelemetry fillEntry:...]`: what it gets for `DisplayBrightness` takes no
-`objectForKey:`. SpringBoard starts anew. Which object that is, is not known yet. Do not install builds 6655692, c9f4f03, 5431f17 and 2d1104a.
+**On iOS 27 only.** CI (run 52686325773) moved it there from 50 to 86 % without a crash; a phone has not shown it yet. On iOS 18 it is off
+(`ANDROK_BACKLIGHT` turns it on; `ui_test.py` sets it when `oslog` names backboardd): moving the slider ends backboardd with
+`-[__NSCFNumber objectForKey:]: unrecognized selector` in `-[CBSliderCommitTelemetry fillEntry:...]`, as `DisplayBrightness` is a number there and
+not the dictionary `__DisplayUpdateSlider` makes. The position never reached the service either, so that function seems not to run. Where the
+number comes from is not known. Do not install builds 6655692, c9f4f03, 5431f17 and 2d1104a.
 
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to

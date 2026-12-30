@@ -319,8 +319,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     }
     // Without its driver CoreBrightness keeps the brightness slider to itself. After iDroid's registry.go (backlightService, GPL-3.0): the range is
     // the product's own from the tree, in nits (16.16), and only where the node has its table, without which backboardd ends.
-    // Off in the app: iOS 18's backboardd aborts once the slider is moved (docs/handoff.md, "Brightness"). The CI tests that look for why turn it on.
-    if let Some(l) = b.nodes.iter().position(|n| std::env::var_os("ANDROK_BACKLIGHT").is_some() && n.name == "backlight" && n.planes & 2 != 0 && n.props.get("backlight-marketing-table").is_some()) {
+    // Not on iOS 18: its backboardd aborts once the slider is moved (docs/handoff.md, "Brightness"). ANDROK_BACKLIGHT is for the CI tests that look for why.
+    let slider = phone().ios != "18.7.2" || std::env::var_os("ANDROK_BACKLIGHT").is_some();
+    if let Some(l) = b.nodes.iter().position(|n| slider && n.name == "backlight" && n.planes & 2 != 0 && n.props.get("backlight-marketing-table").is_some()) {
         let of = |k: &str| match b.nodes[l].props.get(k) { Some(V::Data(d)) if d.len() == 4 => u32::from_le_bytes(d[..].try_into().unwrap()) as u64, _ => 0 };
         let (most, mid, least, amps, amp) = (of("LmaxProduct"), of("LmidProduct"), of("LminProduct"), of("calibratedMaxCurrent"), of("calibratedMidCurrent"));
         let level = |min, max, v| dict(&[("min", num(min)), ("max", num(max)), ("value", num(v))]);
