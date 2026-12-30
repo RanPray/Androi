@@ -3,6 +3,7 @@
 # Last round: a block's release no longer holds the ring the display's signals go behind (the standing Lock Screen)
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
+  [ "$GITHUB_REF_NAME" != andarium ] || exit 0 # it would try androk-dev, not this branch
   old=$(git rev-parse HEAD)
   for _ in $(seq 100); do
     git fetch -q --depth 1 origin androk-dev; new=$(git rev-parse FETCH_HEAD)
@@ -94,5 +95,5 @@ import itertools, sys
 told = [("NO new" in l) for l in open("logs27/steps.txt", errors="replace") if "NO new" in l or "first picture after" in l]
 most = max((len(list(g)) for none, g in itertools.groupby(told) if none), default=0)
 print(f"== {len(told)} steps, {most} in a row without a new picture")
-if most >= 8 or not told: sys.exit("THE SCREEN STOOD STILL")
+if most >= 6 or not told: sys.exit("THE SCREEN STOOD STILL")
 EOF

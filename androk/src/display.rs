@@ -147,6 +147,14 @@ fn note_rate(asked: u64, now: u64) {
     }
 }
 
+/// The last swaps with events, for a screen that stands still: which signal its next frame waits for.
+static LAST: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+pub fn tell_last() {
+    for l in LAST.lock().unwrap().iter() { crate::ipc::log(l); }
+    let q = QUEUE.lock().unwrap();
+    crate::ipc::log(&format!("androk: swaps that wait {:?}, one under way: {}", q.next.iter().map(|s| (s.id, s.surface, &s.waits, &s.signals)).collect::<Vec<_>>(), q.busy));
+}
+
 fn show_swaps() {
     #[cfg(target_arch = "aarch64")]
     crate::run::thread::unpin(); // it mostly waits, and the compositor's thread started it
@@ -182,9 +190,13 @@ fn show_swaps() {
         }
         if shown.is_none() || info().untold { tell(Shown { swap: s.id, glass: 0, lead: 0, age: 0, transit: 0 }); }
         // iOS 27's: each frame waits on the GPU for the signal of an earlier swap.
-        if s.id <= 60 && !(events.0.is_empty() && events.1.is_empty()) {
-            crate::ipc::log(&format!("androk: swap {} surface {} waits {:?} signals {:?}: {} in {} ms, owed {:?}", s.id, s.surface, events.0, events.1,
-                match shown { None => "panel", Some(true) => "copied", Some(false) => "held" }, (now_ns() - s.given) / 1_000_000, owed));
+        if !(events.0.is_empty() && events.1.is_empty()) {
+            let line = format!("androk: swap {} surface {} waits {:?} signals {:?}: {} in {} ms, owed {:?}", s.id, s.surface, events.0, events.1,
+                match shown { None => "panel", Some(true) => "copied", Some(false) => "held" }, (now_ns() - s.given) / 1_000_000, owed);
+            if s.id <= 60 { crate::ipc::log(&line); }
+            let mut last = LAST.lock().unwrap();
+            if last.len() == 8 { last.pop_front(); }
+            last.push_back(line);
         }
         // A surface the host shows itself is on the glass until the next one.
         let kept = if shown == Some(false) { s.surface } else { 0 };

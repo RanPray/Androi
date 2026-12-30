@@ -125,6 +125,7 @@ fn watch(swaps: u32) {
         std::thread::sleep(std::time::Duration::from_secs(2));
         if SWAPS.load(Relaxed) != swaps || TOLD.fetch_add(1, Relaxed) >= 4 { return; }
         crate::ipc::log(&format!("androk: no frame since a swipe began, frame {swaps}: thread dump"));
+        crate::display::tell_last();
         #[cfg(target_arch = "aarch64")]
         for (pid, _, _, exe) in crate::ipc::tasks() {
             let app = exe.contains(".app/") && !exe.contains(".appex/") && (exe.contains("/Applications/") || exe.contains("/Bundle/Application/"));

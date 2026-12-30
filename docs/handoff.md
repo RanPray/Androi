@@ -646,6 +646,14 @@ smoothly on the same phones. No phone has tried any of this yet.
   took the shared lock and never let it go nor answered again, as somebody who waits for memory whose lock is held for good does; every
   program then waited for it. Run 27x stopped within seconds of the dumps of 1501.5 s too. Run 2 stood still for about 20 s after Maps and
   went on by itself. So the freeze for good is probably the dump's; the short standstill on the slow runner is still open.
+- iOS 27.3 at 63e4237 (run 52782484922): runs 2 and 3 went through, run 1 froze after Maps and Health, with 7 steps in a row and a green tick (the
+  limit was 8, now 6). Its artifacts `-11` to `-13` are of `androk-dev`, not of this branch: they say nothing about it, and are no longer made.
+  Both dumps after it: backboardd's render thread stands in `commitAndWaitUntilSubmitted`, the host has taken all and answered all. On androk-dev
+  the ring shows the buffer: it waits for the value 2 of a surface's event that stays at 1. Every one of the three runs also has about 30 swaps
+  that wait a whole second for their event; the two Dimensity logs have
+  none of those, but four dumps each of a screen that stood still for seconds after a swipe (four is the most a log takes) and then went on; two of
+  each phone's four show backboardd in a 0x107 wait. Whether it is the same fault is not known.
+  The next dump lists the last swaps with their events (`display::tell_last`).
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
