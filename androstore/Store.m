@@ -25,6 +25,7 @@ static NSArray* only(NSString* server) {
   if (![server isEqual:GALLERY]) return nil;
   return @[
     @"app.aidoku.Aidoku", @"com.suwayomi.tachideskSorayomi", @"nl.jknaapen.fladder", @"app.altriayu.jellume", @"com.dddevid.musly", @"com.nuvio.media",
+    @"com.music.bitchord", @"org.spotube.spotube.Spotube", @"com.kyumin.Music.Luma", @"com.epiboly.legado",
     @"com.liuliuya.PiliNative", @"com.example.piliplus", @"dev.bilisail.bilisail", @"com.coolapk.desktop", @"com.naine.doer",
     @"org.eu.eslzzyl.Pixiv-SwiftUI", @"dev.infinityf4p.tiebapure", @"com.huamurui.ZhihuMinusMinus", @"io.github.vrcmteam.vrcm", @"com.mcxen.ZFeed",
     @"com.weiranzhang.Hackers", @"com.dtl21.Recon-Bolt", @"com.rushhours.app", @"com.armsx2.ios", @"com.aoshuang.manicemu", @"com.neogamelab.neostation",
