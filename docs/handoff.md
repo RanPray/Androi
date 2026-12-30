@@ -231,8 +231,8 @@ Android's media volume and tells iOS when the phone's changes (`rust/src/sound.r
 
 - **Sound on the Poco F7 (log 30 December, build 889f9e2, iOS 18)**: Android's own notes of the samples (`AudioTrackImpl … maxAmplitude`) are near full
   at every volume, so the double step down is gone; still quieter than an Android app below the highest volume, says the owner. Guess: the stream told no
-  use, so the phone's sound effects may leave it out. Since then it is told as music, without low latency, and the samples are floats from iOS
-  to AAudio (16 bits lost up to 6 of them at a low volume). Not heard on a phone yet.
+  use, so the phone's sound effects may leave it out. Since then it is told as music, without low latency, and the samples have 32 bits from iOS
+  to AAudio (16 lost up to 6 of them at a low volume). Floats from iOS do not work: fcc51c8 gave silence and endless values in CI. Not heard on a phone yet.
 **Loudness** (30 December): iOS lowered the sound by its volume (18 dB at a half, 47 dB at a tenth) and the phone's media volume did it again,
 so only 100 % was loud; the sound also went through the iPhone XR's speaker tuning. `ios.rs`, `plain_speaker` takes the tuning out of
 `/Library/Audio/Tunings/N841/VAD/n841_speaker_*.austrip`: with it a tone on the left comes at 0.0 dB on the left and not at all on the right, at

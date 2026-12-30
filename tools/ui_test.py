@@ -435,7 +435,7 @@ class Speaker:
                     if len(b) == 8 and b[:4] == b"IDVL":
                         self.volumes.append(round(struct.unpack("<f", b[4:])[0], 3))
                     elif b[:4] != b"IDAU":
-                        x = array.array("f", b)
+                        x = array.array("f", (v / 2**31 for v in array.array("i", b)))
                         self.frames += len(x) // 2
                         self.peak = max(self.peak, round(max(max(x), -min(x)) * 32767))
                         self.last = (self.last + x)[-96000:]

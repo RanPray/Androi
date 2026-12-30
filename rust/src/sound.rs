@@ -1,7 +1,7 @@
 //! iOS's speaker on the phone's: the records androk passes on from /dev/androi-audio and
 //! /dev/androi-volume (androk/src/audio.rs), each after its u32 length. 16 bytes are the format
 //! ('IDAU', sample rate, channels, bits per sample), 8 are iOS's volume ('IDVL', f32), the rest
-//! are interleaved samples (floats), played with AAudio. iOS's volume is the phone's media volume: a change
+//! are interleaved samples of 32 bits, played with AAudio. iOS's volume is the phone's media volume: a change
 //! of either sets the other. iOS's microphone is the phone's, on only while iOS listens. After
 //! iDroid's AudioLink, VolumeLink and MicLink (GPL-3.0).
 
@@ -15,9 +15,9 @@ const SECOND: Duration = Duration::from_secs(1);
 /// ui_test.py's `tones`, once ios.rs, `plain_speaker` is done with iOS 18's settings.
 fn undone(volume: f32) -> f32 { 10f32.powf(57.15 / 20.0 * (1.0 - volume.clamp(0.0, 1.0).powf(0.34))) }
 
-/// The samples by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
+/// The samples as floats, by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
 fn louder(pcm: &mut [u8], gain: f32) {
-    let of = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+    let of = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()) as f32 / (1u32 << 31) as f32;
     let peak = pcm.chunks_exact(4).map(|b| of(b).abs()).fold(f32::MIN_POSITIVE, f32::max);
     let gain = gain.min((1.0 / peak).max(1.0));
     for b in pcm.chunks_exact_mut(4) { let v = of(b) * gain; b.copy_from_slice(&v.to_le_bytes()); }
@@ -29,7 +29,7 @@ fn the_volume_counts_once() {
         assert!((20.0 * undone(volume).log10() + down).abs() < 0.1, "{volume}");
     }
     let of = |v: [f32; 3]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
-    let by = |v, gain| { let mut b = of(v); louder(&mut b, gain); b };
+    let by = |v: [f32; 3], gain| { let mut b: Vec<u8> = v.iter().flat_map(|v| ((v * (1u32 << 31) as f32) as i32).to_le_bytes()).collect(); louder(&mut b, gain); b };
     assert_eq!(by([0.125, -0.25, 0.0], 4.0), of([0.5, -1.0, 0.0]));
     assert_eq!(by([0.125, -0.5, 0.0], 4.0), of([0.25, -1.0, 0.0]));
     assert_eq!(by([0.0; 3], 700.0), of([0.0; 3]));
@@ -77,7 +77,7 @@ pub fn play(path: PathBuf, undo: bool) {
                     tried = Some(Instant::now());
                     out = Out::open(rate, ch);
                 }
-                if undo { louder(&mut buf, gain); }
+                louder(&mut buf, if undo { gain } else { 1.0 });
                 // Unplugged headphones end the stream: the next record opens the new route's.
                 if out.as_ref().is_some_and(|o| !o.write(&buf, ch)) { (out, tried) = (None, None); }
             }

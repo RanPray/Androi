@@ -57,11 +57,12 @@ static float gVolume = -1;         // what iOS has; -1 until the first reading
 // to stereo in DoIOOperation.
 static UInt32 gSpeakerChannels = kChannels;
 // Only the speaker copy expands to four channels on iPad.
-// Floats: iOS turns the samples down by its volume and the app takes that back, for which 16 bits are too coarse.
+// 32 bits: iOS turns the samples down by its volume and the app takes that back, for which 16 are too coarse. Not floats:
+// with those iOS 18 mixed silence and endless values.
 static const AudioStreamBasicDescription kStereoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
-    .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked,
+    .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked,
     .mBytesPerPacket = kBytesPerFrame,
     .mFramesPerPacket = 1,
     .mBytesPerFrame = kBytesPerFrame,
@@ -551,7 +552,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
     pthread_t t;
     if (pthread_create(&t, NULL, SIGNED(volume_reader), NULL) == 0) pthread_detach(t);
   }
-  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), 16-bit: %{public}s", kDeviceUID, kSampleRate,
+  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), 32-bit: %{public}s", kDeviceUID, kSampleRate,
          gSpeakerChannels, kChannels, gSpeaker >= 0 ? "ready" : "no /dev/androi-audio, the sound goes nowhere");
   return kAudioHardwareNoError;
 }
@@ -651,6 +652,11 @@ static OSStatus BeginIOOperation(AudioServerPlugInDriverRef driver, AudioObjectI
   return kAudioHardwareNoError;
 }
 
+static int32_t sum_s32(int32_t a, int32_t b) {
+  int32_t sum;
+  return __builtin_add_overflow(a, b, &sum) ? (a < 0 ? INT32_MIN : INT32_MAX) : sum;
+}
+
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID device, AudioObjectID stream,
                               UInt32 client, UInt32 operation, UInt32 frames, const AudioServerPlugInIOCycleInfo* cycle,
                               void* mainBuffer, void* secondaryBuffer) {
@@ -683,18 +689,18 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   } else {
     // Downmix 4-channel speaker DSP output to 2-channel stereo for /dev/androi-audio.
     // On 2-speaker iPads (e.g. iPad mini 6) the DSP graph writes stereo to channels 0/1
-    // and zeros to 2/3; summing pairs preserves full amplitude there and
+    // and zeros to 2/3; summing pairs with saturation preserves full amplitude there and
     // combines woofer/tweeter pairs on 4-speaker iPads without attenuation.
-    const float* src = (const float*)mainBuffer;
-    float stereo[512 * kChannels];
+    const int32_t* src = (const int32_t*)mainBuffer;
+    int32_t stereo[512 * kChannels];
     UInt32 done = 0;
     while (done < frames) {
       UInt32 chunk = frames - done;
       if (chunk > 512) chunk = 512;
-      const float* in = src + (size_t)done * gSpeakerChannels;
+      const int32_t* in = src + (size_t)done * gSpeakerChannels;
       for (UInt32 i = 0; i < chunk; ++i) {
-        stereo[i * 2 + 0] = in[i * 4 + 0] + in[i * 4 + 2];
-        stereo[i * 2 + 1] = in[i * 4 + 1] + in[i * 4 + 3];
+        stereo[i * 2 + 0] = sum_s32(in[i * 4 + 0], in[i * 4 + 2]);
+        stereo[i * 2 + 1] = sum_s32(in[i * 4 + 1], in[i * 4 + 3]);
       }
       if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
       done += chunk;
