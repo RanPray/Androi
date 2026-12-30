@@ -885,7 +885,7 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         // Andarium experiment: the shaders the translator refuses are kept for Share logs. They are
         // the guest's own programs, so this must not go to main.
         cmd.env("REIMS_VGPU_REFUSED_AIR_DIR", crate::data_dir().join("refused-air"));
-        cmd.args(["-v", "--no-pool", "--mode", screen().split('@').next().unwrap()]);
+        cmd.args(["-v", "--mode", screen().split('@').next().unwrap()]);
         let panvk_lib = lib.as_ref().is_some_and(|(_, l)| l == "libvulkan_panfrost.so");
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
         if panvk_lib {

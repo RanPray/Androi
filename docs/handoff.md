@@ -483,8 +483,8 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **GPU calls cost weak phones 14 to 16 % of a CPU (G99, Snapdragon 695: `io_connect_method` in the health lines)**: each was a
   `sendmsg` and a `recvmsg`. `androk/src/gpu_ring.rs` now uses the host's shared ring (iDroid's `gpu_shm_rpc.h`, version 1), and the
   doorbell waits for no answer. Long calls keep a socket of their own. `gpu/host` and `gpu/patches/reims-vgpu` are iDroid's at
-  4f4802b1 since then (before, the host was of 25 December and ten patches were missing). The Shared pool stays off (`--no-pool`):
-  androk maps no pool blocks yet. Not measured on a phone.
+  4f4802b1 since then (before, the host was of 25 December and ten patches were missing). The Shared pool (memory of the
+  GPU's own that the processor maps) is on since 2026-12-30, as in iDroid: androk maps its blocks (`gpu.rs`, `pool_block`). Not measured on a phone.
 - **Sileo on iOS 27.3**: opens in CI (run 52338393465, no crash). Apps of packages go into installd's containers (`shelve()` in
   `rust/guest/lsrebuild.c`). launchd refused the packages' daemons with 147 until launchctl had `com.apple.private.xpc.launchd.system-job-bootstrap`,
   which androk adds (`codesign.rs`, `LOADS_JOBS`). Not tried on a phone yet.
@@ -560,6 +560,21 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **What made it smooth**: 60 Hz, said by the owner, while iOS 18 is smooth at 120. So iOS 27 has a rate of its own, 60 until chosen otherwise.
 - **androk uses the CPU's own atomic instructions** (`androk/.cargo/config.toml`, LSE); before, 716 loops of `ldxr`/`stxr`. Its gain on a phone is not measured.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
+
+## MediaTek's Mali-G615, iDroid's host of 30 December 2026
+
+Two testers (Dimensity 8300 Ultra with 12 GB, iOS 18.7.2; Dimensity 8350 with 8 GB, iOS 27.3; both Arm's r44p1) say that iDroid runs
+smoothly on the same phones. No phone has tried any of this yet.
+
+- `gpu/host`, reims-vgpu, metal2vulkan and the drivers are iDroid's of 30 December. Host and `reims-graphics.bundle` belong together: the
+  bundle is made by hand (`gpu-bundle.yml` on a Mac, then committed). An APK of `fc26c71` or later without the new bundle must not be given out.
+- Every import of iOS's memory was a copy on that driver (`copy: 111` in gpu-host.log). The Shared pool avoids them for shared buffers.
+- iOS ended on the 8350 because the diagnostic stack dump read a thread that had just ended; it reads with `process_vm_readv` now, and the
+  dumps every 12 s to 5 min, which stopped the programs, are off on phones.
+- iOS 27's IOSurfaceClient method 58 was refused 26,600 times in one log; it is answered as in iDroid.
+- The full size of a Live Photo was green: all zeroes in YUV, while its thumbnail was right. A write that began before the GPU knew the
+  surface was never told to the host, which kept its first copy. Fixed by reading the code (`iosurface.rs`, `write_ends`); CI does not show the fault.
+- Open: YouTube's memory faults on the 8300, and what the 8 GB phone's swap and restarting widgets cost.
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 
