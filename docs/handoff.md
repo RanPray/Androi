@@ -524,6 +524,25 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **androk uses the CPU's own atomic instructions** (`androk/.cargo/config.toml`, LSE); before, 716 loops of `ldxr`/`stxr`. Its gain on a phone is not measured.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
 
+## The tester zammm's list (iOS 18), as of 30 December 2026
+
+None of it is confirmed on that phone: ask for a try of each with a new build, and Share logs at once.
+
+| Told | State |
+|---|---|
+| YouTube loads for ever | fixed on the owner's phone |
+| Live Photos | fixed in CI: LIVE, a film of 3 s |
+| Screen recording | fixed in CI: 44 s saved to Photos |
+| AssistiveTouch: rotation, Home button | rotation works in CI; Home has its HID device, not seen on a phone |
+| Pictures broken when uploading | compute kernels tried again without Mali's optimizations; the cause is a guess |
+| Spotify heavy | 70 pictures a second at the least on the owner's phone |
+| Home Screen heavy | lighter in several ways, not measured there |
+| No internet in Safari and Quiche | not explained; perhaps #20's drawing fault rather than the network |
+| Apple's services | App Store and Apple Account are out of reach |
+| Black trail at the cards' curved edges while scrolling, broken icons | open; needs a picture and a log |
+
+YouTube 20 in CI: three more runs with libmalloc's guard did not crash, so what writes to the freed block is still unknown.
+
 ## Drivers brought up to iDroid's (29 December 2026)
 
 - Turnip: `tu-fix-rasterization-order-attachment-access-on-a7xx.patch`. iDroid saw icons cut diagonally and tiles in a checkerboard on an
