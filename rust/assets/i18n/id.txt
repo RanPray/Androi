@@ -42,6 +42,11 @@ Bilah navigasi Android
 Tetap tampil, jadi usap ke atas selalu sampai ke iOS
 Naikkan bilah home
 iOS berakhir sedikit lebih tinggi, jauh dari usap ke atas milik Android
+Navigasi
+Seperti di iPhone
+Di atas gestur Android
+Kembali ke Layar Utama
+Gestur kembali Android menjadi tombol home iOS
 Gambar dalam gambar
 Jendela iOS kecil saat kamu keluar dari aplikasi
 Kamera

@@ -42,6 +42,11 @@ Bar navigasi Android
 Kekal dipaparkan, supaya leretan ke atas sampai ke iOS
 Naikkan bar utama
 iOS tamat sedikit lebih tinggi, jauh daripada leretan ke atas Android
+Navigasi
+Seperti pada iPhone
+Di atas gerak isyarat Android
+Kembali ke Skrin Utama
+Gerak isyarat kembali Android menjadi butang utama iOS
 Gambar dalam gambar
 Tetingkap iOS kecil apabila anda keluar dari app
 Kamera

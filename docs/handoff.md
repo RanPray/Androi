@@ -434,7 +434,8 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - `gpsd` aborted without Apple's GPS chip and came back every 15 s: off now (`disabled-daemons.txt`).
   - Not explained: the YouTube app that loads for ever, Safari's "A problem repeatedly occurred" (the log starts after it; may be #20),
     AssistiveTouch's Home, rotation and screen recording, Live Photos. `AccessibilityUIServer` is off (iDroid's list), not tried on.
-- **Raise the home bar** (Settings, issue #13; on by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
+- **Raise the home bar** (Settings › Navigation, issue #13; a page since 2026-12-30 with a picture to scale, the height (off, auto, 16 to 48 dp;
+  file `home_bar`, `ios::raised`; 0.4's switch `home_gap` is carried over), Android's navigation bar and whether Back is iOS's Home; auto by default under One UI): iOS's layer ends `ios::home_gap` pixels above the window's bottom,
   as high as Android's mandatory gesture area (16 to 32 dp). Touches are stretched to match. iOS's size follows at its next start, but never
   gets shorter than the XR's shape. Not seen on a phone yet.
 - **Parts of vibrant icons and labels gone (Helio G99, PanVK, iOS 18.7.2, build d0894db)**: Control Center's play button had only

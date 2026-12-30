@@ -42,6 +42,11 @@ Thanh điều hướng Android
 Luôn hiện, để vuốt lên luôn tới được iOS
 Nâng thanh Home
 iOS kết thúc cao hơn một chút, tránh cử chỉ vuốt lên của Android
+Điều hướng
+Như trên iPhone
+Phía trên cử chỉ của Android
+Quay lại về Màn hình chính
+Cử chỉ quay lại của Android là nút Home của iOS
 Hình trong hình
 Cửa sổ iOS nhỏ khi bạn rời ứng dụng
 Camera

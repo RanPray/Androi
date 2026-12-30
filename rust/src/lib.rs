@@ -126,6 +126,7 @@ impl App {
             self.ui.top = top as f32 / s;
             self.ui.bottom = bottom as f32 / s;
             self.insets_ok = true;
+            ios::DENSITY.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
             if let Some(n) = android::gesture_bar() { ios::GESTURES.store(n, std::sync::atomic::Ordering::Relaxed); }
         }
     }

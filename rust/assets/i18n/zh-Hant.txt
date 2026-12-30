@@ -42,6 +42,11 @@ Android 導覽列
 保持顯示，讓上滑一律傳給 iOS
 抬高主畫面橫條
 iOS 畫面在稍高處結束，避開 Android 自己的上滑手勢
+導覽
+與 iPhone 相同
+在 Android 手勢之上
+返回即回到主畫面
+Android 的返回手勢就是 iOS 的主畫面按鈕
 子母畫面
 離開 App 時顯示小型 iOS 視窗
 相機

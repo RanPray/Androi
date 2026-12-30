@@ -624,10 +624,21 @@ pub fn one_ui() -> bool {
     #[cfg(not(target_os = "android"))]
     false
 }
-/// Raise the home bar (Settings): the pixels under iOS's picture in a window this high.
-pub fn home_gap(h: u32) -> u32 { if setting("home_gap", one_ui()) { gap(h, GESTURES.load(Relaxed)) } else { 0 } }
+/// The pixels of a dp, as an f32's bits.
+pub static DENSITY: AtomicU32 = AtomicU32::new(0);
+/// A usual phone's while not known.
+pub fn density() -> f32 { match f32::from_bits(DENSITY.load(Relaxed)) { k if k > 0.0 => k, _ => 3.0 } }
+/// How far iOS's home bar is raised (Settings, Navigation; file data/home_bar): dp, 0 for not at all, 1 for as high as Android's own swipe
+/// up reaches.
+pub fn raised() -> usize { choice("home_bar", setting("home_gap", one_ui()) as usize) } // home_gap: the switch of 0.4
+pub const RAISES: [usize; 7] = [0, 1, 16, 24, 32, 40, 48];
+/// The pixels under iOS's picture in a window this high.
+pub fn home_gap(h: u32) -> u32 { gap_for(raised(), h) }
+pub fn gap_for(raise: usize, h: u32) -> u32 {
+    match raise { 0 => 0, 1 => gap(h, GESTURES.load(Relaxed)), dp => gap(h, (dp as f32 * density()) as u32) }
+}
 /// Not known: a usual phone's. Never more than a small part of the window.
-fn gap(h: u32, gestures: u32) -> u32 { if gestures == 0 { h / 36 } else { gestures.min(h / 16) } }
+fn gap(h: u32, want: u32) -> u32 { if want == 0 { h / 36 } else { want.min(h / 16) } }
 fn fit(quality: usize, points: usize, (w, h): (u32, u32), gap: u32) -> (u32, u32, u32) {
     const XR: f32 = 896.0 / 414.0;
     let scale = QUALITY[quality].0;
@@ -1234,6 +1245,7 @@ mod tests {
         assert_eq!((super::fit(0, 320, (1080, 2400), 0), super::fit(1, 7, (720, 1600), 0)), ((320, 712, 2), (360, 800, 2)));
         assert_eq!(super::fit(3, 0, (1080, 2400), 0), (414, 920, 1));
         assert_eq!((super::gap(2400, 0), super::gap(2400, 72), super::gap(320, 72), super::gap(0, 72)), (66, 72, 20, 0));
+        assert_eq!([0, 1, 32, 48].map(|n| super::gap_for(n, 2400)), [0, 66, 96, 144]);
         assert_eq!((super::fit(2, 0, (1080, 2400), 72), super::fit(1, 0, (1440, 3120), 87)), ((360, 780, 3), (414, 896, 2))); // the S25 Ultra keeps an iPhone's shape
         assert_eq!([(3, true), (3, false), (4, false), (2, false), (9, true)].map(|(q, i)| super::offered(q, i)), [3, 1, 0, 2, 1]);
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));

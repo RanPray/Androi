@@ -42,6 +42,11 @@ Android-Navigationsleiste
 Bleibt sichtbar, damit Wischen nach oben iOS erreicht
 Home-Balken anheben
 iOS endet etwas höher, außerhalb von Androids eigener Wischgeste
+Navigation
+Wie auf einem iPhone
+Über den Gesten von Android
+Zurück führt zum Home-Bildschirm
+Androids Zurück-Geste ist die Home-Taste von iOS
 Bild im Bild
 Ein kleines iOS-Fenster beim Verlassen der App
 Kamera

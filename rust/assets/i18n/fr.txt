@@ -42,6 +42,11 @@ Barre de navigation Android
 Toujours visible, pour que glisser vers le haut atteigne iOS
 Relever la barre d’accueil
 iOS s’arrête un peu plus haut, à l’écart du geste d’Android
+Navigation
+Comme sur un iPhone
+Au-dessus des gestes d’Android
+Retour mène à l’accueil
+Le geste retour d’Android est le bouton d’accueil d’iOS
 Image dans l’image
 Une petite fenêtre iOS quand vous quittez l’app
 Appareil photo

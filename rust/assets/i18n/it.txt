@@ -42,6 +42,11 @@ Barra di navigazione Android
 Sempre visibile, così lo scorrimento in su arriva a iOS
 Alza la barra Home
 iOS finisce un po’ più in alto, lontano dal gesto di Android
+Navigazione
+Come su un iPhone
+Sopra i gesti di Android
+Indietro porta alla Home
+Il gesto Indietro di Android è il tasto Home di iOS
 Picture-in-picture
 Una piccola finestra di iOS quando esci dall’app
 Fotocamera

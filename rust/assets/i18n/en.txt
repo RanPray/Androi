@@ -42,6 +42,11 @@ Android navigation bar
 Keep it shown, so a swipe up always reaches iOS
 Raise the home bar
 iOS ends a little higher, clear of Android's own swipe up
+Navigation
+As on an iPhone
+Above Android's gestures
+Back goes to Home
+Android's back gesture is iOS's home button
 Picture-in-picture
 A small iOS window when you leave the app
 Camera

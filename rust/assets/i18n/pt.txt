@@ -42,6 +42,11 @@ Barra de navegação do Android
 Sempre visível, para o gesto para cima chegar ao iOS
 Subir a barra de início
 O iOS termina um pouco acima, longe do gesto do Android
+Navegação
+Como em um iPhone
+Acima dos gestos do Android
+Voltar leva ao início
+O gesto de voltar do Android é o botão de início do iOS
 Picture-in-picture
 Uma janela pequena do iOS ao sair do app
 Câmera
