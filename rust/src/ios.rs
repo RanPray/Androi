@@ -89,6 +89,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     }
     network_service(root);
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
+    if plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
     if looks(root, LOOKS.map(|l| setting(l.0, false))).is_err() { prep_log("looks: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
@@ -682,6 +683,42 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
     }
     std::fs::create_dir_all(mark.parent().unwrap())?;
     std::fs::write(mark, now)
+}
+
+/// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
+/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). Bypassed, the sound
+/// comes as the apps make it.
+fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let tunings = root.join("Library/Audio/Tunings");
+    for model in std::fs::read_dir(&tunings)?.flatten() {
+        for f in std::fs::read_dir(model.path().join("VAD")).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if !name.contains("_speaker_") || !name.ends_with(".austrip") { continue; }
+            let mut v = plist::Value::from_file(f.path())?;
+            let mut changed = false;
+            for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
+                for effect in strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()).into_iter().flatten() {
+                    let Some(e) = effect.as_dictionary_mut() else { continue };
+                    changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
+                }
+            }
+            if changed { v.to_file_binary(f.path())?; }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_speaker_has_no_tuning() {
+    let root = std::env::temp_dir().join(format!("androi-speaker-{}", std::process::id()));
+    let vad = root.join("Library/Audio/Tunings/N841/VAD");
+    std::fs::create_dir_all(&vad).unwrap();
+    let strip = "<plist version=\"1.0\"><dict><key>strips</key><array><dict><key>effects</key><array><dict><key>bypass</key><integer>0</integer></dict><dict/></array></dict></array></dict></plist>";
+    for f in ["n841_speaker_general.austrip", "n841_bottom_mic_general.austrip"] { std::fs::write(vad.join(f), strip).unwrap(); }
+    plain_speaker(&root).unwrap();
+    let on = |f: &str| format!("{:?}", plist::Value::from_file(vad.join(f)).unwrap()).matches("Integer(1)").count();
+    assert_eq!((on("n841_speaker_general.austrip"), on("n841_bottom_mic_general.austrip")), (2, 0));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Settings' switches (ui::TOGGLES) that are iOS's own: the name here, iOS's file and key, and the values for off and on.
