@@ -348,6 +348,8 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
     s += &state(&m.regs, m.pc);
+    // libmalloc keeps the block it complains of in x8.
+    if sig == libc::SIGTRAP && vm::inside(m.regs[8], vm::PAGE) { s += &vm::page_of(m.regs[8], peek); }
     s += &sys::latest();
     log(&s);
     crate::ipc::task_end();

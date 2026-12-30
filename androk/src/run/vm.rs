@@ -163,9 +163,36 @@ fn unmapped(a: u64, len: u64) -> bool {
     }))
 }
 
+/// The last changes of what memory holds, for a crash's report: kind and thread, start, length.
+static TOUCHED: [[AtomicU64; 3]; 4096] = [const { [const { AtomicU64::new(0) }; 3] }; 4096];
+static TOUCHES: AtomicU64 = AtomicU64::new(0);
+pub fn touched(kind: u8, at: u64, len: u64) {
+    let n = TOUCHES.fetch_add(1, Ordering::Relaxed);
+    let t = &TOUCHED[n as usize % 4096];
+    for (c, v) in t.iter().zip([(kind as u64) << 32 | unsafe { libc::gettid() } as u64, at, len]) { c.store(v, Ordering::Relaxed); }
+}
+
+/// Of a block that malloc finds broken: which 128 bytes of its page hold more than zeros, and what was done to that memory
+/// last (a: allocated, d: given back, f: advised as free, s: made shared), newest first. None of its contents.
+pub fn page_of(at: u64, peek: impl Fn(u64) -> Option<u64>) -> String {
+    let page = at & !(PAGE - 1);
+    let mut s = format!("\npage {page:#x}: ");
+    for i in 0..PAGE / 128 {
+        let words = (0..16).map(|w| peek(page + i * 128 + w * 8));
+        s.push(words.fold('0', |c, w| match w { None => '?', Some(0) => c, _ => 'x' }));
+    }
+    let now = TOUCHES.load(Ordering::Relaxed);
+    for back in 1..=now.min(4096) {
+        let [who, a, len] = [0, 1, 2].map(|i| TOUCHED[(now - back) as usize % 4096][i].load(Ordering::Relaxed));
+        if a < page + PAGE && a.saturating_add(len) > page { s += &format!("\n  {back} ago: {} by {} {a:#x} {len:#x}", (who >> 32) as u8 as char, who as u32); }
+    }
+    s
+}
+
 /// Gives a range back to the reservation (inaccessible, no memory behind it) and to the free
 /// list, so the next alloc takes it again (merged with its neighbours).
 pub fn release(a: u64, len: u64) -> i32 {
+    touched(b'd', a, len);
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };
     changed();
     if r == libc::MAP_FAILED { return super::host_err(); }
@@ -256,6 +283,7 @@ pub fn share(src: u64, len: u64, dst: u64) -> Option<i32> {
 
 /// Private anonymous memory becomes a memfd's, read-only while its bytes move (write_held).
 fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
+    touched(b's', addr, len);
     let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"androk-twice".as_ptr(), 1) } as i32; // MFD_CLOEXEC
     if fd < 0 { return false; }
     HELD[2].store(u64::MAX, Ordering::Release);
@@ -326,6 +354,15 @@ fn refused(_: u64, _: u64, _: i32) -> bool { false }
 #[cfg(test)]
 mod tests {
     fn ranges() -> super::Ranges { super::Ranges { free: vec![], next: 1000, low: 0 } }
+
+    #[test]
+    fn a_broken_page_tells_what_it_holds_and_who_touched_it() {
+        super::touched(b'f', 0x7_0000_0000, 0x8000);
+        super::touched(b'd', 0x7_0000_8000, 0x4000); // the next page
+        let s = super::page_of(0x7_0000_4010, |at| Some((at == 0x7_0000_4088) as u64));
+        assert!(s.starts_with("\npage 0x700004000: 0x00"), "{s}");
+        assert!(s.contains("f by ") && s.contains("0x700000000 0x8000") && !s.contains("d by "), "{s}");
+    }
 
     #[test]
     fn what_is_held_and_what_is_near() {

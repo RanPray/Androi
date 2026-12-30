@@ -661,6 +661,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             let Some(at) = vm::place(unsafe { *(a[1] as *const u64) }, size, mask.wrapping_add(1), flags as u32) else { return 3 };
             let r = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
             if r == libc::MAP_FAILED { return 3; } // KERN_NO_SPACE
+            vm::touched(b'a', at, size);
             unsafe { *(a[1] as *mut u64) = at };
             OK
         }
@@ -975,6 +976,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon && len >= 256 << 20 { lf |= libc::MAP_NORESERVE; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
+    vm::touched(b'a', at, len);
     vm::changed();
     if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     // What follows a file's end in its last page is zeroes; of a 16 KiB page Linux gives only its own 4 KiB
@@ -1504,7 +1506,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             // MADV_FREE (5), MADV_FREE_REUSABLE (7): malloc gives freed pages back; Linux MADV_FREE is the same promise (after iDroid)
             5 | 7 => {
                 let (lo, hi) = ((a[0] + 4095) & !4095, (a[0] + a[1]) & !4095);
-                if lo < hi { unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
+                if lo < hi { vm::touched(b'f', lo, hi - lo); unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
                 ok(0)
             }
             _ => ok(0),
