@@ -26,11 +26,12 @@ jobs:
           (cd androk && cargo build --release) & a=$!
           (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa) && wait $a
           sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers > /dev/null
-      # build.yml makes it.
+      # build.yml makes it, under the same key. Without it iOS starts with no GPU, and the test says nothing of the app.
       - uses: actions/cache/restore@v4
         with:
           path: tools/gpu-linux/out
-          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*.rs', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          fail-on-cache-miss: true
       # Not kept between runs: the cache's 10 GB are for iOS 18's files.
       - name: iOS 27 from Apple
         run: |
