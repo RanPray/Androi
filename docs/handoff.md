@@ -611,6 +611,13 @@ smoothly on the same phones. No phone has tried any of this yet.
 
 - **Both testers tried d9d1376: still slow, zammm's phone slower than before.** What their logs say, and what follows it (no phone has
   tried the changes yet):
+  - **Wrong for Six Seven's phone (8350)**: over the seconds with 30 pictures or more, its GPU took 10.5 ms a picture at the median and 15.8 at the
+    90th percentile: 66 % are past the 8.3 ms of 120 Hz, 8 % past the 16.6 of 60. On zammm's (8300, iOS 18) it was 2.9 and 7.3 ms, 5 % past 8.3.
+    So the 8350 cannot hold 120 Hz with iOS 27.3; try 60. Both logs are of d9d1376.
+  - zammm's log also has 272 dispatches refused for 36864 bytes of threadgroup memory (PanVK has 32768) and 70 failed command buffers. The kernel is
+    `cnnConvWinograd`, a neural network's (photo analysis), not the screen's. PanVK's limit is left alone: a wrong one may lose the device.
+  - The host's release of a surface block no longer waits in the completion thread when its queue is full (iDroid 5293c12). No phone tried it.
+  - What follows is the average over all seconds, the idle ones too:
   - The GPU is not the limit (14 to 441 ms of work a second). `method 0x107` of many seconds is the wait for completions, not a slow call.
   - launchd used a median of 31 % of a CPU (6 % in zammm's older log), from the fourth minute on, also while it started nothing. 9 to 19
     messages waited for it, and iOS's watchdog ended Instagram, whose threads waited there; TikTok, Photos and Camera went the same way.
