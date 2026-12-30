@@ -638,6 +638,10 @@ smoothly on the same phones. No phone has tried any of this yet.
   one for good, right at the thread dump of 1702.06 s: the drawing thread (8421), which held the lock another waited for, never answered a
   dump again. The dump's handler allocated memory; in a thread that is allocating, that waits for itself. `Counted` (`run/mod.rs`) lets the
   handler see it. Phones dump too, when a swipe brings no picture (`panel.rs`), so this could turn a short standstill into a frozen screen.
+  Run 1 of the same three froze on the lock screen: at SpringBoard's dump (1006.14 s). A worker of SpringBoard (10616) answered it, went on,
+  took the shared lock and never let it go nor answered again, as somebody who waits for memory whose lock is held for good does; every
+  program then waited for it. Run 27x stopped within seconds of the dumps of 1501.5 s too. Run 2 stood still for about 20 s after Maps and
+  went on by itself. So the freeze for good is probably the dump's; the short standstill on the slow runner is still open.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
