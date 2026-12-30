@@ -61,7 +61,9 @@ struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu:
 #[repr(C)]
 pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, gone_events: [u64; 256], s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX],
     /// How many of a surface's uses (ST_USE) each task added: they go with its last reference.
-    used: [[AtomicU16; crate::ipc::MAXT]; MAX] }
+    used: [[AtomicU16; crate::ipc::MAXT]; MAX],
+    /// Uses of killed tasks that are still to be taken off a surface's count (settle).
+    owed: [u32; MAX] }
 
 fn table() -> &'static mut Table { crate::ipc::surfaces() }
 
@@ -267,6 +269,7 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     collect();
     let _g = table().lock.lock();
     let t = table();
+    settle(t, ram.is_some());
     let used = &t.s[..t.top as usize];
     let room = ram.and_then(|size| ram_room(t, len, size));
     // Without room there, an arena block: a freed one of the same size first; shortcut: other sizes are never given back to the arena.
@@ -284,6 +287,7 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     (s.id, s.refs, s.kv, s.on_gpu, s.ports, s.p) = (s.uses * MAX as u32 + slot as u32 + 1, 1, 0, false, 0, p);
     t.held[slot] = [0; crate::ipc::MAXT];
     t.used[slot] = [const { AtomicU16::new(0) }; crate::ipc::MAXT];
+    t.owed[slot] = 0;
     *mine(t, slot) = 1;
     let s = &t.s[slot];
     unsafe { *((s.at + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((s.at + ST_DISPLAYABLE) as *mut u8) = 1; }
@@ -359,7 +363,18 @@ pub fn release(id: u32) -> bool { let _g = table().lock.lock(); drop_refs(table(
 /// buffer each time for one that looked used for ever. After iDroid's iosurface.cpp (GPL-3.0).
 fn end_uses(t: &mut Table, slot: usize, task: usize) {
     let n = t.used[slot][task].swap(0, AcqRel) as u64;
-    if n != 0 && t.s[slot].id != 0 { let _ = uses(&t.s[slot]).fetch_update(AcqRel, Acquire, |v| Some(v.saturating_sub(n))); }
+    if n != 0 && t.s[slot].id != 0 { less(&t.s[slot], n); }
+}
+fn less(s: &Surf, n: u64) { let _ = uses(s).fetch_update(AcqRel, Acquire, |v| Some(v.saturating_sub(n))); }
+
+/// Takes the uses of killed tasks off the counts. Not where they end (task_gone): that is launchd, which has no surface RAM
+/// and died of the write. A process that makes a surface has it, and is the one whose pool looks at the counts.
+fn settle(t: &mut Table, ram: bool) {
+    for slot in 0..t.top as usize {
+        if t.owed[slot] == 0 || (t.s[slot].at >= RAM && !ram) { continue; }
+        let n = std::mem::take(&mut t.owed[slot]) as u64;
+        if t.s[slot].id != 0 && t.s[slot].refs > 0 { less(&t.s[slot], n); }
+    }
 }
 fn uses(s: &Surf) -> &'static AtomicU64 { unsafe { &*((s.at + ST_USE) as *const AtomicU64) } }
 
@@ -368,7 +383,7 @@ pub fn task_gone(task: usize) {
     let _g = table().lock.lock();
     for slot in 0..table().top as usize {
         let n = std::mem::take(&mut table().held[slot][task]);
-        if n != 0 { end_uses(table(), slot, task); let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
+        if n != 0 { let t = table(); t.owed[slot] += t.used[slot][task].swap(0, AcqRel) as u32; let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
     }
 }
 
@@ -683,6 +698,18 @@ mod tests {
         assert_eq!(count(), 3);
         assert_eq!(trap(5, &[id as u64, 0, 0]), 0); // this task's last reference
         assert_eq!(count(), 1);
+        // Killed, with the surface in memory that the process that sees to it has not mapped: only told to those that have.
+        let (slot, task) = (slot_of(id), crate::ipc::task().max(0) as usize);
+        lookup(id).unwrap();
+        assert_eq!(trap(0, &[id as u64, 0, 0]), 0);
+        let at = std::mem::replace(&mut table().s[slot].at, RAM + 0x4000);
+        task_gone(task);
+        settle(table(), false);
+        assert_eq!(table().owed[slot], 1);
+        table().s[slot].at = at;
+        assert_eq!(count(), 2);
+        settle(table(), true);
+        assert_eq!((count(), table().owed[slot]), (1, 0));
         assert!(release(id));
     }
 

@@ -598,6 +598,10 @@ smoothly on the same phones. No phone has tried any of this yet.
   through a null pointer, two in malloc on a broken block. iDroid serves those formats as linear ones; `iosurface::linear`
   now does too. Whether that was the cause is not proven: a fourth YouTube crash (pid 3212) had no refusal before it, and
   the test video of CI is not HDR.
+- **launchd died at boot (a1dab85, CI, one start of two)**: giving back the surface uses of a killed task wrote into the
+  surface RAM, which only processes that use surfaces have mapped, and launchd sees to dead tasks. It is noted in the table
+  now (`owed`) and taken off by the next process that makes a surface (`settle`). **APKs from 59a5236 to 792461b have this
+  bug: do not give them out.**
 - The `mali_gralloc: ... invalid write locks` lines of that phone come from Android's own codec. Our decoder reads stride,
   slice height and crop from the output format and was right in every size logged there.
 
