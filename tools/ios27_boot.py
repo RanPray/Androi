@@ -120,6 +120,7 @@ if p.poll() is None:
     ui.step(screen, p, "control-center", 390, 4, 390, 450, quiet=8, limit=40)
     ui.step(screen, p, "brightness", 250, 400, 250, 250, 0.6, quiet=8, limit=30)
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
+    ui.step(screen, p, "first-page", 0, 0, quiet=8, limit=30, key=0x40)  # iOS can show its second page after the unlock
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
     speaker.heard("settings")
     for v in (1, 0.75, 0.5, 0.25, 0.1, 1): speaker.tones("tones", v)
