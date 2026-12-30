@@ -124,6 +124,7 @@ typedef struct { NSUInteger location, length; } NSRange;
 @end
 @interface NSBundle : NSObject
 + (NSBundle*)mainBundle;
+- (NSArray*)preferredLocalizations;
 - (NSString*)localizedStringForKey:(NSString*)k value:(NSString*)v table:(NSString*)t;
 @end
 @interface NSUUID : NSObject

@@ -264,7 +264,7 @@ AltGallery (148 apps) is shown through `only()` in `Store.m`: 40 identifiers che
 Instagram, TikTok and the like give no IPA to anybody, so the "Social" rows open their websites. `offered` in the defaults lets a new built-in server reach a user who has a list already.
 Sources that spread cracked or modified paid apps are not among its first servers; anyone can add a source.
 Its first server is ours, "Androi Store": `apps.json` of the branch `androi-store` (no code there, empty at first; its README tells how to add an app). A change there
-needs no APK. `index.html` beside it is an empty white page for GitHub Pages, whose source names the list, so the page's address can be imported too.
+needs no APK. An entry's `translations` hold its texts by language (`said()` in `Store.m`). `index.html` beside it is an empty white page for GitHub Pages, whose source names the list, so the page's address can be imported too.
 An imported address that is a website: `offered()` takes the source of its "Add to AltStore" button (`altstore://source?url=`), else the row says it is a website.
 
 **Screen recording** (Control Center): the render server copies the screen with the scaler (`iokit.rs`, AppleM2ScalerCSCDriver; seen in

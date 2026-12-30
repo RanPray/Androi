@@ -47,6 +47,12 @@ static NSArray* list(id d, NSString* key) {
   id v = [d isKindOfClass:[NSDictionary class]] ? d[key] : nil;
   return [v isKindOfClass:[NSArray class]] ? v : @[];
 }
+/// The same in iOS's language where the list has it: "translations": { "id": { "subtitle": "…" } }, by the codes of strings.json.
+static NSString* said(id d, NSString* key) {
+  id all = [d isKindOfClass:[NSDictionary class]] ? d[@"translations"] : nil;
+  id mine = [all isKindOfClass:[NSDictionary class]] ? all[[[[NSBundle mainBundle] preferredLocalizations] firstObject] ?: @"en"] : nil;
+  return text(mine, key) ?: text(d, key);
+}
 static BOOL web(NSString* s) {
   NSURL* u = s ? [NSURL URLWithString:s] : nil;
   return [u host] && ([[u scheme] isEqualToString:@"https"] || [[u scheme] isEqualToString:@"http"]);
@@ -215,10 +221,10 @@ static Store* store;
       BOOL test = [beta isKindOfClass:[NSNumber class]] && [beta longLongValue] && ![title localizedCaseInsensitiveContainsString:@"beta"];
       app[@"name"] = test ? [title stringByAppendingString:@" Beta"] : title;
       app[@"by"] = text(a, @"developerName") ?: name;
-      app[@"short"] = text(a, @"subtitle") ?: app[@"by"];
-      app[@"text"] = text(a, @"localizedDescription") ?: text(a, @"subtitle") ?: @"";
+      app[@"short"] = said(a, @"subtitle") ?: app[@"by"];
+      app[@"text"] = said(a, @"localizedDescription") ?: said(a, @"subtitle") ?: @"";
       app[@"version"] = text(v, @"version") ?: text(a, @"version") ?: @"?";
-      if (text(v, @"localizedDescription") && v != a) app[@"new"] = text(v, @"localizedDescription");
+      if (text(v, @"localizedDescription") && v != a) app[@"new"] = said(v, @"localizedDescription");
       if (text(a, @"versionDescription") && !app[@"new"]) app[@"new"] = text(a, @"versionDescription");
       if (text(a, @"tintColor")) app[@"tint"] = text(a, @"tintColor");
       NSMutableArray* shots = [NSMutableArray array];
@@ -240,12 +246,12 @@ static Store* store;
     }
     NSMutableArray* news = [NSMutableArray array];
     for (id n in list(all, @"news")) {
-      NSString *title = text(n, @"title"), *image = text(n, @"imageURL"), *link = text(n, @"url");
+      NSString *title = said(n, @"title"), *image = text(n, @"imageURL"), *link = text(n, @"url");
       if (!title || [news count] == 4 || (only_these && ![only_these containsObject:text(n, @"appID") ?: @""])) continue;
       NSMutableDictionary* story = [NSMutableDictionary dictionary];
       story[@"title"] = title;
       story[@"small"] = name;
-      story[@"text"] = text(n, @"caption") ?: @"";
+      story[@"text"] = said(n, @"caption") ?: @"";
       story[@"date"] = text(n, @"date") ?: @"";
       story[@"tint"] = text(n, @"tintColor") ?: @"";
       if (web(image)) story[@"image"] = image;
