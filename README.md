@@ -123,7 +123,7 @@ These are in Androi's **Settings**:
 
 - **Rendering quality.** 3× is the sharpest, 2× is lighter. On iOS 27 choose **2× · no liquid glass** if
   frames drop. On iOS 18 there is also 1×, blurry but the lightest for the GPU.
-- **Refresh rate.** 60 Hz asks less of the phone than 120 Hz.
+- **Refresh rate.** 60 Hz asks less of the phone than 120 Hz. iOS 27 has a choice of its own, 60 at first.
 - **Root** (rooted phones only): higher clocks and no process limit. Androi does not need root.
 
 ### Something does not work?
@@ -283,6 +283,7 @@ Parts and works Androi includes or builds on:
 | Androi Store: a list of open-source apps | read from the network, not part of Androi | [AltGallery](https://github.com/bebound/AltGallery) (MIT) by bebound |
 | The camera: iOS's camera plug-in, the capture profile, the phone's lenses | `androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/camera/`, `tools/fwprep/camera.go`, `CameraLink` |
 | What a finished first setup looks like, and the screen recorder's H.264 switch | `rust/src/ios.rs`, `first_boot_done` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/data.go` |
+| Web pages in 8 bits a colour, and events of a socket that was connected elsewhere | `androk/src/run/cache.rs`, `androk/src/net.rs` (`idle`) | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/cache.go`, `kernel/kevent.cpp` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 

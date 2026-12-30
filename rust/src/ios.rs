@@ -564,16 +564,18 @@ fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
 
-/// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen.
+/// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen. iOS 27 has a choice of its own: at 120 Hz
+/// a Snapdragon 8s Gen 4 that draws iOS 18 in time was late with every picture of iOS 27, and smooth at 60.
 pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), firmware::current().island)) }
 /// The highest rate offered. An Adreno 710 takes 7 to 11 ms for a picture of iOS 27: of 240 at 120 Hz, 187 to 222 came too late.
 pub fn fastest(gpu: &str, ios27: bool) -> u32 { if ios27 && gpu.ends_with(" 710") { 60 } else { 120 } }
-fn chosen_refresh() -> u32 { std::fs::read_to_string(crate::data_dir().join("refresh")).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
+fn refresh_file(ios27: bool) -> std::path::PathBuf { crate::data_dir().join(if ios27 { "refresh-27" } else { "refresh" }) }
+fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(firmware::current().island)).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 /// What iOS is told: 60 at most on a GPU that only PanVK's small floor takes. The first, a Mali-G57 with 120 chosen, drew 28 to 47
 /// a second, three of four too late for their refresh. After iDroid's Gpu.java.
 pub fn rate() -> u32 { let hz = refresh(); if *DRIVER.lock().unwrap() == SMALL { hz.min(60) } else { hz } }
 const SMALL: &str = "PanVK (small floor)";
-pub fn set_refresh(hz: u32) { let _ = std::fs::write(crate::data_dir().join("refresh"), hz.to_string()); }
+pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(firmware::current().island), hz.to_string()); }
 pub const REFRESH: [u32; 3] = [30, 60, 120];
 
 /// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.

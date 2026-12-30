@@ -132,7 +132,14 @@ pub fn closed(fd: i32) {
     g.remove(&fd);
     KNOWN.store(g.len(), Relaxed);
 }
-pub fn idle(fd: i32) -> bool { known(fd, |m| m.idle).unwrap_or(false) }
+pub fn idle(fd: i32) -> bool {
+    if !known(fd, |m| m.idle).unwrap_or(false) { return false; }
+    // Connected through another descriptor of the same socket, or by another process. After iDroid's kevent.cpp (still_waiting_for_connect).
+    let (mut a, mut n) = ([0u8; 128], 128);
+    let has_peer = unsafe { libc::getpeername(fd, a.as_mut_ptr() as _, &mut n) } == 0;
+    if has_peer { started(fd); }
+    !has_peer
+}
 /// connect or listen: from now on the socket has events.
 pub fn started(fd: i32) { known(fd, |m| m.idle = false); }
 /// A PF_SYSTEM socket.
@@ -1113,6 +1120,20 @@ pub fn control_to_guest(fd: i32, h: &libc::msghdr, room: usize) -> (Vec<u8>, boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_socket_connected_through_another_descriptor_has_events() {
+        use std::os::fd::FromRawFd;
+        let to = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fd = socket(2, 1, 0).unwrap() as i32;
+        assert!(idle(fd));
+        let other = unsafe { std::net::TcpStream::from_raw_fd(libc::dup(fd)) };
+        let std::net::SocketAddr::V4(at) = to.local_addr().unwrap() else { panic!() };
+        let a = libc::sockaddr_in { sin_family: libc::AF_INET as _, sin_port: at.port().to_be(), sin_addr: libc::in_addr { s_addr: u32::from(*at.ip()).to_be() }, sin_zero: [0; 8] };
+        assert_eq!(unsafe { libc::connect(std::os::fd::AsRawFd::as_raw_fd(&other), &a as *const _ as _, 16) }, 0);
+        assert!(!idle(fd));
+        closed(fd);
+        unsafe { libc::close(fd) };
+    }
     #[test]
     fn a_question_for_a_video_is_known() {
         let q = |n: &[u8]| [&[0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], n, &[0, 1, 0, 1]].concat();

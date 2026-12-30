@@ -127,7 +127,7 @@ software: one frame of a big blur takes 1 to 2 s there, so gaps of about a secon
 | Image caches refused (`_dirhelper_relative`, errno 19) | getattrlist told no mount flags, so the volume was not a local one | 94266ba |
 | Timers never fire; PosterBoard killed once a minute | libdispatch's manager came once per process: its event stayed "out with a thread" because it was looked for in queue -2, not -1. `dispatch_after` and timers on global queues never ran again. Broken since 24d6efb | 90d2f13 |
 
-**Refresh rate**: Settings, Display (file `data/refresh`, 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
+**Refresh rate**: Settings, Display (file `data/refresh`, for iOS 27 `data/refresh-27`; 30, 60 or 120) becomes `ANDROI_HZ` at the next start of
 iOS; `iokit.rs` tells QuartzCore the interval and `display.rs` asks Android for twice that rate, at most 120.
 
 **Root** (Settings, Performance; `root.rs`; files `data/root_cpu`, `data/root_gpu`, switch `fast_cores`): one `su` shell with
@@ -506,13 +506,16 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - **Frame generation** (`rust/src/ahead.rs`, switch `ahead`, off at first): Adreno's driver guesses a picture half a step after the last
   (`GL_QCOM_frame_extrapolation`; the Poco F7's driver has it). It never holds iOS's own pictures back. It runs on the Poco F7 (40 to 126 guesses in 10 s beside 300 to 700 pictures of iOS); how it looks is not told yet. androi.log says
   "frame generation: N guessed and M of iOS" every 10 s, or why it is off. It does not help where iOS itself is late.
+- **What made it smooth**: 60 Hz, said by the owner, while iOS 18 is smooth at 120. So iOS 27 has a rate of its own, 60 until chosen otherwise.
+- **androk uses the CPU's own atomic instructions** (`androk/.cargo/config.toml`, LSE); before, 716 loops of `ldxr`/`stxr`. Its gain on a phone is not measured.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
 
 ## Safari is white with the CPU renderer (for 0.4.1)
 
 - With `ANDROI_GPU_ONLY` (`7d8a0a1`) the camera shows its picture, but a web page stays white (issue #18, the `ui-apps` test).
 - `com.apple.WebKit.GPU` makes its surfaces in 10 bit formats: `w30r` and `b3a8` (log lines `a surface:`), only one of them in BGRA. Probably Core Animation's CPU renderer cannot draw these; not proven.
-- To try: WebKit takes these formats for a screen with extended colours. With the CPU renderer, tell it that there is none.
+- iOS 18.7.2: WebCore's `screenContentsFormat` now always says 8 bits a colour (`cache.rs`, `CODE`), after iDroid. To check: the UI test `{"name":"ui-apps","cpu":"apps"}`, then a phone.
+- iOS 27.3: not done, the function's address there is not known (`tools/re/sym.py` finds it by name in its cache).
 
 ## Wallpapers (0.4)
 
