@@ -57,8 +57,7 @@ static float gVolume = -1;         // what iOS has; -1 until the first reading
 // to stereo in DoIOOperation.
 static UInt32 gSpeakerChannels = kChannels;
 // Only the speaker copy expands to four channels on iPad.
-// 32 bits: iOS turns the samples down by its volume and the app takes that back, for which 16 are too coarse. Not floats:
-// with those iOS 18 mixed silence and endless values.
+// 32 bits: iOS turns the samples down by its volume and the app takes that back, for which 16 are too coarse.
 static const AudioStreamBasicDescription kStereoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
