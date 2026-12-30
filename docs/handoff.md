@@ -172,6 +172,8 @@ data and thumbnails and does not crash; its first GPU pipelines block it for 10.
 services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. In all three logs no
 server of googlevideo.com is looked up and every thread is idle: it stops before it asks for the video. The phone's log now has the errors
 that YouTube and mediaplaybackd tell os_log (`ANDROK_OSLOG_FOR` in `ios.rs`, `stderr:` lines); read those next.
+YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
+devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either: look at the keychain and the JavaScript.
 
 **iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video), open.** It moves between icons and edges
 and goes when the icon rests; the dark trails in Settings (Mali-G615) may be the same.
