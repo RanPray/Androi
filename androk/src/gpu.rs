@@ -281,8 +281,8 @@ fn calls(d: &Device) -> Result<std::sync::MutexGuard<'static, Calls>, i32> {
 /// one may wait for that; such a frame can wait for the display's signal, which waits behind the ring: iOS stood still for good.
 fn is_quick(sel: u32, struct_in: &[u8]) -> bool {
     matches!(sel, SEL_DOORBELL | SEL_FEATURES | SEL_SUBMIT_BATCH | SEL_SURFACE_RETIRE | SEL_SURFACE_WRITES)
-        // All but the commands that make libraries and pipelines.
-        || sel == SEL_SUBMIT && !struct_in.first_chunk().is_some_and(|b| matches!(u32::from_le_bytes(*b), 524..=526 | 530 | 531 | 558 | 569))
+        // All but the commands that make libraries and pipelines, and a surface's texture, which waits for who draws into it (iDroid cbbd031).
+        || sel == SEL_SUBMIT && !struct_in.first_chunk().is_some_and(|b| matches!(u32::from_le_bytes(*b), 521 | 524..=526 | 530 | 531 | 558 | 569))
 }
 
 /// A call through the ring. Ok(None): there is no ring.
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn a_call_that_waits_for_the_gpu_stays_off_the_ring() {
         for sel in [super::SEL_FREE, 0x101 /* alloc */, super::SEL_WAIT_COMPLETIONS, super::SEL_SURFACE_BLOCK] { assert!(!super::is_quick(sel, &[])); }
-        assert!(!super::is_quick(super::SEL_SUBMIT, &525u32.to_le_bytes())); // makes a pipeline
+        for cmd in [521u32 /* a surface's texture */, 525 /* a pipeline */] { assert!(!super::is_quick(super::SEL_SUBMIT, &cmd.to_le_bytes())); }
         assert!(super::is_quick(super::SEL_SUBMIT, &514u32.to_le_bytes()) && super::is_quick(super::SEL_DOORBELL, &[]));
     }
 

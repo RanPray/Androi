@@ -583,6 +583,7 @@ pub fn suspend(pid: i32, on: bool) -> bool {
     t.suspended = if on { monotonic_seconds().max(1) } else { 0 };
     t.held.store(on as u32, SeqCst);
     if !on { shm::wake_all(&t.held); }
+    if let Some(exe) = exe(t) { crate::jetsam::tell_android(pid, &exe, on); }
     if on { log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default())); }
     true
 }

@@ -147,6 +147,28 @@ fn warm(pid: i32, most: usize) -> usize {
     done
 }
 /// Whether the screen waits for a program: the one in front, what draws iOS, and Androi's own (the GPU host), which has no band.
+/// How readily Android ends a program where memory runs out before we act (oom_score_adj). All had the app's own score, which leaves
+/// the largest to go, SpringBoard or the GPU's host, and iOS with it. After iDroid's proc.cpp (GPL-3.0).
+fn oom_score(exe: &str, suspended: bool) -> u32 {
+    let name = exe.rsplit('/').next().unwrap_or("");
+    if CORE.contains(&name) { 0 }
+    else if exe.contains("com.apple.WebKit.") { 200 }
+    else if exe.contains(".appex/") { 500 }
+    else if !exe.contains(".app/") { 300 }
+    else if ["PosterBoard", "InputUI", "Spotlight"].contains(&name) { 200 }
+    else if exe.starts_with("/System/Library/") { 300 }
+    else if suspended { 600 } else { 200 }
+}
+/// What iOS cannot run without.
+const CORE: [&str; 32] = [
+    "launchd", "SpringBoard", "backboardd", "runningboardd", "configd", "logd", "tccd", "securityd",
+    "notifyd", "distnoted", "fseventsd", "containermanagerd", "cfprefsd", "lsd", "trustd", "timed",
+    "powerd", "UserEventAgent", "mDNSResponder", "audiomxd", "mediaserverd", "iconservicesagent", "pkd", "fontservicesd",
+    "keybagd", "usermanagerd", "MobileFileIntegrity", "syslogd", "bluetoothd", "wifid", "cameracaptured", "xpcproxy",
+];
+/// Any program may raise its score, and lower it again as far as the app's own.
+pub fn tell_android(pid: i32, exe: &str, suspended: bool) { let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), oom_score(exe, suspended).to_string()); }
+
 fn seen_on_screen(band: Option<i32>, name: &str) -> bool { band.is_none_or(|b| b >= 80) || ["SpringBoard", "backboardd"].contains(&name) }
 /// Pages read back in a second from which on a program is warmed, how long it is then left alone (twice as long each time), and the most that comes back.
 const STORM: u64 = 100;
@@ -339,6 +361,18 @@ fn clocks() -> Vec<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_ends_suspended_apps_first_and_the_screen_last() {
+        let score = |exe, suspended| super::oom_score(exe, suspended);
+        let app = "/private/var/containers/Bundle/Application/X/YouTube.app/YouTube";
+        assert_eq!([score("/System/Library/CoreServices/SpringBoard.app/SpringBoard", false), score("/usr/libexec/backboardd", false)], [0, 0]);
+        assert_eq!([score(app, false), score(app, true)], [200, 600]);
+        assert_eq!(score("/private/var/containers/Bundle/Application/X/A.app/PlugIns/W.appex/W", true), 500);
+        assert_eq!(score("/usr/libexec/routined", false), 300);
+        super::tell_android(unsafe { libc::getpid() }, app, false);
+        assert_eq!(std::fs::read_to_string("/proc/self/oom_score_adj").unwrap().trim(), "200");
+    }
 
     #[test]
     fn only_what_the_screen_waits_for_is_warmed() {

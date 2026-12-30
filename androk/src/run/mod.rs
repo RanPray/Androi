@@ -607,6 +607,7 @@ pub fn run(o: Options) -> Result<(), String> {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
     }
     if o.argv[0] == "/sbin/launchd" { std::thread::spawn(crate::jetsam::run); }
+    crate::jetsam::tell_android(unsafe { libc::getpid() }, &o.argv[0], false);
     if o.argv[0] == "/usr/libexec/configd" { std::thread::spawn(crate::config::publish); }
     let sp = stack(&exe, &o.argv, o.argv0.as_ref(), &env)?;
     handlers();

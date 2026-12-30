@@ -586,6 +586,9 @@ smoothly on the same phones. No phone has tried any of this yet.
 - A killed process left its uses of a surface behind, and the pool made new buffers for them (`iosurface.rs`, `end_uses`).
 - TCP_CONNECTIONTIMEOUT was ignored: an unanswered connect took two minutes whatever the app had asked for (`net.rs`, `syn_retries`).
 - `io_iterator_next ... no such port` in the logs is a search for HID devices that are not there; CI's good runs have it too.
+- Where memory ran out before our jetsam acted, Android chose by size alone: SpringBoard or the GPU's host. Each program has a score of
+  its own now (`jetsam.rs`, `oom_score`).
+- A texture of a surface waits for who draws into it, so it stays off the GPU's call ring (`gpu.rs`, `is_quick`; iDroid cbbd031 stood still).
 - Looked at and not the cause of YouTube's faults: stop signals filling the signal stack (iDroid 6e190c4; ours do not nest), malloc's
   reclaim ring (4c00901; androk has none), reads into protected memory (b3989e0; only memory mapped twice is held, and briefly).
 - Open: YouTube's memory faults on the 8300, and what the 8 GB phone's swap and restarting widgets cost.
