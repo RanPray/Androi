@@ -257,8 +257,9 @@ fn wait_on<'a>(lists: impl Iterator<Item = &'a Vec<Knote>>, managed: bool, quiet
             TIMER => if let Some(d) = k.deadline { most = most.min(d.saturating_duration_since(now)); },
             // The owner leaves dq_state without telling us.
             WORKLOOP if k.triggered && k.ev.fflags & REQUEST != 0 => most = most.min(Duration::from_millis(5)),
-            // A changed program, or an exit no pidfd tells.
-            PROC if k.pidfd.is_none() || k.ev.fflags & NOTE_EXEC != 0 => most = most.min(Duration::from_millis(50)),
+            // An exit no pidfd tells. A changed program does (ipc::set_task).
+            PROC if k.pidfd.is_none() => most = most.min(Duration::from_millis(50)),
+            PROC if k.ev.fflags & NOTE_EXEC != 0 => most = most.min(LONGEST), // for one who is not told
             _ => {}
         }
     }
@@ -316,7 +317,8 @@ fn source(k: &Knote) -> Option<libc::pollfd> {
         READ => (k.ev.ident as i32, libc::POLLIN | libc::POLLRDHUP),
         WRITE => (k.ev.ident as i32, libc::POLLOUT),
         // Only for what is still to come, or poll would answer at once for ever.
-        SOCK if k.sock.0 & DISCONNECTED != 0 => return None,
+        // A datagram socket has nothing more to come, and an error it holds would answer for ever too: only the program takes that off.
+        SOCK if k.sock.0 & DISCONNECTED != 0 || k.sock.0 & CONNECTED != 0 && datagram(k.ev.ident as i32) => return None,
         SOCK => (k.ev.ident as i32, if k.sock.0 & CONNECTED == 0 { libc::POLLOUT } else { 0 } | if k.sock.0 & READ_CLOSED == 0 && k.ev.fflags & READ_CLOSED != 0 { libc::POLLRDHUP } else { 0 }),
         PROC if k.ev.fflags & NOTE_EXIT != 0 => (k.pidfd.as_ref()?.as_raw_fd(), libc::POLLIN),
         VNODE if k.file.is_some() => (INOTIFY.load(Acquire), libc::POLLIN),
@@ -999,12 +1001,13 @@ fn poller() {
     let (mut quiet, mut untold) = (0, false);
     let mut fds: Option<std::sync::Arc<Fds>> = None; // most programs' queues have no descriptor
     // The set given to `fds` and State::files then; whether to ask the descriptors: they told, or nothing did for long.
-    let (mut set, mut files, mut ask) = (Vec::new(), 0, true);
+    let (mut set, mut files, mut ask, mut asked) = (Vec::new(), 0, true, Instant::now());
     loop {
         let seen = crate::ipc::events().load(Acquire);
         let told = fds.as_ref().is_some_and(|f| f.fired.swap(false, Acquire));
         let mut g = state();
         let s = g.as_mut().unwrap();
+        if ask || told { asked = Instant::now(); }
         let kqs = look(s, ask || told);
         if told { set.clear(); files = u64::MAX; } // it waits for none until it is given them again
         // Every queue with something ready gets its turn: one whose events vanish before they are
@@ -1059,7 +1062,8 @@ fn poller() {
         let whole = Instant::now();
         crate::shm::wait(crate::ipc::events(), seen, Some(most));
         let same = crate::ipc::events().load(Acquire) == seen;
-        ask = same;
+        // Not after each short wait, a workloop's for its owner: launchd asked its hundred programs' descriptors 200 times a second.
+        ask = same && asked.elapsed() >= LONGEST;
         untold = same && most == longest(quiet) && whole.elapsed() >= most;
         quiet = if same { quiet + 1 } else { 0 };
     }
@@ -1308,6 +1312,9 @@ mod workloop_tests {
         for _ in 0..100 { unsafe { libc::poll(&mut p, 1, 0) }; if p.revents & libc::POLLERR != 0 { break; } std::thread::sleep(Duration::from_millis(10)); }
         assert!(p.revents & libc::POLLERR != 0 && datagram(p.fd));
         assert_eq!((come_to(p.revents, true), come_to(p.revents, false)), (CONNECTED, DISCONNECTED | READ_CLOSED | WRITE_CLOSED));
+        // Once that is told nobody asks poll again: the error is still there, and it would answer for ever.
+        let knote = |told| Knote { ev: Ev { ident: p.fd as u64, filter: SOCK, fflags: READ_CLOSED, ..Default::default() }, id: 1, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (told, 0), file: None };
+        assert_eq!((source(&knote(0)).is_some(), source(&knote(CONNECTED)).is_some()), (true, false));
     }
 
     #[test]

@@ -537,6 +537,9 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
     let n = p.len().min(255);
     task.exe[..n].copy_from_slice(&p.as_bytes()[..n]);
     task.exe[n] = 0;
+    // Who waits for this (NOTE_EXEC): launchd and the program that started it. It looked for it twenty times a second.
+    let parent = unsafe { libc::getppid() };
+    for (t, _) in k().tasks.iter().enumerate().filter(|(i, t)| t.used != 0 && (*i == 0 || t.pid == parent)) { raise(t as i32); }
     task.springboard_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + SPRINGBOARD_BOOT_SECS } else { 0 };
 }
 
@@ -602,6 +605,8 @@ const TRACKED: u32 = 1;
 const MAY_EXIT: u32 = 2;
 const DIRTY: u32 = 4;
 const TERMINATED: u32 = 0x100;
+/// It asked for longer before it ends (PROC_DIRTY_DEFER, PROC_DIRTY_DEFER_ALWAYS); proc_get_dirty does not tell.
+const DEFERS: u32 = 0x200;
 pub fn dirty_control(pid: i32, flavor: u64, arg: u64) -> Result<u64, i32> {
     let _g = lock();
     let mine = pid == k().tasks[me()].pid;
@@ -611,7 +616,7 @@ pub fn dirty_control(pid: i32, flavor: u64, arg: u64) -> Result<u64, i32> {
         4 => return Ok(0), // DEFER and LAUNCH_IN_PROGRESS: neither kept
         _ if !mine => return Err(1), // EPERM. shortcut: nobody else marks a process (proc_set_dirty of another, for a shutdown)
         _ if t.dirty & TERMINATED != 0 && !(flavor == 2 && arg != 0 && t.dirty & DIRTY != 0) => return Err(16), // EBUSY: it exits then
-        1 => t.dirty |= TRACKED | if arg & 2 != 0 { MAY_EXIT } else { 0 },
+        1 => t.dirty |= TRACKED | if arg & 2 != 0 { MAY_EXIT } else { 0 } | if arg & 0x14 != 0 { DEFERS } else { 0 },
         _ => t.dirty = t.dirty & !DIRTY | if arg != 0 { DIRTY } else { 0 },
     }
     t.clean = monotonic_seconds().max(1);
@@ -627,7 +632,7 @@ pub fn terminate(pid: i32) -> Result<i32, i32> {
 
 /// A program that nothing needs now, and since when: suspended by runningboardd, or a daemon without work.
 #[derive(Clone, Debug)]
-pub struct Idle { pub pid: i32, pub since: u64, pub exe: String, pub suspended: bool }
+pub struct Idle { pub pid: i32, pub since: u64, pub exe: String, pub suspended: bool, pub defers: bool }
 fn idle_since(t: &TaskS) -> Option<(u64, bool)> {
     if t.suspended != 0 { return Some((t.suspended, true)); }
     (t.dirty & (TRACKED | MAY_EXIT | DIRTY) == TRACKED | MAY_EXIT).then_some((t.clean, false))
@@ -636,7 +641,7 @@ pub fn idle() -> Vec<Idle> {
     let _g = lock();
     k().tasks.iter().filter(|t| t.used != 0 && t.pid > 0).filter_map(|t| {
         let (since, suspended) = idle_since(t)?;
-        Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended })
+        Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended, defers: t.dirty & DEFERS != 0 })
     }).collect()
 }
 /// Ends it if it is still idle; a daemon that has a message to read is not, unless `force`.

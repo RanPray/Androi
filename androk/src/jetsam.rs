@@ -5,7 +5,7 @@
 //! It runs in launchd's process, once a second, and tells the log every half minute how the phone does.
 
 use crate::ipc::{self, Idle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// /proc/meminfo, in MB.
@@ -58,25 +58,29 @@ fn ending(mut idle: Vec<Idle>, now: u64, short: bool, crowded: bool, waits: &Wai
     out.sort_by_key(|p| (rank(&p.exe), p.since));
     out.truncate(extra);
     if short {
-        daemons.retain(|p| waits.over(&p.exe, now));
+        daemons.retain(|p| waits.over(&p.exe, now) && !CORE.contains(&p.exe.rsplit('/').next().unwrap_or("")));
         daemons.sort_by_cached_key(|p| std::cmp::Reverse(size(p.pid)));
         out.extend(daemons);
     }
     out
 }
 
-/// Programs from which on daemons end that had no work for a minute, though memory is not short, and how many in one second.
+/// Programs from which on daemons end that had no work for long, though memory is not short, and how many in one second.
 const MANY: usize = 80;
 const SPARED: u32 = 2;
 /// Those daemons, the longest without work first. iOS 27.3 had 200 programs on the Poco F7, 130 of them without work, and Android
-/// swapped them in and out all the time (9.6 GB). One that came back within minutes is in use and stays from then on, and so do
-/// those SpringBoard asks for again at once. After iDroid's idle_exit_policy and is_reapable_idle_exit (kernel/proc.cpp, GPL-3.0).
-fn needless(idle: &[Idle], now: u64, waits: &Waits) -> Vec<Idle> {
+/// swapped them in and out all the time (9.6 GB). After two minutes, or four where it asked for longer: after one, a Dimensity
+/// 8300 ended 300 in half an hour, and each start costs over a second of CPU time. One that came back within minutes is in use and
+/// stays for good (`kept`), and so do those iOS cannot run without: with the icon service ended again and again, no icon was
+/// ever drawn. After iDroid's idle_exit_policy, is_reapable_idle_exit and IdleExitHistory (kernel/proc.cpp, GPL-3.0).
+fn needless(idle: &[Idle], now: u64, waits: &Waits, kept: &mut HashSet<String>) -> Vec<Idle> {
     const PEERS: [&str; 6] = ["chronod", "usernotificationsd", "mediaremoted", "liveactivitiesd", "systemstatusd", "sleepd"];
     let mut out: Vec<Idle> = idle.iter().filter(|p| {
-        let e = &p.exe;
-        !p.suspended && now.saturating_sub(p.since) >= 60 && (e.starts_with("/usr/libexec/") || e.starts_with("/System/Library/")) && !e.contains(".app/") && !e.contains(".appex/")
-            && !PEERS.contains(&e.rsplit('/').next().unwrap_or("")) && waits.0.get(e.as_str()).is_none_or(|&(at, _)| p.since.saturating_sub(at) >= 300)
+        let (e, name) = (&p.exe, p.exe.rsplit('/').next().unwrap_or(""));
+        if p.suspended || !(e.starts_with("/usr/libexec/") || e.starts_with("/System/Library/")) || e.contains(".app/") || e.contains(".appex/") || PEERS.contains(&name) || CORE.contains(&name) { return false; }
+        // `since` before its last end: another of the same program, not one that came back.
+        if waits.0.get(e.as_str()).is_some_and(|&(at, _)| p.since > at && p.since - at < 300) { kept.insert(e.clone()); }
+        now.saturating_sub(p.since) >= if p.defers { 240 } else { 120 } && !kept.contains(e)
     }).cloned().collect();
     out.sort_by_key(|p| p.since);
     out
@@ -245,7 +249,7 @@ const AT_ONCE: u32 = 8;
 
 pub fn run() {
     let (mut waits, mut used, mut told) = (Waits::default(), HashMap::new(), ipc::monotonic().as_secs());
-    let (mut seen, began) = (HashMap::new(), told);
+    let (mut seen, mut kept, began) = (HashMap::new(), HashSet::new(), told);
     let mut held: HashMap<(i32, u64), u64> = HashMap::new(); // since when one is kept for a message it has not read
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -255,7 +259,7 @@ pub fn run() {
         let mut daemons = 0;
         let (mut end, mut most) = (ending(idle.clone(), now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }), AT_ONCE);
         // Not in the first minutes: a boot asks for most of them again.
-        if !m.short() && m.crowded() && now - began >= 90 && ipc::tasks().len() > MANY { end.extend(needless(&idle, now, &waits)); most = SPARED; }
+        if !m.short() && m.crowded() && now - began >= 90 && ipc::tasks().len() > MANY { end.extend(needless(&idle, now, &waits, &mut kept)); most = SPARED; }
         for p in end {
             // One that leaves a message for 10 s never reads it: launchd starts it again for that if it matters.
             let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
@@ -283,12 +287,14 @@ fn queued(pid: i32) -> HashMap<i32, [u64; 4]> {
         Some((t.file_name().to_str()?.parse().ok()?, [n.next()? / 1_000_000, n.next()? / 1_000_000, n.next()?, read]))
     }).collect()
 }
+/// A thread's name in brackets, where it has one of its own.
+fn named(t: i32) -> String { std::fs::read_to_string(format!("/proc/{t}/comm")).map_or(String::new(), |n| format!(" ({})", n.trim())) }
 /// What the threads did in `secs` seconds: how long all of them waited, the three that waited most and the three that read most.
 fn waits_told(was: &HashMap<i32, [u64; 4]>, now: &HashMap<i32, [u64; 4]>, secs: u64) -> String {
     let mut v: Vec<(i32, [u64; 4])> = now.iter().map(|(&t, n)| { let w = was.get(&t).copied().unwrap_or_default(); (t, [0, 1, 2, 3].map(|i| n[i].saturating_sub(w[i]) / secs.max(1))) }).collect();
     let mut most = |by: usize| {
         v.sort_by_key(|t| std::cmp::Reverse(t.1[by]));
-        v.iter().take(3).map(|(t, [ran, waited, times, read])| format!("{t} ran {ran} ms, waited {waited} ms, {times} times, read {read} pages, nice {}", unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect::<Vec<_>>().join("; ")
+        v.iter().take(3).map(|(t, [ran, waited, times, read])| format!("{t}{} ran {ran} ms, waited {waited} ms, {times} times, read {read} pages, nice {}", named(*t), unsafe { libc::getpriority(libc::PRIO_PROCESS, *t as libc::id_t) })).collect::<Vec<_>>().join("; ")
     };
     let (waited, read) = (most(1), most(3));
     let sum = |i: usize| v.iter().map(|t| t.1[i]).sum::<u64>();
@@ -332,8 +338,8 @@ fn report(m: &Memory, secs: u64, used: &mut HashMap<i32, [u64; 4]>) {
     if !first { ipc::say(&format!("androk: health, pages read back a second: {}", top(read.iter().map(|p| format!("{} {}", p.1, percent(p.0))).collect()))); }
     static WAITED: std::sync::Mutex<Vec<(i32, HashMap<i32, [u64; 4]>)>> = std::sync::Mutex::new(vec![]);
     let mut waited = WAITED.lock().unwrap();
-    waited.resize(2, Default::default());
-    for (was, who) in waited.iter_mut().zip(["SpringBoard", "backboardd"]) {
+    waited.resize(3, Default::default());
+    for (was, who) in waited.iter_mut().zip(["SpringBoard", "backboardd", "launchd"]) {
         let Some(&pid) = names.iter().find(|n| n.1 == who).map(|n| n.0) else { continue };
         let ms = queued(pid);
         if was.0 == pid { ipc::say(&format!("androk: health, {who} waited for a CPU {}", waits_told(&was.1, &ms, secs))); }
@@ -387,11 +393,11 @@ mod tests {
         assert!(queued(-1).is_empty());
         let (was, now) = (HashMap::from([(0, [10, 20, 30, 4])]), HashMap::from([(0, [30, 40, 50, 24]), (1, [2, 90, 8, 0])]));
         let told = waits_told(&was, &now, 2);
-        assert!(told.starts_with("55 ms a second, all its threads together; 1 ran 1 ms, waited 45 ms, 4 times, read 0 pages, nice "), "{told}");
+        assert!(told.starts_with("55 ms a second, all its threads together; 1") && told.contains(" ran 1 ms, waited 45 ms, 4 times, read 0 pages, nice "), "{told}");
         assert!(told.contains("Pages read back: 10 a second; 0 ran 10 ms, waited 10 ms, 10 times, read 10 pages"), "{told}");
     }
 
-    fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended } }
+    fn p(pid: i32, since: u64, exe: &str, suspended: bool) -> Idle { Idle { pid, since, exe: exe.into(), suspended, defers: false } }
     fn pids(idle: &[Idle], short: bool, waits: &Waits) -> Vec<i32> { ending(idle.to_vec(), 100, short, false, waits, |pid| pid as u64).iter().map(|p| p.pid).collect() }
 
     #[test]
@@ -471,11 +477,14 @@ mod tests {
 
     #[test]
     fn daemons_long_without_work_end_where_there_are_many() {
-        let mut waits = Waits::default();
-        let idle = [p(1, 300, "/usr/libexec/b", false), p(2, 100, "/usr/libexec/a", false), p(3, 380, "/usr/libexec/new", false), p(4, 1, "/System/Library/X/chronod", false),
-            p(5, 1, "/Applications/A.app/A", false), p(6, 1, "/usr/libexec/s", true), p(7, 200, "/usr/libexec/back", false)];
+        let (mut waits, mut kept) = (Waits::default(), HashSet::new());
+        let idle = [p(1, 270, "/usr/libexec/b", false), p(2, 100, "/usr/libexec/a", false), p(3, 290, "/usr/libexec/new", false), p(4, 1, "/System/Library/X/chronod", false),
+            p(5, 1, "/Applications/A.app/A", false), p(6, 1, "/usr/libexec/s", true), p(7, 200, "/usr/libexec/back", false), p(8, 1, "/System/Library/CoreServices/iconservicesagent", false),
+            Idle { defers: true, ..p(9, 200, "/usr/libexec/slow", false) }];
         waits.ended("/usr/libexec/back", 150, 90);
-        assert_eq!(needless(&idle, 400, &waits).iter().map(|p| p.pid).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(needless(&idle, 400, &waits, &mut kept).iter().map(|p| p.pid).collect::<Vec<_>>(), [2, 1]);
+        // It is in use: it stays, however long it has no work later.
+        assert!(needless(&[p(7, 900, "/usr/libexec/back", false)], 2000, &waits, &mut kept).is_empty());
     }
 
     #[test]
