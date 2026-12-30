@@ -574,6 +574,14 @@ smoothly on the same phones. No phone has tried any of this yet.
 - iOS 27's IOSurfaceClient method 58 was refused 26,600 times in one log; it is answered as in iDroid.
 - The full size of a Live Photo was green: all zeroes in YUV, while its thumbnail was right. A write that began before the GPU knew the
   surface was never told to the host, which kept its first copy. Fixed by reading the code (`iosurface.rs`, `write_ends`); CI does not show the fault.
+- `iconservicesagent` was kept to the slow half of the cores with the widgets: SpringBoard waited up to 83 s for an icon. It is free now.
+- An ICMP error ended the read side of a UDP socket for good (QUIC); as in XNU it is reported once now (`kevent.rs`, `come_to`).
+- With PanVK a frame went through an ImageReader and a CPU wait for its fence on the window's thread. The host of 30 December hands
+  its own buffers over and waits on a thread of its own. The phones that were slow had the old one.
+- The CPUs ran at about half their clocks while frames were late, although both hint sessions stood; this kernel refuses a utilization
+  floor. The sessions are the same as iDroid's, only its launch boost (`launch_boost.h`, 1.5 s of an app's start) is not here.
+- Looked at and not the cause of YouTube's faults: stop signals filling the signal stack (iDroid 6e190c4; ours do not nest), malloc's
+  reclaim ring (4c00901; androk has none), reads into protected memory (b3989e0; only memory mapped twice is held, and briefly).
 - Open: YouTube's memory faults on the 8300, and what the 8 GB phone's swap and restarting widgets cost.
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026
