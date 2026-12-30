@@ -952,6 +952,9 @@ def main():
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
             if len(scr.changes) - before < 5:  # the Lock Screen had just come back and missed it
                 step(scr, p, f"b{n}-unlock-again", 207, 890, 207, 300, quiet=6)
+            if os.environ.get("DO"):  # iOS's display may have gone off: one swipe lights it, the next opens. On the Home Screen they do nothing.
+                for _ in range(4):
+                    step(scr, p, f"b{n}-unlock-more", 207, 890, 207, 300, quiet=1.5, limit=4)
             speaker.heard(f"b{n}-unlock")
             if os.environ.get("DO"):
                 do(scr, p, n, os.environ["DO"], speaker)
