@@ -13,6 +13,7 @@ static NSString* const kJobs = @"/changed/jobs";
 /// Where the store looks at first. The first server with an app counts, so those of the makers stand before the collection.
 static NSArray* first_servers(void) {
   return @[
+    @"https://raw.githubusercontent.com/RanPray/Androi/androi-store/apps.json",  // ours: the branch androi-store of this repository
     @"https://apps.altstore.io/", @"https://alt.getutm.app/", @"https://provenance-emu.com/apps.json", @"https://altstore.oatmealdome.me/",
     @"https://xitrix.github.io/iTorrent/AltStore.json", @"https://ish.app/altstore.json", @"https://pokemmo.com/altstore/",
     @"https://alt.crystall1ne.dev/", @"https://community-apps.sidestore.io/sidecommunity.json", GALLERY
@@ -112,7 +113,7 @@ static Store* store;
   // The servers of a user's own list, and those that came with a newer Androi Store; one that the user removed stays away.
   NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
   NSArray *own = [d arrayForKey:@"servers"], *first = first_servers();
-  NSArray* known = [d arrayForKey:@"offered"] ?: [first subarrayWithRange:(NSRange){0, 9}];  // 0.4.1's first builds had nine
+  NSArray* known = [d arrayForKey:@"offered"] ?: [first subarrayWithRange:(NSRange){1, 9}];  // 0.4.1's first builds had nine, without ours
   for (NSString* u in own ?: first) [self add:u];
   for (NSString* u in own ? first : @[]) if (![known containsObject:u] && ![own containsObject:u]) [self add:u];
   [d setObject:first forKey:@"offered"];
@@ -912,7 +913,7 @@ static void sheet(UIViewController* from, UIViewController* page) {
   for (NSDictionary* s in store.servers) on += s[@"on"] != nil;
   return [NSString stringWithFormat:tr(@"Connected to %1$lu of %2$lu servers"), on, [store.servers count]];
 }
-- (NSString*)tableView:(UITableView*)t titleForFooterInSection:(NSInteger)s { return tr(@"Any AltStore source can be added with +. Swipe a server to remove it. Androi does not run these servers: the apps belong to their makers."); }
+- (NSString*)tableView:(UITableView*)t titleForFooterInSection:(NSInteger)s { return tr(@"Any AltStore source can be added with +. Swipe a server to remove it. The apps belong to their makers."); }
 - (UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)p {
   UITableViewCell* c = [t dequeueReusableCellWithIdentifier:@"server"] ?: [[UITableViewCell alloc] initWithStyle:3 reuseIdentifier:@"server"];
   NSDictionary* s = store.servers[[p row]];
