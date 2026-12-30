@@ -15,6 +15,7 @@ on:
       language: {type: string, default: ''} # what the phone would say, as "ja JP"
       trace: {type: string, default: ''}
       dump: {type: string, default: ''}
+      ipa: {type: string, default: ''} # the address of the one app that ui-ipa takes: "import App"
 
 jobs:
   cargo-checks:
@@ -352,10 +353,17 @@ jobs:
           key: ${{ steps.apps.outputs.cache-primary-key }}
 
       - name: Open source apps
-        if: matrix.name == 'ui-ipa'
+        if: matrix.name == 'ui-ipa' && !inputs.ipa
         run: tools/fetch-ipas.sh ipas
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # Only on this machine: no artifact has it, and the log does not tell the address.
+      - name: The app to try
+        if: matrix.name == 'ui-ipa' && inputs.ipa
+        run: |
+          u=$(jq -r .inputs.ipa "$GITHUB_EVENT_PATH"); echo "::add-mask::$u"
+          mkdir -p ipas && curl -fsSL --retry 3 -m 600 -A Mozilla/5.0 -o ipas/0-App.ipa "$u" && stat -c '%s bytes' ipas/0-App.ipa
 
       - name: Boot, touch, look
         if: steps.fw.outputs.cache-matched-key != '' || steps.fw2.outputs.cache-matched-key != ''
