@@ -1,7 +1,282 @@
 {
   "name": "Androi Store",
   "identifier": "com.androi.store.server",
-  "apps": [],
+  "apps": [
+    {
+      "name": "RetroArch",
+      "bundleIdentifier": "com.libretro.RetroArchiOS11",
+      "developerName": "libretro",
+      "subtitle": "Many consoles in one emulator",
+      "localizedDescription": "RetroArch is a frontend for a plethora of emulators. Almost every Retro console can be run using one of RetroArch's downloadable cores.\n\nThere are several ways to customize your experience by installing different themes, rearranging your touchscreen controls, and downloading game box art.\nRetroArch enables you to run classic games on a wide range of computers and consoles through its slick graphical interface. Settings are also unified so configuration is done once and for all.\n\nIn addition to this, you will soon be able to run original game discs (CDs) from RetroArch.\n\nRetroArch has advanced features like shaders, netplay, rewinding, next-frame response times, runahead, machine translation, blind accessibility features, and more!\n\nCheck out all of RetroArch's awesome features at our website: https://www.retroarch.com/\n\nLicense: GPL-3.0\nhttps://www.retroarch.com",
+      "iconURL": "https://i.imgur.com/pqgVB0v.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/uv1x1c4.png",
+        "https://i.imgur.com/qJdyNl2.png",
+        "https://i.imgur.com/fijaR4n.png",
+        "https://i.imgur.com/B3J5zMB.png",
+        "https://i.imgur.com/4Mj77IY.png"
+      ],
+      "versions": [
+        {
+          "version": "1.22.2",
+          "minOSVersion": "12.0",
+          "size": 461036714,
+          "downloadURL": "https://buildbot.libretro.com/stable/1.22.2/apple/ios-arm64/RetroArch.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Banyak konsol dalam satu emulator"
+        }
+      }
+    },
+    {
+      "name": "ScummVM",
+      "bundleIdentifier": "org.scummvm.scummvm",
+      "developerName": "ScummVM Team",
+      "subtitle": "Classic point-and-click adventures",
+      "localizedDescription": "ScummVM is a program which allows you to run certain classic graphical point-and-click adventure games and role-playing games, provided you already have their data files. The clever part about this: ScummVM just replaces the executables shipped with the games, allowing you to play them on systems for which they were never designed!\n\nScummVM supports a huge library of adventures with over 250 games in total. It supports many classics published by legendary studios like LucasArts, Sierra On-Line, Revolution Software, Cyan, Inc. and Westwood Studios. Next to ground-breaking titles like the Monkey Island series, Broken Sword, Myst, Blade Runner and countless other games you will find some really obscure adventures and truly hidden gems to explore.\n\nLicense: GPL-3.0\nhttps://www.scummvm.org",
+      "iconURL": "https://i.imgur.com/sSQhbwJ.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/7BHTMT0.png",
+        "https://i.imgur.com/Fp24Isf.png",
+        "https://i.imgur.com/vD3UJfE.png"
+      ],
+      "versions": [
+        {
+          "version": "2026.4.0",
+          "minOSVersion": "9.0",
+          "size": 148282206,
+          "downloadURL": "https://downloads.scummvm.org/frs/scummvm/2026.4.0/scummvm-2026.4.0-ios9-15.5-armv7-arm64-signed.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Game petualangan klasik"
+        }
+      }
+    },
+    {
+      "name": "VCMI",
+      "bundleIdentifier": "eu.vcmi.vcmiclient",
+      "developerName": "VCMI Team",
+      "subtitle": "Engine for Heroes of Might and Magic III",
+      "localizedDescription": "VCMI is a open source cross-platform HoMM3 engine written from scratch. \n\nYou need data copied from original game to play. \nFollow instructions from https://wiki.vcmi.eu/Installation_on_iOS\n\nLicense: GPL-2.0\nhttps://vcmi.eu",
+      "iconURL": "https://cdn.jsdelivr.net/gh/RanPray/Androi@androi-store/images/vcmi.png",
+      "screenshotURLs": [
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot1.png",
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot2.png",
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot3.png",
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot4.png",
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot5.png",
+        "https://cdn.jsdelivr.net/gh/vcmi/vcmi-updates@master/altstore/screenshots/screenshot6.png"
+      ],
+      "versions": [
+        {
+          "version": "1.7.1",
+          "date": "2025-12-30",
+          "minOSVersion": "12.0",
+          "size": 26841233,
+          "downloadURL": "https://github.com/vcmi/vcmi/releases/download/1.7.1/VCMI-iOS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Mesin buat Heroes of Might and Magic III"
+        }
+      }
+    },
+    {
+      "name": "iDOS",
+      "bundleIdentifier": "com.litchie.idosgames",
+      "developerName": "litchie",
+      "subtitle": "DOS games and programs",
+      "localizedDescription": "Play classic DOS games on your iPhone and iPad!\n\niDOS turns your device right into a powerful DOS gaming PC, with modern game control to make your old favorites as playable as possible.\n\nYou can also use iDOS for non-gaming purposes, such as word processing, casual programming. Apps in the DOS days are often simpler and surprisingly productive.\n\nKEYBOARD\n\niDOS provides a PC compatible on-screen keyboard with carefully designed layouts for different devices and orientations. The keyboard has a sliding control in landscape mode so that you can keep it from covering critical part of the screen.\n\nBluetooth keyboard is partially supported. We support ESC, function keys, and ordinary CTRL and ALT key bindings. Unfortunately the arrow keys can't be used for game control. You should use a bluetooth game controller instead.\n\nGAMEPAD\n\niDOS provides a virtual gamepad with key bindings that are fairly common in DOS games. You can customize the bindings. The DPAD works in 8-axis way. It can also be toggled into a joystick.\n\nExternal bluetooth game controllers are supported. Make sure your game controller is connected (System Settings->Bluetooth). To customize button bindings, go to iDOS in landscape mode, tap on bluetooth icon on the auto-hiding top bar.\n\nMOUSE\n\n* The screen area serves as a trackpad for moving mouse pointer.\n* Tap on the screen for left click. If direct touch is enabled, the mouse pointer will move to where you tap.\n* Hold one finger on the screen, and tap with another finger for right click.\n* On-screen mouse buttons are also provided for your convenience.\n* Bluetooth mice are only partially supported.\n\nSUPPORT\n\n- Visit https://litchie.com/dospad for more information.\n- Send email to idos@litchie.com\n- Follow the developer on Twitter: https://twitter.com/litchiedev\n- iDOS is open source, report issues on https://github.com/litchie/dospad\n\nLicense: GPL-2.0\nhttps://github.com/litchie/dospad",
+      "iconURL": "https://i.imgur.com/Yah6zFk.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/hRMA2Zr.png",
+        "https://i.imgur.com/gvhvQpo.png",
+        "https://i.imgur.com/NHOE1ba.png",
+        "https://i.imgur.com/eBEqmnt.png"
+      ],
+      "versions": [
+        {
+          "version": "2.1",
+          "date": "2020-10-20",
+          "minOSVersion": "9.0",
+          "size": 5704322,
+          "downloadURL": "https://github.com/litchie/dospad/releases/download/2.1/iDOS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Game dan program DOS"
+        }
+      }
+    },
+    {
+      "name": "MAME4iOS",
+      "bundleIdentifier": "com.example.mame4ios",
+      "developerName": "yoshisuga",
+      "subtitle": "Arcade games",
+      "localizedDescription": "MAME stands for Multi Arcade Machine Emulator. This app lets you play arcade games from the past 30+ years on your iPhone, iPad, macOS, or AppleTV.\n\nMore than 2000 games are supported, and the currently supported romset version is MAME 0.139u1 (September 2010).\n\nOther nifty features include:\n* 64-bit binary to run on modern and future iOS devices\n* Supports modern device screen sizes, including iPhone X/XR/XS/XS Max and iPad Pro\n* A native iOS/iPadOS/tvOS frontend (by @ToddLa, new in 2020!)\n* A native Metal rendering engine (by @ToddLa, new in 2020!)\n* tvOS support (new in 2019!)\n* An in-app web server to transfer files from your computer (new in 2019!)\n* Transfer ROMs, Artwork, and ROMSETs via AirDrop or iOS File Sharing (new in 2020!)\n* Multiple MFI controllers (up to 4 with dual analog support - @DarrenBranford)\n* Supports using the touch screen as a lightgun\n* Turbo mode toggle for buttons\n* Touch analog for games like Arkanoid\n* Builds in Xcode 11.x/12.x and runs on latest iOS 13/14 versions\n\nLicense: GPL-2.0\nhttps://github.com/yoshisuga/MAME4iOS",
+      "iconURL": "https://i.imgur.com/gZCjhLl.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/0JkUpEA.png",
+        "https://i.imgur.com/UJXiIUM.png"
+      ],
+      "versions": [
+        {
+          "version": "2022.5",
+          "date": "2022-12-12",
+          "minOSVersion": "13.4",
+          "size": 52332306,
+          "downloadURL": "https://github.com/yoshisuga/MAME4iOS/releases/download/2022.5/MAME4iOS-2022.5-139.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Game dingdong"
+        }
+      }
+    },
+    {
+      "name": "iNDS",
+      "bundleIdentifier": "net.nerd.iNDS",
+      "developerName": "iNDS Team",
+      "subtitle": "Nintendo DS emulator",
+      "localizedDescription": "iNDS is a derivation of the previous Nintendo DS emulator apps for iOS: nds4ios and Nitrogen. The iNDS Team release of iNDS is a fork of the original iNDS emulator by William Cobb. The iNDS Team aims to create a version that is driven by support from the community, adding trusted contributors to the team over time so that pull requests and issues do not sit untouched.\n\nCurrently, emulation is powered by the DeSmuME threaded ARM interpreter and runs at nearly full speed on the iPhone 5 and above. Due to the need to mmap the entire ROM into memory, older devices with only 256MB of RAM are not supported. These devices include the iPod Touch 4, iPad 1, iPhone 3GS, and anything below those devices.\n\nLicense: GPL-2.0\nhttps://github.com/iNDS-Team/iNDS",
+      "iconURL": "https://i.imgur.com/DbWJeF8.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/ap8Er1K.png",
+        "https://i.imgur.com/EgfrobI.png",
+        "https://i.imgur.com/9gLwHGD.png"
+      ],
+      "versions": [
+        {
+          "version": "1.10.8",
+          "date": "2021-03-01",
+          "minOSVersion": "9.0",
+          "size": 8553596,
+          "downloadURL": "https://github.com/iNDS-Team/iNDS/releases/download/v1.10.8/iNDS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Emulator Nintendo DS"
+        }
+      }
+    },
+    {
+      "name": "Mini vMac",
+      "bundleIdentifier": "net.namedfork.minivmac",
+      "developerName": "Gryphel Project & zydeco",
+      "subtitle": "An early Macintosh",
+      "localizedDescription": "Features\n\n• Emulates Mac Plus, Mac II or Mac 128K\n• Full simulated keyboard (including all Mac keys)\n• Full sound output\n• Uses external keyboard if available\n• Regulable emulation speed\n• Easy(ish) to import/export disk images\n\nPlease check out the github README for usage instructions: https://github.com/zydeco/minivmac4ios\n\nLicense: GPL-2.0\nhttps://github.com/zydeco/minivmac4ios",
+      "iconURL": "https://i.imgur.com/MGxGvKR.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/Huqxo8z.png",
+        "https://i.imgur.com/Pq2vIrO.png",
+        "https://i.imgur.com/A7koKUp.png",
+        "https://i.imgur.com/IhtYS9E.png"
+      ],
+      "versions": [
+        {
+          "version": "2.6",
+          "date": "2024-07-09",
+          "minOSVersion": "13.4",
+          "size": 668434,
+          "downloadURL": "https://github.com/zydeco/minivmac4ios/releases/download/v2.6/minivmac4ios-2.6.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Komputer Macintosh jadul"
+        }
+      }
+    },
+    {
+      "name": "ActiveGS",
+      "bundleIdentifier": "com.yoshisuga.activeGS",
+      "developerName": "yoshisuga & Olivier Goguel",
+      "subtitle": "Apple II and IIgs emulator",
+      "localizedDescription": "An emulator for all things Apple.\n\nLicense: GPL\nhttps://github.com/yoshisuga/activegs-ios",
+      "iconURL": "https://i.imgur.com/7LuLkoR.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/8xekjhv.png",
+        "https://i.imgur.com/JFd6LiM.png",
+        "https://i.imgur.com/4ZE0DbB.png"
+      ],
+      "versions": [
+        {
+          "version": "2021.9",
+          "date": "2021-09-23",
+          "minOSVersion": "13.0",
+          "size": 16593403,
+          "downloadURL": "https://github.com/yoshisuga/activegs-ios/releases/download/2021.9/ActiveGS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Emulator Apple II dan IIgs"
+        }
+      }
+    },
+    {
+      "name": "Firebird Emu",
+      "bundleIdentifier": "com.adriweb.firebird-emu",
+      "developerName": "nspire-emus",
+      "subtitle": "TI-Nspire calculators",
+      "localizedDescription": "Third-party multi-platform emulator of the ARM-based TI-Nspire calculators.\n\nLicense: GPL-3.0\nhttps://github.com/nspire-emus/firebird",
+      "iconURL": "https://i.imgur.com/U2HvZFZ.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/LT1u2bi.png"
+      ],
+      "versions": [
+        {
+          "version": "1.6",
+          "date": "2023-01-07",
+          "minOSVersion": "12.0",
+          "size": 9953289,
+          "downloadURL": "https://github.com/nspire-emus/firebird/releases/download/v1.6/firebird-iOS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Kalkulator TI-Nspire"
+        }
+      }
+    },
+    {
+      "name": "OldOS",
+      "bundleIdentifier": "com.zrc.BudgetingBuddy",
+      "developerName": "zzanehip",
+      "subtitle": "iOS 4 as an app",
+      "localizedDescription": "OldOS is a testament to the days of yesteryear, showcasing what iOS once was ten years ago. The ethos of the app is to merge the technologies of today with a pixel-perfect recreation of the user experience of the past. The vast majority of apps in OldOS are fully functional — meaning they seamlessly integrate with the data on your phone to deliver a live, emulator-esque experience. What does this mean? Well, you can play your music in iPod, get directions in Maps, surf the web in Safari, view the current weather in Weather, and much more. By the same token, no shortcuts were taken in fully fleshing out the operating system. You can change your background, adjust settings, search apps, et cetera. There are a few apps still not ready for primetime but don't worry, they're coming soon.\n\nWith OldOS, you no longer need to worry about securing a legacy iPhone to experience nostalgia — it's available on your daily driver.\n\nPart of the goal with OldOS is to enable anyone to understand how iOS works and demonstrate just how powerful SwiftUI truly is. For that reason, the entire app is open-sourced — enabling developers to learn about, modify, and add to the app. I thought building this over my last six or so months in high school and sharing it with the world would be a fun and productive endeavor.\n\nSpecial Features:\n* 🧑‍💻 Built almost entirely using SwiftUI.\n* 🎨 Designed to be as close to pixel-perfect as possible.\n* 📱 Fully functional, perhaps even usable as a second OS.\n* ❤️ A testament to the work of Apple employees of both the past and the present.\n* 🗺️ Fully open source for all to learn, modify, and build on.\n\nLicense: see the project\nhttps://github.com/zzanehip/The-OldOS-Project",
+      "iconURL": "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/OldOS/OldOS/Assets.xcassets/AppIcon.appiconset/1024.png",
+      "screenshotURLs": [
+        "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/Images/Market_1.jpg",
+        "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/Images/Market_2.jpg",
+        "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/Images/Market_3.jpg",
+        "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/Images/Market_4.jpg",
+        "https://cdn.jsdelivr.net/gh/zzanehip/The-OldOS-Project@master/Images/Market_5.jpg"
+      ],
+      "versions": [
+        {
+          "version": "1.0",
+          "date": "2025-12-07",
+          "minOSVersion": "16.0",
+          "size": 83206660,
+          "downloadURL": "https://github.com/zzanehip/The-OldOS-Project/releases/download/2.0_7/OldOS.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "iOS 4 dalam satu app"
+        }
+      }
+    }
+  ],
   "news": [
     {
       "title": "Merry Christmas and a Happy New Year!",
