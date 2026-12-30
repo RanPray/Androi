@@ -390,11 +390,50 @@ pub fn free_altstack() {
     }
 }
 
+/// The system's allocator, which knows when this thread is in it: a thread dump that allocates there waits for a lock its own
+/// thread holds, for good. So backboardd's drawing thread, and the screen with it, ended at a dump (iOS 27.3).
+pub struct Counted;
+thread_local! { static ALLOCATING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+fn counted<T>(f: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{compiler_fence, Ordering::SeqCst};
+    ALLOCATING.with(|c| c.set(c.get() + 1));
+    compiler_fence(SeqCst);
+    let r = f();
+    compiler_fence(SeqCst);
+    ALLOCATING.with(|c| c.set(c.get() - 1));
+    r
+}
+unsafe impl std::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { counted(|| unsafe { std::alloc::System.alloc(l) }) }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 { counted(|| unsafe { std::alloc::System.alloc_zeroed(l) }) }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { counted(|| unsafe { std::alloc::System.realloc(p, l, n) }) }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { counted(|| unsafe { std::alloc::System.dealloc(p, l) }) }
+}
+
 /// Signal 38 (the CI's timeout sends it) makes every thread log where its guest is: 39 to the others.
 extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    tell_where(sig, ctx);
+    #[cfg(target_os = "android")]
+    let at = unsafe { libc::__errno() };
+    #[cfg(not(target_os = "android"))]
+    let at = unsafe { libc::__errno_location() };
+    unsafe { *at = errno }; // the call this came into has yet to read its own
+}
+
+fn tell_where(sig: i32, ctx: *mut libc::c_void) {
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
     let m = &uc.uc_mcontext;
     let tid = unsafe { libc::gettid() };
+    if sig == 39 && ALLOCATING.with(|c| c.get()) != 0 {
+        use std::io::Write;
+        let mut line = [0u8; 80];
+        let mut left = &mut line[..];
+        let _ = writeln!(left, "[{}] androk: thread {tid} allocates memory", unsafe { libc::getpid() });
+        let n = 80 - left.len();
+        unsafe { libc::write(LOG_FD, line.as_ptr().cast(), n) };
+        return;
+    }
     let port = thread::port();
     // Host-only helpers also see the default port in TLS. Only the guest main thread owns it.
     let port = if port == crate::ipc::THREAD && tid != unsafe { libc::getpid() } { 0 } else { port };

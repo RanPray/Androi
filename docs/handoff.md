@@ -633,6 +633,11 @@ smoothly on the same phones. No phone has tried any of this yet.
   (`_MovableLockSyncMain`) with `pthread_cond_signal_thread_np`, which leaves the condition variable's U as it is; a main thread that had
   read U and did not sleep yet never heard it, and both waited for good. `tell_waiter` (`run/sys.rs`) moves U first, as iDroid does. Any
   SwiftUI screen could hang so; whether it was behind the endings of Instagram, TikTok and Photos on zammm's phone is not proven.
+- iOS 27.3, run 52775742206 (33cfd07, three seconds of grace), run 3: froze again, after Maps, so the suspended wallpaper was not (all of) it.
+  Two things: a standstill of about 15 s with SpringBoard and backboardd both idle, cause open (the lost signal above may be it), and then
+  one for good, right at the thread dump of 1702.06 s: the drawing thread (8421), which held the lock another waited for, never answered a
+  dump again. The dump's handler allocated memory; in a thread that is allocating, that waits for itself. `Counted` (`run/mod.rs`) lets the
+  handler see it. Phones dump too, when a swipe brings no picture (`panel.rs`), so this could turn a short standstill into a frozen screen.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
