@@ -268,6 +268,7 @@ Parts and works Androi includes or builds on:
 | APFS reader (port of `reader.go` and decmpfs of go-apfs v1.0.34, with iDroid's fixes) | `rust/src/prep/apfs.rs` | Apache-2.0, blacktop/go-apfs (`licenses/go-apfs-LICENSE.txt`); GPL-3.0 (iDroid) |
 | LZBITMAP decoder (copied) and the PAC instruction rewrites (from pacstrip) | `rust/src/prep/lzbitmap.rs`, `androk/src/rewrite.rs` | MIT, Copyright (c) 2026 Moizes Sousa and the Bergamota contributors (`licenses/Bergamota-LICENSE.txt`) |
 | androk's Mach IPC, `kevent` and workloops (the event manager lane included), `ulock` waiter counts, port guards as contexts, IOKit registry and user clients, IOSurface (lock results, state page layout), `mach_vm_remap`, NECP and file locks: behaviour and layouts studied and ported | `androk/src/` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/` |
+| Ending daemons that had no work for a minute | `androk/src/jetsam.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/proc.cpp` |
 | Bringing a program's memory back from swap in one go | `androk/src/jetsam.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/swap_warm.h` |
 | A program's own HID device: AssistiveTouch's Home button (`IOHIDResource`) | `androk/src/hid.rs`, `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/iokit.cpp` |
 | androgpu's accelerator service and device client sizes (IOGPU device info 0x218 bytes, configuration 0x40) | `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/gpu.cpp` |

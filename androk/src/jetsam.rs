@@ -65,6 +65,23 @@ fn ending(mut idle: Vec<Idle>, now: u64, short: bool, crowded: bool, waits: &Wai
     out
 }
 
+/// Programs from which on daemons end that had no work for a minute, though memory is not short, and how many in one second.
+const MANY: usize = 80;
+const SPARED: u32 = 2;
+/// Those daemons, the longest without work first. iOS 27.3 had 200 programs on the Poco F7, 130 of them without work, and Android
+/// swapped them in and out all the time (9.6 GB). One that came back within minutes is in use and stays from then on, and so do
+/// those SpringBoard asks for again at once. After iDroid's idle_exit_policy and is_reapable_idle_exit (kernel/proc.cpp, GPL-3.0).
+fn needless(idle: &[Idle], now: u64, waits: &Waits) -> Vec<Idle> {
+    const PEERS: [&str; 6] = ["chronod", "usernotificationsd", "mediaremoted", "liveactivitiesd", "systemstatusd", "sleepd"];
+    let mut out: Vec<Idle> = idle.iter().filter(|p| {
+        let e = &p.exe;
+        !p.suspended && now.saturating_sub(p.since) >= 60 && (e.starts_with("/usr/libexec/") || e.starts_with("/System/Library/")) && !e.contains(".app/") && !e.contains(".appex/")
+            && !PEERS.contains(&e.rsplit('/').next().unwrap_or("")) && waits.0.get(e.as_str()).is_none_or(|&(at, _)| p.since.saturating_sub(at) >= 300)
+    }).cloned().collect();
+    out.sort_by_key(|p| p.since);
+    out
+}
+
 /// A process's own memory: in RAM and in swap, in MB.
 fn own(pid: i32) -> (u64, u64) {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
@@ -206,7 +223,7 @@ const AT_ONCE: u32 = 8;
 
 pub fn run() {
     let (mut waits, mut used, mut told) = (Waits::default(), HashMap::new(), ipc::monotonic().as_secs());
-    let mut seen = HashMap::new();
+    let (mut seen, began) = (HashMap::new(), told);
     let mut held: HashMap<(i32, u64), u64> = HashMap::new(); // since when one is kept for a message it has not read
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -214,16 +231,19 @@ pub fn run() {
         let idle = ipc::idle();
         held.retain(|k, _| idle.iter().any(|p| (p.pid, p.since) == *k));
         let mut daemons = 0;
-        for p in ending(idle.clone(), now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }) {
+        let (mut end, mut most) = (ending(idle.clone(), now, m.short(), m.crowded(), &waits, |pid| { let (ram, swap) = own(pid); ram + swap }), AT_ONCE);
+        // Not in the first minutes: a boot asks for most of them again.
+        if !m.short() && m.crowded() && now - began >= 90 && ipc::tasks().len() > MANY { end.extend(needless(&idle, now, &waits)); most = SPARED; }
+        for p in end {
             // One that leaves a message for 10 s never reads it: launchd starts it again for that if it matters.
             let force = held.get(&(p.pid, p.since)).is_some_and(|t| now - t >= 10);
             if !ipc::end_idle(&p, force) { held.entry((p.pid, p.since)).or_insert(now); continue; }
             if !p.suspended {
                 waits.ended(&p.exe, now, p.since);
                 daemons += 1;
-                if daemons == AT_ONCE { break; }
             }
             ipc::say(&format!("androk: jetsam: pid {}, {} for {} s, ends with {} MB free: {}", p.pid, if p.suspended { "suspended" } else { "without work" }, now - p.since, m.free, p.exe));
+            if daemons == most { break; }
         }
         // Not while memory is short: what comes back would push others out.
         if m.free >= 1200 { warm_the_waiting(now, &idle, &mut seen); }
@@ -413,6 +433,15 @@ mod tests {
         assert_eq!(pids(&idle, true, &waits), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]); // the largest first
         waits.ended("/usr/libexec/d10", 85, 70);
         assert_eq!(pids(&idle, true, &waits)[0], 9);
+    }
+
+    #[test]
+    fn daemons_long_without_work_end_where_there_are_many() {
+        let mut waits = Waits::default();
+        let idle = [p(1, 300, "/usr/libexec/b", false), p(2, 100, "/usr/libexec/a", false), p(3, 380, "/usr/libexec/new", false), p(4, 1, "/System/Library/X/chronod", false),
+            p(5, 1, "/Applications/A.app/A", false), p(6, 1, "/usr/libexec/s", true), p(7, 200, "/usr/libexec/back", false)];
+        waits.ended("/usr/libexec/back", 150, 90);
+        assert_eq!(needless(&idle, 400, &waits).iter().map(|p| p.pid).collect::<Vec<_>>(), [2, 1]);
     }
 
     #[test]

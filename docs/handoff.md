@@ -499,8 +499,12 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
 - Fourth log (30 December, build 3356699, a start without the rebuild): 17 to 90 pictures a second, 400 to 555 % CPU, backboardd waits 1.1 s a
   second for a CPU. The swap reading is down to 1.0 GB. 180 programs began in 200 s, most of them widgets and wallpaper extensions, 131 ended for
   memory. The switch "Without widgets" (`no_widgets`) takes `chronod` out of launchd's list; how much that gives is not measured on a phone.
+- Fifth log (30 December, build e9d0e39, 120 Hz, widgets still on, frame generation on): 17 to 102 pictures a second, 440 to 520 % CPU (200 to 220 % in
+  Android's kernel), 9.6 GB swapped, 200 programs, 130 of them without work. Daemons without work ended only while memory is short, so none did.
+  Now two a second end after a minute without work, where Android swaps and more than 80 run (`needless`, after iDroid). Not tried on a phone yet.
+  iDroid starts iOS 27.2.1 of the iPhone 14 as its default, Androi 27.3 of the iPhone 18 Pro: the two are not the same load.
 - **Frame generation** (`rust/src/ahead.rs`, switch `ahead`, off at first): Adreno's driver guesses a picture half a step after the last
-  (`GL_QCOM_frame_extrapolation`; the Poco F7's driver has it). It never holds iOS's own pictures back. Written without a phone: androi.log says
+  (`GL_QCOM_frame_extrapolation`; the Poco F7's driver has it). It never holds iOS's own pictures back. It runs on the Poco F7 (40 to 126 guesses in 10 s beside 300 to 700 pictures of iOS); how it looks is not told yet. androi.log says
   "frame generation: N guessed and M of iOS" every 10 s, or why it is off. It does not help where iOS itself is late.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
 
