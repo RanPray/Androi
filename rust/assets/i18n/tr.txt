@@ -48,6 +48,10 @@ Kamera
 iOS telefonun lenslerini kullanır. Kapalı, bellek kazandırır
 Kare hızı ve GPU sürücüsü
 iOS üstünde küçük bir satır, örneğin 60 FPS · Turnip
+Kare üretimi
+Deneysel, yalnızca Adreno. Hareketli kenarlar titreyebilir
+Widget'lar olmadan
+iOS için daha az iş. Widget'lar boş kalır
 Saydamlığı azalt
 iOS'te daha az bulanıklık, GPU'ya daha az iş
 Hareketi azalt

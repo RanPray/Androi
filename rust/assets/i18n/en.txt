@@ -48,6 +48,10 @@ Camera
 iOS uses the phone's lenses. Off saves memory
 Frame rate and GPU driver
 A small line over iOS, such as 60 FPS · Turnip
+Frame generation
+Experimental, Adreno only. Moving edges may flicker
+Without widgets
+Less work for iOS. Widgets stay empty
 Reduce transparency
 Fewer blurs in iOS, less work for the GPU
 Reduce motion

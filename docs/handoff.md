@@ -496,8 +496,12 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   - `lsrebuild` registered Androi Store by a rebuild of the app database (see above), so icons, widgets and posters were made anew. Once.
   - `warm_the_waiting` (jetsam.rs), made for Spotify on iOS 18, brought 4.9 GB back from swap in 190 s for any of 200 programs, which HyperOS
     swapped out again. It serves only what the screen waits for now, and rests longer each time. No phone has tried this yet.
-- **Frame generation (asked for by the owner), not built.** A frame between two needs the later one, so it costs a frame of delay; one made ahead
-  (extrapolated) does not, but tears at edges and text. Adreno's driver may have `GL_QCOM_frame_extrapolation`: device.txt in Share logs says so.
+- Fourth log (30 December, build 3356699, a start without the rebuild): 17 to 90 pictures a second, 400 to 555 % CPU, backboardd waits 1.1 s a
+  second for a CPU. The swap reading is down to 1.0 GB. 180 programs began in 200 s, most of them widgets and wallpaper extensions, 131 ended for
+  memory. The switch "Without widgets" (`no_widgets`) takes `chronod` out of launchd's list; how much that gives is not measured on a phone.
+- **Frame generation** (`rust/src/ahead.rs`, switch `ahead`, off at first): Adreno's driver guesses a picture half a step after the last
+  (`GL_QCOM_frame_extrapolation`; the Poco F7's driver has it). It never holds iOS's own pictures back. Written without a phone: androi.log says
+  "frame generation: N guessed and M of iOS" every 10 s, or why it is off. It does not help where iOS itself is late.
 - **Settings' iOS switches** (`ios::LOOKS`: transparency, motion, bold text, dark) write iOS's preferences when they change, for each iOS.
 
 ## Safari is white with the CPU renderer (for 0.4.1)

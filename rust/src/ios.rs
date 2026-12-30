@@ -398,7 +398,9 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let lists = [include_str!("disabled-daemons.txt"), include_str!("kept-daemons.txt"), &OFF_27.concat()].concat();
     // FNV-1a
     let sum = lists.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    let pruned = format!("{} {sum:016x}", if ios18 { "8" } else { "27-7" });
+    // Settings' "Without widgets": chronod starts every widget's program, again and again in iOS 27.
+    let bare = setting("no_widgets", false);
+    let pruned = format!("{} {sum:016x}{}", if ios18 { "8" } else { "27-7" }, if bare { " bare" } else { "" });
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
@@ -412,6 +414,7 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let jobs = doc.as_dictionary_mut().and_then(|d| d.get_mut("LaunchDaemons")?.as_dictionary_mut()).ok_or("no LaunchDaemons")?;
     let all = jobs.len();
     let on_demand = prune_jobs(jobs, ios18);
+    if bare { jobs.retain(|_, j| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()) != Some("com.apple.chronod")); }
     let left = jobs.len();
     let tmp = dir.join("launchd.plist.tmp");
     doc.to_file_binary(&tmp).map_err(|e| e.to_string())?;
@@ -576,6 +579,10 @@ pub const REFRESH: [u32; 3] = [30, 60, 120];
 /// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.
 pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(2) }
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
+
+/// Frame generation (ahead.rs): how long after a picture its guess shows: half of the time between the last two, None where the screen has no refresh left
+/// between them or iOS stood still.
+pub fn guess_after(between: i64, refresh: i64) -> Option<i64> { (between * 5 >= refresh * 8 && between <= 100_000_000).then_some(between / 2) }
 
 /// How sharp iOS draws (Settings, file data/quality, a place in this list): pixels a point, and whether without blurs. New ones go last.
 /// 1.5 was tried: parts of iOS take a scale as a whole number, and the interface falls apart.
@@ -1243,6 +1250,13 @@ mod tests {
         super::screen_changed(&root, "786x1704@2 island", false).unwrap();
         assert!(kept.exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_guess_comes_where_the_screen_has_a_refresh_for_it() {
+        let hz120 = 8_333_333;
+        assert_eq!([8_300_000, 12_000_000, 16_666_666, 25_000_000, 200_000_000, -5].map(|b| super::guess_after(b, hz120)), [None, None, Some(8_333_333), Some(12_500_000), None, None]);
+        assert_eq!(super::guess_after(16_666_666, 16_666_666), None); // 60 pictures on a 60 Hz screen
     }
 
     #[test]

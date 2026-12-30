@@ -48,6 +48,10 @@ Camera
 iOS dùng ống kính của máy. Tắt để tiết kiệm bộ nhớ
 Tốc độ khung hình và driver GPU
 Một dòng nhỏ trên iOS, như 60 FPS · Turnip
+Tạo khung hình
+Thử nghiệm, chỉ Adreno. Các cạnh chuyển động có thể nhấp nháy
+Không có tiện ích
+iOS nhẹ việc hơn. Tiện ích sẽ trống
 Giảm độ trong suốt
 Ít làm mờ hơn trong iOS, GPU nhẹ việc hơn
 Giảm chuyển động

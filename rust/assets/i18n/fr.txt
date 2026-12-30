@@ -48,6 +48,10 @@ Appareil photo
 iOS utilise les objectifs du téléphone. Non : économise la mémoire
 Images par seconde et pilote GPU
 Une petite ligne sur iOS, comme 60 FPS · Turnip
+Génération d'images
+Expérimental, Adreno uniquement. Les bords en mouvement peuvent scintiller
+Sans widgets
+Moins de travail pour iOS. Les widgets restent vides
 Réduire la transparence
 Moins de flous dans iOS, moins de travail pour le GPU
 Réduire les animations

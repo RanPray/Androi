@@ -48,6 +48,10 @@ Kamera
 iOS nutzt die Kameras des Handys. Aus spart Speicher
 Bildrate und GPU-Treiber
 Eine kleine Zeile über iOS, etwa 60 FPS · Turnip
+Frame-Generierung
+Experimentell, nur Adreno. Bewegte Kanten können flackern
+Ohne Widgets
+Weniger Arbeit für iOS. Widgets bleiben leer
 Transparenz reduzieren
 Weniger Unschärfe in iOS, weniger Arbeit für die GPU
 Bewegung reduzieren

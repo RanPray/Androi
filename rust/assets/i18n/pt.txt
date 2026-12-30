@@ -48,6 +48,10 @@ Câmera
 O iOS usa as lentes do celular. Não: poupa memória
 Taxa de quadros e driver da GPU
 Uma linha pequena sobre o iOS, como 60 FPS · Turnip
+Geração de quadros
+Experimental, só Adreno. Bordas em movimento podem piscar
+Sem widgets
+Menos trabalho para o iOS. Os widgets ficam vazios
 Reduzir transparência
 Menos desfoques no iOS, menos trabalho para a GPU
 Reduzir movimento

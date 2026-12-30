@@ -48,6 +48,10 @@ Fotocamera
 iOS usa le lenti del telefono. No: risparmia memoria
 Fotogrammi e driver GPU
 Una piccola riga su iOS, come 60 FPS · Turnip
+Generazione di fotogrammi
+Sperimentale, solo Adreno. I bordi in movimento possono sfarfallare
+Senza widget
+Meno lavoro per iOS. I widget restano vuoti
 Riduci trasparenza
 Meno sfocature in iOS, meno lavoro per la GPU
 Riduci movimento

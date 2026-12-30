@@ -4,6 +4,8 @@
 pub mod android;
 #[cfg(target_os = "android")]
 pub mod display;
+#[cfg(target_os = "android")]
+mod ahead;
 pub mod atlas;
 pub mod camera;
 mod decoder;

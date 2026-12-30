@@ -48,6 +48,10 @@ Kamera
 iOS memakai lensa HP. Mati = hemat memori
 Frame rate dan driver GPU
 Baris kecil di atas iOS, misalnya 60 FPS · Turnip
+Frame generation
+Percobaan, khusus Adreno. Tepi yang bergerak bisa berkedip
+Tanpa widget
+Kerja iOS lebih ringan. Widget jadi kosong
 Kurangi transparansi
 Lebih sedikit blur di iOS, kerja GPU lebih ringan
 Kurangi gerakan

@@ -103,7 +103,7 @@ static CLIENT: Mutex<Client> = Mutex::new(Client { fd: -1, generation: 0 });
 
 fn log(s: &str) { log::info!("display link: {s}"); }
 
-fn mono_ns() -> i64 {
+pub fn mono_ns() -> i64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
     t.tv_sec as i64 * 1_000_000_000 + t.tv_nsec as i64
@@ -261,6 +261,21 @@ fn apply(s: &mut State, frame: Option<Frame>) {
     (a.tx_delete)(t);
 }
 
+/// iOS's last picture that came (its sequence): a guess after an older one is not shown.
+static NEWEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Puts a picture of ahead.rs on the layer, unless one of iOS's came after `seq`; false: the fence and the buffer stay the caller's.
+pub fn show_guess(buffer: *mut c_void, size: (i32, i32), fence: i32, seq: u32, place: usize) -> bool {
+    let Some(a) = api() else { return false };
+    let s = ST.lock().unwrap();
+    let Some(l) = s.layer.as_ref().filter(|_| s.visible && s.on_screen == Some(size) && NEWEST.load(std::sync::atomic::Ordering::Relaxed) == seq) else { return false };
+    let t = (a.tx_create)();
+    (a.buffer)(t, l.control, buffer, fence, (place + 1) as *mut c_void, crate::ahead::back);
+    (a.tx_apply)(t);
+    (a.tx_delete)(t);
+    true
+}
+
 /// Androi's own window, where iOS's picture is until iOS has one (null: it is gone).
 pub fn set_window(window: *mut c_void, w: i32, h: i32) { put_on(0, window, w, h); }
 /// iOS's own window (ios_window.rs).
@@ -285,6 +300,7 @@ fn attach(window: *mut c_void, w: i32, h: i32) {
         (a.release)(l.parent);
         let left = std::mem::take(&mut *ON_LAYER.lock().unwrap());
         for (generation, seq) in left { released(generation, seq, -1); }
+        crate::ahead::layer_gone();
     }
     s.on_screen = None;
     if !window.is_null() {
@@ -336,6 +352,7 @@ fn serve(fd: i32) {
         send_showing(&s);
     }
     log("the host is here");
+    let ahead = crate::ios::setting("ahead", false);
     let mut timed = (0, 0i64); // the time sent ahead of the frame of a sequence
     loop {
         let mut p = [0u32; 5];
@@ -390,7 +407,11 @@ fn serve(fd: i32) {
                 let at = std::mem::take(&mut timed);
                 let not_before = if at.0 == p[3] && (-1_000_000_000..=250_000_000).contains(&(at.1 - mono_ns())) { at.1 } else { 0 };
                 match b {
-                    Some((buffer, w, h)) if id != 0 && s.layer.is_some() => apply(&mut s, Some(Frame { buffer, size: (w, h), fence, seq: p[3], flags: p[4], not_before })),
+                    Some((buffer, w, h)) if id != 0 && s.layer.is_some() => {
+                        NEWEST.store(p[3], std::sync::atomic::Ordering::Relaxed);
+                        if ahead && s.visible { crate::ahead::picture(buffer, (w, h), fence, p[3], not_before); }
+                        apply(&mut s, Some(Frame { buffer, size: (w, h), fence, seq: p[3], flags: p[4], not_before }));
+                    }
                     _ => {
                         // No layer (the app is in the background), or the host hides the layer.
                         let generation = CLIENT.lock().unwrap().generation;
