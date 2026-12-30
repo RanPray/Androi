@@ -191,20 +191,29 @@ mod shim {
             }
         }
     }
-    /// The memory's bytes, to the host.
+    /// The memory's bytes, to the host. What the host wrote and has not flushed stays, also while this runs: PanVK's and every
+    /// arm64 user program's invalidation (DC CIVAC) writes a changed line out and never drops it.
     unsafe fn take(s: &Shadow, from: usize, to: usize) {
         const PAGE: usize = 4096;
         for at in (from..to).step_by(PAGE) {
             let n = PAGE.min(to - at);
             // SAFETY: as in `give`. Equal pages stay untouched, so the shadow's unused ones take no memory.
             unsafe {
-                if libc::memcmp((s.clean + at) as _, (s.real + at) as _, n) != 0 { libc::memcpy((s.clean + at) as _, (s.real + at) as _, n); }
-                if libc::memcmp((s.cpu + at) as _, (s.real + at) as _, n) != 0 {
-                    let page = (s.cpu + at, s.cpu + at + n);
-                    let before = !written::scan(page.0, page.1, false).is_empty();
-                    libc::memcpy(page.0 as _, (s.real + at) as _, n);
-                    if !before { written::scan(page.0, page.1, true); }
+                if libc::memcmp((s.clean + at) as _, (s.real + at) as _, n) == 0 { continue; }
+                let page = (s.cpu + at, s.cpu + at + n);
+                let before = !written::scan(page.0, page.1, false).is_empty();
+                for at in (at..at + n).step_by(64) {
+                    let n = 64.min(to - at);
+                    if libc::memcmp((s.clean + at) as _, (s.real + at) as _, n) == 0 { continue; }
+                    for at in at..at + n {
+                        let (new, was) = (((s.real + at) as *const u8).read_volatile(), (s.clean + at) as *mut u8);
+                        if new == *was { continue; }
+                        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+                        let _ = AtomicU8::from_ptr((s.cpu + at) as *mut u8).compare_exchange(*was, new, SeqCst, SeqCst);
+                        *was = new;
+                    }
                 }
+                if !before { written::scan(page.0, page.1, true); }
             }
         }
     }

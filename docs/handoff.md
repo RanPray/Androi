@@ -662,7 +662,11 @@ smoothly on the same phones. No phone has tried any of this yet.
   without `do` skips the ui jobs and is green all the same.
 - **Open, wrong pictures in CI at last**: with `"hide":"incoherent"` (memory as on Mali) a video's picture in Photos is now and then magenta with
   stripes, what looks like the memory's old content (52811503328: ui-crowded `vthumb1`, ui-mali `vlook2`; before it 52781899925: ui-cam3 `vthumb5`),
-  and in ui-mali the Calendar widget turned black and stayed so. ui-plain has none. It may be zammm's green pictures; not proven.
+  and in ui-mali the Calendar widget turned black and stayed so. ui-plain has none.
+  - Our test driver (`tools/gpu-linux/incoherent_icd.rs`) is at fault at least in part: its invalidate dropped what the CPU wrote meanwhile, in 157
+    of 300 frames of a small race test, 0 now. metal2vulkan invalidates the ranges of all command buffers in flight at each event (`signal_seen`).
+    PanVK cleans and invalidates (DC CIVAC), so a phone loses nothing there. Before that, it also lost a write of an unchanged value; with that
+    alone fixed, 2 of 8 runs still showed it (52852608616: ui-m6 `vthumb1`, ui-m8 `vhome4`). Look at the pictures: a count of colours missed them.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
