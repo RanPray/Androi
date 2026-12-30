@@ -229,6 +229,8 @@ After a change: `./build.sh && cp -R out/AndroiAudio.driver ../rust/ios-drivers/
 **Volume**: `/dev/androi-volume` carries `IDVL` records both ways, `audio.sock` passes them to the app, which sets
 Android's media volume and tells iOS when the phone's changes (`rust/src/sound.rs`, once a second).
 
+- **iOS 27.3's sound** is done the same way since 30 December: its speaker effects bypassed, its own curve taken back (`undone_27`). Measured in CI, all
+  tones even. At the highest volume it comes 1.5 dB too loud from iOS, so the loudest peaks can clip there; where that comes from is not known.
 - **Sound on the Poco F7 (log 30 December, build 889f9e2, iOS 18)**: Android's own notes of the samples (`AudioTrackImpl … maxAmplitude`) are near full
   at every volume, so the double step down is gone; still quieter than an Android app below the highest volume, says the owner. Guess: the stream told no
   use, so the phone's sound effects may leave it out. Since then it is told as music, without low latency, and the samples have 32 bits from iOS

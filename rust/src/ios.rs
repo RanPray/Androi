@@ -89,8 +89,7 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     }
     network_service(root);
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
-    // iOS 27's iPhone has other speakers, which nobody has measured yet.
-    if build(root) == "22H124" && plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
+    if matches!(build(root).as_ref(), "22H124" | "24C69") && plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
     if looks(root, LOOKS.map(|l| setting(l.0, false))).is_err() { prep_log("looks: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
@@ -122,7 +121,7 @@ pub fn boot(androk: PathBuf) {
         crate::gallery::settle(&root);
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
-        std::thread::spawn({ let p = audio.clone(); let undo = build(&root) == "22H124"; move || crate::sound::play(p, undo) });
+        std::thread::spawn({ let p = audio.clone(); let undo = match build(&root).as_ref() { "22H124" => Some(crate::sound::undone as fn(f32) -> f32), "24C69" => Some(crate::sound::undone_27 as _), _ => None }; move || crate::sound::play(p, undo) });
         let haptic = crate::data_dir().join("haptic.sock");
         let _ = std::fs::remove_file(&haptic);
         std::thread::spawn({ let p = haptic.clone(); move || crate::haptics::play(p) });
@@ -689,20 +688,21 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
 /// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
 /// for the phone's, and turns it down there by its volume, which the phone's media volume does once more. All effects
 /// are bypassed. iOS switches the two that follow its volume on again: the crosstalk filter goes, and the equalizer gets flat settings. What is
-/// left is one even step down for each volume, which sound.rs, `undone` takes back.
+/// left is one even step down for each volume, which sound.rs, `undone` takes back. iOS 27 leaves all of its own bypassed but the volume's.
 fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let tunings = root.join("Library/Audio/Tunings");
     for model in std::fs::read_dir(&tunings)?.flatten() {
         for f in std::fs::read_dir(model.path().join("VAD")).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
-            if !name.contains("_speaker_") || !name.ends_with(".austrip") { continue; }
+            let new = name.starts_with("speaker_");
+            if !(new || name.contains("_speaker_")) || !name.ends_with(".austrip") { continue; }
             let mut v = plist::Value::from_file(f.path())?;
             let mut changed = false;
             for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
                 let Some(effects) = strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()) else { continue };
                 let kind = |e: &plist::Value| e.as_dictionary()?.get("aupreset")?.as_dictionary()?.get("subtype")?.as_unsigned_integer().map(|n| (n as u32).to_be_bytes());
                 let all = effects.len();
-                effects.retain(|e| kind(e) != Some(*b"axtc"));
+                effects.retain(|e| new || kind(e) != Some(*b"axtc"));
                 changed |= effects.len() != all;
                 for effect in effects {
                     let equalizer = kind(effect) == Some(*b"vrq2");

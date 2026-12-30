@@ -13,7 +13,15 @@ const SECOND: Duration = Duration::from_secs(1);
 
 /// What takes back iOS's own step down for its volume, which the phone's media volume makes again. Measured at five volumes with
 /// ui_test.py's `tones`, once ios.rs, `plain_speaker` is done with iOS 18's settings.
-fn undone(volume: f32) -> f32 { 10f32.powf(57.15 / 20.0 * (1.0 - volume.clamp(0.0, 1.0).powf(0.34))) }
+pub fn undone(volume: f32) -> f32 { 10f32.powf(57.15 / 20.0 * (1.0 - volume.clamp(0.0, 1.0).powf(0.34))) }
+
+/// The same for iOS 27: the points of its volume curve, in dB, as audiomxd logs them for the iPhone 18 Pro; all came 1 dB louder in the measurement.
+pub fn undone_27(volume: f32) -> f32 {
+    const CURVE: [f32; 17] = [-100.1, -81.136, -69.406, -58.937, -50.797, -43.305, -37.832, -33.03, -28.408, -24.076, -20.004, -16.488, -13.448, -9.689, -6.635, -3.141, 0.515];
+    let at = volume.clamp(0.0, 1.0) * 16.0;
+    let i = (at as usize).min(15);
+    10f32.powf(-(CURVE[i] + (CURVE[i + 1] - CURVE[i]) * (at - i as f32) + 1.0) / 20.0)
+}
 
 /// The samples as floats, by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
 fn louder(pcm: &mut [u8], gain: f32) {
@@ -28,6 +36,9 @@ fn the_volume_counts_once() {
     for (volume, down) in [(1.0, 0.0), (0.75, -5.3), (0.5, -12.0), (0.25, -21.5), (0.1, -31.1f32)] {
         assert!((20.0 * undone(volume).log10() + down).abs() < 0.1, "{volume}");
     }
+    for (volume, down) in [(1.0, 1.5), (0.75, -12.5), (0.5, -27.4), (0.25, -49.8), (0.1, -73.1f32)] {
+        assert!((20.0 * undone_27(volume).log10() + down).abs() < 0.1, "{volume}");
+    }
     let of = |v: [f32; 3]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     let by = |v: [f32; 3], gain| { let mut b: Vec<u8> = v.iter().flat_map(|v| ((v * (1u32 << 31) as f32) as i32).to_le_bytes()).collect(); louder(&mut b, gain); b };
     assert_eq!(by([0.125, -0.25, 0.0], 4.0), of([0.5, -1.0, 0.0]));
@@ -35,8 +46,8 @@ fn the_volume_counts_once() {
     assert_eq!(by([0.0; 3], 700.0), of([0.0; 3]));
 }
 
-/// Plays while iOS runs, connecting again when the audio server restarts. `undo`: iOS's step down for its volume is taken back.
-pub fn play(path: PathBuf, undo: bool) {
+/// Plays while iOS runs, connecting again when the audio server restarts. `undo`: what takes back iOS's step down for its volume.
+pub fn play(path: PathBuf, undo: Option<fn(f32) -> f32>) {
     while crate::ios::busy() {
         let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(Duration::from_millis(500)); continue };
         // A record comes in one piece, so only the wait for the next one ends early.
@@ -49,7 +60,7 @@ pub fn play(path: PathBuf, undo: bool) {
                 asked = Some(Instant::now());
                 if let Some((step, max)) = media_volume().filter(|v| v.0 != known && v.1 > 0) {
                     known = step;
-                    gain = undone(step as f32 / max as f32);
+                    gain = undo.map_or(1.0, |u| u(step as f32 / max as f32));
                     if c.write_all(&[b"IDVL".as_slice(), &(step as f32 / max as f32).to_le_bytes()].concat()).is_err() { break; }
                 }
             }
@@ -66,7 +77,7 @@ pub fn play(path: PathBuf, undo: bool) {
                 (format, out) = (Some((v(1), v(2))).filter(|f| v(3) == 32 && (1..=8).contains(&f.1)), None);
                 log::info!("audio: {} Hz, {} channels, {} bits", v(1), v(2), v(3));
             } else if buf.len() == 8 && buf.starts_with(b"IDVL") {
-                gain = undone(f32::from_bits(v(1)));
+                gain = undo.map_or(1.0, |u| u(f32::from_bits(v(1))));
                 log::info!("audio: iOS's volume {:.2}, the phone's {:?}", f32::from_bits(v(1)), media_volume());
                 if let Some((step, max)) = media_volume() {
                     known = (f32::from_bits(v(1)).clamp(0.0, 1.0) * max as f32).round() as i32;
@@ -77,7 +88,7 @@ pub fn play(path: PathBuf, undo: bool) {
                     tried = Some(Instant::now());
                     out = Out::open(rate, ch);
                 }
-                louder(&mut buf, if undo { gain } else { 1.0 });
+                louder(&mut buf, gain);
                 // Unplugged headphones end the stream: the next record opens the new route's.
                 if out.as_ref().is_some_and(|o| !o.write(&buf, ch)) { (out, tried) = (None, None); }
             }

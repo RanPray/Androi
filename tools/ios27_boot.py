@@ -44,13 +44,7 @@ if os.path.exists(posters):
     except Exception as e: print("wallpaper:", repr(e), flush=True)
 chosen("before")
 
-# A trial: the speaker's sound without what iOS does for this iPhone's own speakers, as ios.rs, plain_speaker has it for iOS 18.
-import glob
-for f in glob.glob(sys.argv[2] + "/Library/Audio/Tunings/*/VAD/speaker_*.austrip"):
-    d = plistlib.load(open(f, "rb"))
-    for strip in d["strips"]:
-        for e in strip["effects"]: e["bypass"] = 1
-    plistlib.dump(d, open(f, "wb"), fmt=plistlib.FMT_BINARY)
+# What Settings plays (tools/testtweak): how loud iOS makes it at each volume.
 subprocess.run([os.path.dirname(os.path.abspath(__file__)) + "/webtest/movies.sh", sys.argv[2] + "/private/var/mobile", "tones"], check=True)
 
 host, gpu = ui.gpu_host(1)
