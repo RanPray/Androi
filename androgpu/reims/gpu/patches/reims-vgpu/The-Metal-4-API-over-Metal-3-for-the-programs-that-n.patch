@@ -14,26 +14,26 @@ Subject: [PATCH] The Metal 4 API over Metal 3, for the programs that need it
  create mode 100644 guest/bundle/src/RgfxMetal4.mm
 
 diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
-index 403104cc2e347fa7c3feded94717b75953e00466..50428e5dbe87605e7c1f5fc041693d0951efb4fd 100644
+index bd8f9ef270f6d9cfeb5ebf6c6578883738ece2d4..44f9332f407a6e7e4d128d76bf9a787090d9622e 100644
 --- a/guest/bundle/src/RgfxBuffer.mm
 +++ b/guest/bundle/src/RgfxBuffer.mm
-@@ -3,6 +3,7 @@
-  */
+@@ -4,6 +4,7 @@
  
  #import "RgfxBuffer.h"
+ #import "RgfxInterop.h"
 +#import "RgfxMetal4.h"
  #import "RgfxMetalError.h"
  #import "RgfxMetalPrivate.h"
- #import "RgfxProtectionAsks.h"
-@@ -784,6 +785,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
- 
- - (void)dealloc
- {
+ #import "RgfxTexture.h"
+@@ -876,6 +877,7 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
+ 	_drawCopy = nil;
+ 	if (_drawCopyBytes != 0)
+ 		gDrawCopyBytes.fetch_sub(_drawCopyBytes, std::memory_order_relaxed);
 +	rgfxMetal4ForgetBuffer((__bridge const void *)self);
  	// The device buffer's own pages are the guest's alone. The host drops the buffer as the app
  	// lets it go, after any command buffer that names it (each keeps it while it runs), and only
  	// then is the memory under a region-backed one given back (its block, or the no-copy
-@@ -845,8 +847,9 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
+@@ -936,8 +938,9 @@ RGFX_ANSWERS(NSUInteger, allocatedSize, _allocatedSize != 0 ? _allocatedSize : _
  				__atomic_store_n(&_hostGpuAddress, host, __ATOMIC_RELAXED);
  		}
  		if (host != 0)
@@ -1435,7 +1435,7 @@ index 0000000000000000000000000000000000000000..19e4994d721d463c88bcc756e349e83c
 +
 +#endif // RgfxHasMetal4
 diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
-index 536562b1c491e79d29956dca8e3cd4cb364169cd..65d5713f0b3af8c5b795711a54ce543051b889ce 100644
+index 81a2ed6df134854e3b808298c5fd3e71ff05ef6b..1518af0b4e95d7259a702e9ca3b9f3d324110fce 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 @@ -5,6 +5,7 @@
@@ -1507,7 +1507,7 @@ index 536562b1c491e79d29956dca8e3cd4cb364169cd..65d5713f0b3af8c5b795711a54ce5430
  	RGFX_UNSUPPORTED_ERROR(error, kMetal4);
  	return nil;
  }
-@@ -186,6 +201,8 @@ NSError *metal4Refusal()
+@@ -185,6 +200,8 @@ NSError *metal4Refusal()
  - (id<MTL4CounterHeap>)newCounterHeapWithDescriptor:(MTL4CounterHeapDescriptor *)descriptor
                                                error:(NSError **)error
  {
@@ -1517,7 +1517,7 @@ index 536562b1c491e79d29956dca8e3cd4cb364169cd..65d5713f0b3af8c5b795711a54ce5430
  	return nil;
  }
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 3aa802da15ba3db569b9fb55cfefa507676ef58c..7d68ca561b9a91f11ccd18050aa14bd9f15398d0 100644
+index 632ccd3c6cb3e004e061062efa542415dbea8ed1..0205faf2c6c10b809120121017d9dc5e57acb077 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
 @@ -14,6 +14,7 @@
@@ -1528,7 +1528,7 @@ index 3aa802da15ba3db569b9fb55cfefa507676ef58c..7d68ca561b9a91f11ccd18050aa14bd9
  #import "RgfxInterop.h"
  #import "RgfxIOSurface.h"
  #import "RgfxSharedEvent.h"
-@@ -2338,6 +2339,8 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
+@@ -2034,6 +2035,8 @@ RGFX_ANSWERS(BOOL, supportsPlacementSparse,
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
  	// bit the host reports among them; any other value names no family, and is no. On an
  	// iPhone the Apple and Mac families are the profile's (RgfxFeatureProfile.hpp).

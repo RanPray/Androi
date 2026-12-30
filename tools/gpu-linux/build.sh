@@ -13,8 +13,6 @@ cp "$R/target/release/libreims_vgpu_c.so" "$O/libreims_vgpu.so"
 strip --strip-debug "$O/libreims_vgpu.so"
 # metal2vulkan's own test driver: lavapipe without the extensions named in M2V_SHIM_HIDE (here a list), for ui_test.py's GPU_HIDE.
 M=$G/work/src/metal2vulkan
-sed -i "s/&& (also.is_none() || name.and_then(|n| n.to_str().ok()) != also.as_deref())/\&\& !also.iter().flat_map(|a| a.split(',')).any(|a| name.and_then(|n| n.to_str().ok()) == Some(a))/" \
-    "$M/crates/metal2vulkan-devtools/examples/icd_shim/hide.rs"
 # Its driver with a type that only says it is not coherent becomes one whose missed flushes show.
 cp tools/gpu-linux/incoherent_icd.rs "$M/crates/metal2vulkan-devtools/examples/cached_types_incoherent_icd.rs"
 (cd "$R" && cargo build --manifest-path "$M/Cargo.toml" --target-dir "$R/target" -p metal2vulkan-devtools --example no_feedback_loop_icd --example cached_types_incoherent_icd)

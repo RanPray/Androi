@@ -866,7 +866,10 @@ pub fn surface_port(id: u32) -> u32 { kernel_port_with(Kobj::IoSurface, id as u6
 /// The surface a port of this task stands for. The caller holds the lock (serve).
 pub fn surface_of_port(name: u32) -> Option<u32> { match kobject(me(), name) { Some((Kobj::IoSurface, id)) => Some(id as u32), _ => None } }
 /// The shared event a port of this task stands for (gpu.rs). The caller holds the lock (serve).
-pub fn event_of_port(name: u32) -> Option<u64> { match kobject(me(), name) { Some((Kobj::IoEvent, e)) => Some(e as u64), _ => None } }
+/// A surface can stand for one too (iosurface.rs, event_name).
+pub fn event_of_port(name: u32) -> Option<u64> {
+    match kobject(me(), name) { Some((Kobj::IoEvent, e)) => Some(e as u64), Some((Kobj::IoSurface, id)) => crate::iosurface::event_name(id as u32), _ => None }
+}
 /// The shared events whose ports nobody holds any more, once: the host is yet to hear of them.
 pub fn gone_events() -> Vec<u64> { let _g = lock(); k().gone_events.iter_mut().map(std::mem::take).filter(|&e| e != 0).collect() }
 /// The registry node and type of a user client's port (iokit_user_client_trap).

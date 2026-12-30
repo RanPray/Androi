@@ -13,6 +13,7 @@
 //! have to meet.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -111,9 +112,17 @@ pub fn swap_end(id: u32, surface: u32, asked: u64, waits: Vec<(u64, u64)>, signa
     let late = if events { None } else { q.next.pop_back_if(|s| s.waits.is_empty() && s.signals.is_empty()) };
     q.next.push_back(Swap { id, surface, asked, given: now_ns(), waits, signals });
     drop(q);
-    if let Some(s) = late { iosurface::release(s.surface); }
     CHANGED.notify_all();
+    // Held here, iOS draws its next frame for the time it is then; a queue would show each stale one, ever later. Two, as one holds
+    // back a phone that has two pictures under way to keep up (after iDroid's iokit.cpp, measured there on a Mali-G615).
+    if events && ON_HOST.load(Relaxed) {
+        drop(CHANGED.wait_timeout_while(QUEUE.lock().unwrap(), Duration::from_secs(1), |q| q.next.len() + q.busy as usize > 2).unwrap());
+    }
+    if let Some(s) = late { iosurface::release(s.surface); }
 }
+
+/// Whether the GPU host shows the picture on the glass.
+static ON_HOST: AtomicBool = AtomicBool::new(false);
 
 /// Every 240 swaps the log tells how fast iOS drew them (pauses left out) and the least step between
 /// the times it drew them for: 8.33 ms at 120 Hz. Then how many came 1, 2, 3, 4 and more refreshes after the one before, by
@@ -157,10 +166,12 @@ fn show_swaps() {
             _ if s.surface == 0 => {}
             Some(copied) => {
                 on_host = true;
+                ON_HOST.store(true, Relaxed);
                 if not_before != 0 && copied { info().pace.returned(s.id, now_ns()); }
             }
             None => {
                 // One the CPU drew: the app's own view shows it, under the GPU's layer, which goes.
+                ON_HOST.store(false, Relaxed);
                 if std::mem::take(&mut on_host) { gpu::present_surface(0, 0, 0, 0, 0); }
                 // Its signals go first: reading the pages waits for all the work posted on the surface, and iOS 27
                 // has posted the next frame into it by then, which waits for them.

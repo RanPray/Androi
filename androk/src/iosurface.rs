@@ -49,14 +49,15 @@ pub struct Props { pub w: u64, pub h: u64, pub bpr: u64, pub alloc: u64, pub off
 
 /// Its id names its slot (slot_of). Without an id the slot is free (`len`: the arena block it still
 /// has for a surface of that size); with one and no references, its pages wait for the GPU to let go.
-/// `ports`: the references that are its Mach ports'.
+/// `ports`: the references that are its Mach ports'. `event`: the host's name of the shared Metal event it stands for, `named` once
+/// the host took it (after iDroid's iosurface.cpp).
 #[repr(C)]
-struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu: bool, ports: i32, p: Props }
+struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu: bool, ports: i32, event: u64, named: bool, p: Props }
 
 /// `held`: the references of each task, which go with it. `top`: the slots ever used. `dying`: how
-/// many slots wait for the GPU, looked at from `cursor` on.
+/// many slots wait for the GPU, looked at from `cursor` on. `gone_events`: the events of surfaces that are gone, for the host.
 #[repr(C)]
-pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX] }
+pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, gone_events: [u64; 256], s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX] }
 
 fn table() -> &'static mut Table { crate::ipc::surfaces() }
 
@@ -297,9 +298,28 @@ fn drop_refs(t: &mut Table, id: u32, n: i32) -> bool {
     s.refs -= n;
     if s.refs > 0 { return true; }
     if s.kv != 0 { shm::free(s.kv as *mut u8); s.kv = 0; }
+    let event = std::mem::take(&mut s.event);
+    s.named = false;
     if s.at >= RAM { t.dying += 1; } else { s.id = 0; }
+    // shortcut: past 256 names the host keeps the events until it ends
+    if let (true, Some(e)) = (event != 0, t.gone_events.iter_mut().find(|e| **e == 0)) { *e = event; }
     true
 }
+/// The shared events whose surfaces are gone, once: the host is yet to hear of them.
+pub fn gone_events() -> Vec<u64> { let _g = table().lock.lock(); table().gone_events.iter_mut().map(std::mem::take).filter(|&e| e != 0).collect() }
+
+/// The shared Metal event a surface stands for, once the host has taken its name.
+pub fn event_name(id: u32) -> Option<u64> { let _g = table().lock.lock(); find(table(), id).filter(|s| s.named).map(|s| s.event) }
+
+/// Keeps `name` for the event that surface `id` is to stand for. False where it has one or is gone.
+pub fn reserve_event(id: u32, name: u64) -> bool {
+    let _g = table().lock.lock();
+    match find(table(), id) { Some(s) if s.event == 0 => { s.event = name; true } _ => false }
+}
+
+/// What the host said of the name kept for surface `id`.
+pub fn event_named(id: u32, taken: bool) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { s.named = taken; if !taken { s.event = 0; } } }
+
 pub fn release(id: u32) -> bool { let _g = table().lock.lock(); drop_refs(table(), id, 1) }
 
 /// The references a task that ended still had.
@@ -540,6 +560,26 @@ mod tests {
         assert!(layout(&mut y));
         assert_eq!(y.nplanes, 2);
         assert_eq!(y.planes[1].offset, align(128 * 50, 64));
+    }
+
+    #[test]
+    fn a_surface_stands_for_one_event_until_it_is_gone() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        gone_events();
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        assert!(reserve_event(id, 91) && !reserve_event(id, 92));
+        assert_eq!(event_name(id), None); // not before the host took it
+        event_named(id, false);
+        assert!(reserve_event(id, 93));
+        event_named(id, true);
+        assert_eq!(event_name(id), Some(93));
+        assert!(retain(id));
+        while event_name(id).is_some() { release(id); }
+        assert_eq!((gone_events(), gone_events()), (vec![93], vec![]));
+        assert!(!reserve_event(id, 94));
     }
 
     /// The call as iOS 27.3's IOSurfaceClientSetBulkAttachments makes it (0xa0 bytes).

@@ -18,7 +18,7 @@ mod shim {
     use std::ffi::{c_char, c_void, CStr};
     use std::sync::{Mutex, OnceLock};
 
-    pub(crate) const HIDDEN: [&CStr; 1] = [c"VK_EXT_external_memory_host"];
+    pub(crate) fn hidden(name: &CStr) -> bool { name == c"VK_EXT_external_memory_host" }
 
     type Fun = unsafe extern "system" fn();
     /// The driver's entry points that have a wrapper here, by name.

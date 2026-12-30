@@ -10,7 +10,7 @@ triangles (all three weights below zero, never true): Android under
 Andarium drew nothing on an Adreno 825 (69 refusals). Zeros keep its
 colours as they are.
 
-SEMANTICS_VERSION 2533.
+SEMANTICS_VERSION 2730.
 
 Upstream-Status: Pending
 ---
@@ -21,7 +21,7 @@ Upstream-Status: Pending
  4 files changed, 24 insertions(+), 53 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/barycentrics.rs b/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
-index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70a56f217c 100644
+index a25a21d7f8b26da94ebe8b2ed597e319d271b762..7ad3b0ba02f9fb8a53194388c1c51372be2ecaa0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/barycentrics.rs
 @@ -2,8 +2,7 @@
@@ -34,7 +34,7 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70
  //!
  //! `bw_vertex` (engine `bary_weights`) places a triangle whose three vertices have clip-space `w`
  //! of 1, 2 and 4, so the perspective-correct weights (`bw_perspective`) and the linear ones
-@@ -21,7 +20,6 @@ mod on_device {
+@@ -19,7 +18,6 @@ mod on_device {
          RenderPipelineDescriptor, StageSource, TextureUsage,
      };
      use metal2vulkan::device::VkFeature;
@@ -42,7 +42,7 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70
      use metal2vulkan_devtools::engine_dir;
  
      /// The triangle's vertices in normalized device coordinates (y up), and each one's `w`. Its
-@@ -51,8 +49,8 @@ mod on_device {
+@@ -49,8 +47,8 @@ mod on_device {
      }
  
      /// Where Vulkan offers `fragmentShaderBarycentric`, a fragment function's weights are Metal's,
@@ -52,8 +52,8 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70
 +    /// no barycentric extension.
      #[test]
      fn every_device_reads_metal_s_weights_where_it_offers_barycentrics() {
-         let Some(weights_library) = library(&engine_dir().join("bary_weights.ll")) else {
-@@ -91,20 +89,8 @@ mod on_device {
+         let weights_library = library(&engine_dir().join("bary_weights.ll"));
+@@ -87,20 +85,8 @@ mod on_device {
                      crate::tests::no_constexpr_samplers,
                  ) {
                      Ok(state) => state,
@@ -74,7 +74,7 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70
                  let mut buffers = Buffers::new(&device);
                  let positions = buffers.of(&device, &floats(&clip));
                  let color = target(
-@@ -130,6 +116,7 @@ mod on_device {
+@@ -126,6 +112,7 @@ mod on_device {
                          let Some(want) = weights([x, y], perspective) else {
                              continue;
                          };
@@ -83,23 +83,23 @@ index 88336c5daa6212c5a5eafa66f60c908487300020..4ca30285d284bd9d701173a9e4902d70
                          let got: Vec<f32> = (texels[at..at + 12].as_chunks::<4>().0.iter())
                              .map(|w| f32::from_le_bytes(*w))
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index f45e395c9cba0082271c0300f4af7217982372f0..55e9ece4fc4f8ca93522de32f5d16466e6801552 100644
+index 6e3b07bec057f717780ca818a8b312907115cda9..82cddbdeeaf96b94cf66a0a0faa0ca1638bcef80 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2532;
-+pub const SEMANTICS_VERSION: u32 = 2533;
+-pub const SEMANTICS_VERSION: u32 = 2729;
++pub const SEMANTICS_VERSION: u32 = 2730;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index 80abfd2e98877fb42034875d1f1d1fcfdca838a9..e374e6d3682298f19eae77afdf423e8de1c75d99 100644
+index 7892cc27117eb33318c6c9117546b3712f2b9f99..ffe060708edb944f76368f01cecbd44596216a65 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -890,16 +890,21 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
+@@ -854,16 +854,21 @@ pub fn param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
          {
              return zero_index(cx, b, ty, StageBuiltin::ViewportIndex);
          }
@@ -127,13 +127,13 @@ index 80abfd2e98877fb42034875d1f1d1fcfdca838a9..e374e6d3682298f19eae77afdf423e8d
 +            });
 +            return Ok(());
          }
-         // `[[sample_mask, post_depth_coverage]]`: Vulkan's one form, `SampleMask` read under
-         // `VK_EXT_post_depth_coverage`, is an extension no runtime enables, and no other form is
+         // `[[sample_mask, post_depth_coverage]]`: `SampleMask` under the `PostDepthCoverage`
+         // execution mode, which `VK_EXT_post_depth_coverage` alone allows. The mode is the entry's,
 diff --git a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
-index f0f144dbfa63d284368a92d297c687b41160faef..93a6f7e2a596ca031759f44500550dd4798c4145 100644
+index dce6c065cf00c71ab8fd938fdc17faddd29ea7f2..3b328f41224d836a1d430175f4614f5d75b95523 100644
 --- a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
 +++ b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
-@@ -21,7 +21,6 @@
+@@ -15,7 +15,6 @@
  
  use crate::device::requirements::VkFeature as F;
  use crate::device::DeviceProfile;
@@ -141,9 +141,9 @@ index f0f144dbfa63d284368a92d297c687b41160faef..93a6f7e2a596ca031759f44500550dd4
  use crate::library::FunctionArtifact;
  use crate::metal::PixelFormat;
  use crate::pipeline::descriptor::ColorAttachmentDescriptor;
-@@ -87,22 +86,6 @@ fn has_op(words: &[u32], op: u32) -> bool {
- const OP_SELECT: u32 = 169;
- const OP_I_NOT_EQUAL: u32 = 171;
+@@ -64,22 +63,6 @@ fn has_op(words: &[u32], op: u32) -> bool {
+ const OP_SELECT: u32 = crate::spv::Op::Select as u32;
+ const OP_I_NOT_EQUAL: u32 = crate::spv::Op::INotEqual as u32;
  
 -fn refused(a: Result<std::sync::Arc<FunctionArtifact>, Error>, entry: &str) -> (Feature, Needs) {
 -    match a {
@@ -164,7 +164,7 @@ index f0f144dbfa63d284368a92d297c687b41160faef..93a6f7e2a596ca031759f44500550dd4
  /// `bool` varyings are flat `uint`s, converted at both ends, and the stages link.
  #[test]
  fn bool_varyings_are_flat_uints_converted_at_both_ends() {
-@@ -320,11 +303,11 @@ fn barycentric_coordinates_read_the_khr_builtins() {
+@@ -297,11 +280,11 @@ fn barycentric_coordinates_read_the_khr_builtins() {
      }
  }
  
@@ -175,10 +175,10 @@ index f0f144dbfa63d284368a92d297c687b41160faef..93a6f7e2a596ca031759f44500550dd4
  #[test]
 -fn without_the_feature_the_weights_are_refused() {
 +fn without_the_feature_the_weights_read_zero() {
-     let Some(bc) = fixture() else { return };
+     let bc = fixture();
      for stem in [
          "lavapipe",
-@@ -338,14 +321,10 @@ fn without_the_feature_the_weights_are_refused() {
+@@ -315,14 +298,10 @@ fn without_the_feature_the_weights_are_refused() {
              "tail_fragment_barycentric",
              "tail_fragment_barycentric_scalar",
          ] {

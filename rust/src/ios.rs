@@ -156,7 +156,7 @@ pub fn boot(androk: PathBuf) {
             CPU_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if gpu.is_some() { let androk = androk.clone(); std::thread::spawn(move || keep_gpu(&androk)); }
-        let poor = gpu.is_some() && !cpu && DRIVER.lock().unwrap().starts_with("PanVK");
+        let poor = gpu.is_some() && !cpu && (DRIVER.lock().unwrap().starts_with("PanVK") || GPU_NAME.get().is_some_and(|n| n.contains("Mali")));
         if poor && icons(&root).is_err() { line("icons: not drawn anew"); }
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
@@ -785,9 +785,9 @@ fn looks(root: &std::path::Path, now: [bool; 4]) -> std::io::Result<()> {
 
 /// iOS draws an icon once and keeps it. With PanVK on a Mali-G57 the first iOS had Settings without icons, start after start; iDroid's
 /// GPU host made such ones too (its IconCache.java). There iOS's icon service draws on the CPU (ANDROI_CPU_ICONS), and what it kept
-/// before goes, once.
+/// before goes, once. Arm's own r44p1 driver lost every kernel's pipeline (Mali-G615), so its icons go too.
 fn icons(root: &std::path::Path) -> std::io::Result<()> {
-    let mark = root.join("private/var/db/.androi-icons");
+    let mark = root.join("private/var/db/.androi-icons-2");
     if mark.exists() { return Ok(()); }
     let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache");
     match std::fs::remove_dir_all(kept) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} }
