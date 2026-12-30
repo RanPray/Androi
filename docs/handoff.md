@@ -627,7 +627,8 @@ smoothly on the same phones. No phone has tried any of this yet.
   from the logs; `tools/ios27.sh` fails now at 8 steps in a row without a picture (a good run has 5 at most), and three runs go at once.
   Do not take that workflow's older green ticks for a proof. A fourth run (s27d) stood still elsewhere, in a ulock 0x1000002: open.
 - The CI's phone never got "crowded" (`jetsam.rs`): matrix `"crowded":1` (`ANDROK_CROWDED`) makes it so. In run lag2 the watchdog ended
-  Camera as its video viewer was left (a slow software GPU, or a hang: the dump was empty, as 50 ms were too few; it is 400 now).
+  Camera as its video viewer was left, and in 52775740042's `ui-mali2` too, 2 of 7 runs, with CPU to spare: a hang. The dumps
+  were empty as runningboardd stops a program (SIGSTOP) before it ends it; `sys.rs` continues it for the dump now.
 - Open: YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026

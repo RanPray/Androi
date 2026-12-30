@@ -1678,7 +1678,8 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if a[2] == 0x8bad_f00d && TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
                     super::dump_threads(pid);
-                    std::thread::sleep(std::time::Duration::from_millis(400)); // on a busy phone 50 were too few: none had told
+                    unsafe { libc::kill(pid, libc::SIGCONT) }; // runningboardd stopped it first, so none ever told
+                    std::thread::sleep(std::time::Duration::from_millis(400));
                 }
                 return host(unsafe { libc::kill(pid, libc::SIGKILL) } as i64);
             }
