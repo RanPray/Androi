@@ -11,7 +11,7 @@ import time
 os.environ.setdefault("ANDROI_SCREEN", "804x1748@2 island")  # this round: two pixels a point
 os.environ.setdefault("ANDROI_HZ", "120")  # as a phone that can
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,Sileo,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,Sileo,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,audiomxd,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import subprocess
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras
@@ -44,10 +44,20 @@ if os.path.exists(posters):
     except Exception as e: print("wallpaper:", repr(e), flush=True)
 chosen("before")
 
+# A trial: the speaker's sound without what iOS does for this iPhone's own speakers, as ios.rs, plain_speaker has it for iOS 18.
+import glob
+for f in glob.glob(sys.argv[2] + "/Library/Audio/Tunings/*/VAD/speaker_*.austrip"):
+    d = plistlib.load(open(f, "rb"))
+    for strip in d["strips"]:
+        for e in strip["effects"]: e["bypass"] = 1
+    plistlib.dump(d, open(f, "wb"), fmt=plistlib.FMT_BINARY)
+subprocess.run([os.path.dirname(os.path.abspath(__file__)) + "/webtest/movies.sh", sys.argv[2] + "/private/var/mobile", "tones"], check=True)
+
 host, gpu = ui.gpu_host(1)
 screen, t0, seen = ui.Screen(), time.monotonic(), 0
 lenses = ui.Lenses()
 p = ui.boot(1, gpu)
+speaker = ui.Speaker(p)
 def watch(until):
     global seen
     while time.monotonic() - t0 < until and p.poll() is None:
@@ -111,6 +121,8 @@ if p.poll() is None:
     ui.step(screen, p, "brightness", 250, 400, 250, 250, 0.6, quiet=8, limit=30)
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
+    speaker.heard("settings")
+    for v in (1, 0.75, 0.5, 0.25, 0.1, 1): speaker.tones("tones", v)
     ui.step(screen, p, "general", 101, 577, quiet=8, limit=40)
     # Where the row "About" stands is a guess: the second tap is for a page whose first one missed.
     ui.step(screen, p, "about", 120, 440, quiet=8, limit=40)

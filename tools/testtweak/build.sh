@@ -8,7 +8,7 @@ clang -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -O2 -Wall -Werr
 lib() {
     printf -- "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '%s'\nexports:\n  - targets: [ arm64-ios ]\n    symbols: [ %s ]\n...\n" "$2" "$3" > "out/$1.tbd"
 }
-lib libSystem /usr/lib/libSystem.B.dylib "___error, _dprintf, _getpgid, _getprogname, _strtol, dyld_stub_binder"
+lib libSystem /usr/lib/libSystem.B.dylib "___error, _dprintf, _getpgid, _getprogname, _strtol, _access, _strcmp, _dlopen, __dispatch_main_q, _dispatch_time, _dispatch_after_f, dyld_stub_binder"
 lib libobjc /usr/lib/libobjc.A.dylib "_objc_getClass, _objc_msgSend, _sel_registerName"
 lib libellekit /var/jb/usr/lib/libellekit.dylib "_MSHookFunction, _MSHookMessageEx"
 LLD=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)

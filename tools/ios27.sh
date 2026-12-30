@@ -79,11 +79,13 @@ grep -B60 -A6 '#0x93$' /tmp/ld.txt | cut -c1-110 | head -400 >> logs27/launchd-1
 run dpkg 120 /var/jb/usr/bin/dpkg -l
 run uicache 60 /var/jb/usr/bin/dash -c 'echo hello; ls /var/jb/Applications'
 export ANDROI_TWEAKS=1
+command -v ffmpeg > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg; } > /dev/null
 # iOS on the GPU's path (lavapipe), with pictures of the screen.
 GPU_HOST=tools/gpu-linux/out/gpu-host timeout 1700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 600 | tee logs27/watch.txt
 pkill -KILL androk; pkill -KILL gpu-host
 rm -f logs27/*.sock; ls -la logs27
 echo '== brightness'; grep -a 'androk: brightness' logs27/boot1.log | cut -d: -f2- | tail -n 40
+echo '== sound'; grep -E '^(settings|tones):' logs27/steps.txt | tee -a logs27/speaker.txt
 echo '== tweaks'; grep -a -o 'androi-tweak: .*' logs27/boot1.log | sort | uniq -c | head -40; grep -a 'tweaks go into' logs27/boot1.log | cut -d: -f2- | sort | uniq -c; ls -la iosroot/private/var/mobile/.eksafemode 2>/dev/null
 gzip -f logs27/*.log
 exit 0
