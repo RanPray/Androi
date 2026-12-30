@@ -92,7 +92,7 @@ Helio G99. Other phones can differ: see [Chips](#chips).
 | ✅ | **Sileo and tweaks** | With the rootless bootstrap and ElleKit |
 | ✅ | **Files** | With new folders |
 | ✅ | **Languages** | Androi in 15, iOS in 39. Both follow the phone's, or your choice in Settings |
-| 🟡 | **Videos in imported apps** | Most play. The YouTube app loads forever, its website in Safari plays |
+| 🟡 | **Videos in imported apps** | Most play. The YouTube app loads forever in 0.4 (its website in Safari plays); fixed for the next version |
 | 🟡 | **Vibration, motion sensors, turning the screen** | New, little tested on phones |
 | 🟡 | **The power button** as iOS's side button | New |
 | ⬜ | **Bluetooth, calls, SMS** | Missing |

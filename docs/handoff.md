@@ -167,7 +167,7 @@ With 274d663 it opens on the phone and presents 60 times a second, but black: on
 PPSSPP 2.0.2, which draws with Metal, opens and shows its menu in CI (run 52633432877): the phone's copy is another version, that
 draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has been tried in CI.
 
-**YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike): cause found, fix not yet tried on a phone.** The app gets its feed's
+**YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike): fixed, the owner says that videos play on the phone now (2026-12-30, link of 6798cec, YTKACE; no log of it).** The app gets its feed's
 data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
 services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. `tools/apptell`, a library
 that androk puts into YouTube alone (`proc.rs`, `inject`), tells the steps of its player (`app-tell:` lines). Phone log of 50466a7: Google says the
@@ -177,6 +177,8 @@ Cause: the errors carry `dl=e`: YouTube 21 loads videos with Envoy, the 20.21.6 
 kqueue with `EV_ADD` of descriptor -1 and waits, with no timeout, for the error that XNU gives (EBADF). androk took the descriptor, so Envoy's
 thread waited there for ever (thread dump: always in kevent, from the same place in YouTube). `kevent.rs`, `change` gives EBADF now. The teller
 turns Envoy on in YouTube 20 (`networkStackType` 3), so CI goes the same way as the phone.
+Open: with Envoy YouTube 20 crashed in 3 of 6 CI runs ("memory corruption of free block", once before any video): 8 zero bytes are written
+at +8 of a freed block, by whom is not known; not seen on the phone so far. The teller stays until that is found; in CI it runs with libmalloc's guard (`inject`).
 In CI the server itself asks YouTube to load again (first Short) or answers "This content isn't available" after 2.5 s of play: Google does not
 trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
