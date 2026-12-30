@@ -10,6 +10,6 @@ ffmpeg -y -v error -i movie.mp4 -an -c:v libx264 -profile:v baseline -level 3.0 
 ffmpeg -y -v error -i movie.mp4 -vn -c:a aac $F a.mp4
 ffmpeg -y -v error -i movie.mp4 -an -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 600k $F v9.mp4
 ffmpeg -y -v error -i movie.mp4 -vn -c:a libopus -strict -2 $F opus.mp4
-# Eight tones an octave apart, each a tenth of the full level: what iOS does to its sound at each volume (ui_test.py, TONES).
+# Eight tones an octave apart, each a tenth of the full level, on the left alone: what iOS does to its sound at each volume (ui_test.py, TONES).
 T=$(for k in 0 1 2 3 4 5 6 7; do printf '+0.1*sin(2*PI*%d*t+%d)' $((100 << k)) $((k * k)); done)
-ffmpeg -y -v error -f lavfi -i "aevalsrc=exprs='0$T|0$T':s=48000:d=60" -c:a pcm_s16le tones.wav
+ffmpeg -y -v error -f lavfi -i "aevalsrc=exprs='0$T|0':s=48000:d=60" -c:a pcm_s16le tones.wav

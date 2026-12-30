@@ -221,6 +221,25 @@ def app_const(name):
     return re.search(r'const %s: &str = "([^"]*)"' % name, src).group(1)
 
 
+def variant():  # TEMPORARY: which of AUXTC's settings lowers the sound
+    import plistlib
+    name = os.environ.get("UI_TEST", "")
+    for f in glob.glob(f"{ROOT}/Library/Audio/Tunings/*/VAD/*_speaker_*.austrip"):
+        d = plistlib.load(open(f, "rb"))
+        for strip in d["strips"]:
+            for e in list(strip["effects"]):
+                if e["unit"]["subtype"] != int.from_bytes(b"axtc", "big"):
+                    continue
+                if name.endswith("-gone"):
+                    strip["effects"].remove(e)
+                elif m := re.search("-p([0-9]+)$", name):
+                    b = bytearray(e["aupreset"]["data"])
+                    struct.pack_into(">f", b, 12 + 8 * int(m[1]) + 4, 0)
+                    e["aupreset"]["data"] = bytes(b)
+        plistlib.dump(d, open(f, "wb"), fmt=plistlib.FMT_BINARY)
+    say(f"variant {name}")
+
+
 def boot(n, gpu):
     gpu_env = app_const("GPU_ENV")
     # A phone at 80 %, not charging: without one iOS says "10% battery remaining" over everything.
@@ -421,7 +440,7 @@ class Speaker:
 
     def __init__(self, p):
         self.p, self.sock, self.frames, self.peak, self.volumes = p, None, 0, 0, []
-        self.last = array.array("h")  # the left channel's last second
+        self.last = array.array("h")  # the last second
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -438,7 +457,7 @@ class Speaker:
                         x = array.array("h", b[:len(b) // 2 * 2])
                         self.frames += len(x) // 2
                         self.peak = max(self.peak, max(x), -min(x))
-                        self.last = (self.last + x[::2])[-48000:]
+                        self.last = (self.last + x)[-96000:]
             except OSError:
                 pass
             time.sleep(0.5)
@@ -454,12 +473,13 @@ class Speaker:
         """How loud each tone of tones.wav comes at iOS's volume `v`, in dB below its level in the file."""
         self.volume(v)
         time.sleep(4)
-        x, out = self.last, []
-        for hz in TONES:
+        both, out = self.last, []
+        for side, hz in ((side, hz) for side in (0, 1) for hz in TONES):
+            x = both[side::2]
             w = [cmath.exp(-1j * math.tau * hz * i / 48000) for i in range(480)]  # each fits 480 samples
             a = abs(sum(sum(x[k::480]) * w[k] for k in range(480))) * 2 / max(len(x), 1) / 3276.7
-            out.append(f"{hz}: {20 * math.log10(max(a, 1e-6)):.1f}")
-        say(f"{name}: volume {v}, dB by Hz {', '.join(out)}")
+            out.append(f"{20 * math.log10(max(a, 1e-6)):.1f}")
+        say(f"{name}: volume {v}, dB from 100 to 12800 Hz: left {' '.join(out[:8])}, right {' '.join(out[8:])}; peak {max(map(abs, both), default=0)}")
 
     def heard(self, name):
         say(f"{name}: {self.frames / 48000:.1f} s of sound, peak {self.peak} of 32767, volumes from iOS {self.volumes}")
@@ -958,6 +978,7 @@ def main():
         # The GPU's own YCbCr textures (AndroiCamera.m) are tried in one of the two jobs.
         if os.environ.get("ANDROI_HZ") == "120":
             open(f"{ROOT}/private/var/db/androi-camera-nv12", "w").close()
+        variant()
         p = boot(n, gpu)
         if n == 1:
             profile("start", 60)

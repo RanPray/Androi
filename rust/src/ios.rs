@@ -686,8 +686,8 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
 }
 
 /// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
-/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). Only the
-/// first effect stays, a DC blocker as a rule and bypassed; iOS would switch the ones that follow its volume on again.
+/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). All
+/// effects are bypassed; iOS switches the ones that follow its volume on again, so what those do is taken out of their settings.
 fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let tunings = root.join("Library/Audio/Tunings");
     for model in std::fs::read_dir(&tunings)?.flatten() {
@@ -697,16 +697,35 @@ fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error
             let mut v = plist::Value::from_file(f.path())?;
             let mut changed = false;
             for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
-                let Some(effects) = strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()) else { continue };
-                changed |= effects.len() > 1;
-                effects.truncate(1);
-                let Some(e) = effects.first_mut().and_then(|e| e.as_dictionary_mut()) else { continue };
-                changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
+                for effect in strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()).into_iter().flatten() {
+                    let Some(e) = effect.as_dictionary_mut() else { continue };
+                    changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
+                    let Some(preset) = e.get_mut("aupreset").and_then(|p| p.as_dictionary_mut()) else { continue };
+                    if preset.get("subtype").and_then(plist::Value::as_unsigned_integer) != Some(u32::from_be_bytes(*b"vrq2") as u64) { continue; }
+                    if let Some(plist::Value::Data(d)) = preset.get_mut("data") { changed |= flat(d); }
+                }
             }
             if changed { v.to_file_binary(f.path())?; }
         }
     }
     Ok(())
+}
+
+/// The equalizer that follows the volume, without a gain and with its bands off at every volume. Its settings: scope, element and count,
+/// then as many pairs of a parameter and its f32, all big endian. Element n of scope 4 is the n-th volume.
+fn flat(data: &mut [u8]) -> bool {
+    let word = |d: &[u8], at: usize| d.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
+    let (mut at, mut changed) = (0, false);
+    while let (Some(scope), Some(count)) = (word(data, at), word(data, at + 8)) {
+        at += 12;
+        for _ in 0..count {
+            let Some(id) = word(data, at) else { return changed };
+            let to = match id { 0 => 0f32, 1000..=1007 => 1.0, _ => { at += 8; continue } };
+            if let Some(v) = data.get_mut(at + 4..at + 8).filter(|v| scope == 4 && **v != to.to_be_bytes()) { v.copy_from_slice(&to.to_be_bytes()); changed = true; }
+            at += 8;
+        }
+    }
+    changed
 }
 
 #[test]
@@ -722,8 +741,12 @@ fn the_speaker_has_no_tuning() {
         let effects = v.as_dictionary().unwrap()["strips"].as_array().unwrap()[0].as_dictionary().unwrap()["effects"].as_array().unwrap().clone();
         effects.iter().map(|e| e.as_dictionary().unwrap().get("bypass").and_then(plist::Value::as_signed_integer)).collect::<Vec<_>>()
     };
-    assert_eq!(bypass("n841_speaker_general.austrip"), [Some(1)]);
+    assert_eq!(bypass("n841_speaker_general.austrip"), [Some(1), Some(1)]);
     assert_eq!(bypass("n841_bottom_mic_general.austrip"), [Some(0), None]);
+    let settings = |gain: f32, off: f32| [0u32, 0, 1, 1, 0.5f32.to_bits(), 4, 1, 3, 0, gain.to_bits(), 1000, off.to_bits(), 2000, 7f32.to_bits()].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    let mut d = settings(-12.0, 0.0);
+    assert!(flat(&mut d) && d == settings(0.0, 1.0) && !flat(&mut d));
+    flat(&mut d[..21]);
     let _ = std::fs::remove_dir_all(&root);
 }
 
