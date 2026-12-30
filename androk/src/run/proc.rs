@@ -127,8 +127,8 @@ fn inject(path: &str, env: &mut Vec<CString>, root: &std::path::Path) {
     // Why YouTube loads for ever: tools/apptell tells the steps of its player. Goes away once that is known.
     if path.ends_with("/YouTube.app/YouTube") && root.join("usr/lib/androi-tell.dylib").exists() {
         insert(env, "/usr/lib/androi-tell.dylib");
-        // In CI: something writes to memory that YouTube gave back. libmalloc's guard ends the program at that very write.
-        if std::env::var("ANDROK_DUMP_FOR").is_ok_and(|v| v.contains("YouTube")) {
+        // In CI (phones have YouTube:12): something writes to memory that YouTube gave back. libmalloc's guard ends the program at that very write.
+        if std::env::var("ANDROK_DUMP_FOR").is_ok_and(|v| v.contains("YouTube:20")) {
             env.extend(["MallocProbGuard=1", "MallocProbGuardSampleRate=20", "MallocProbGuardMemoryBudgetInKB=250000", "MallocProbGuardDebug=1"].map(|e| CString::new(e).unwrap()));
         }
     }
