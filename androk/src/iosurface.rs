@@ -502,6 +502,9 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             if long(at) > size as u64 { return Err(BAD_ARGUMENT); }
             change_bulk(id_in(&inb[at + 0x10..]), Some(inb), long(at) as usize, long(at + 8))
         }
+        // iOS 27's IOSurfaceClientQueryTransactionList (surface, records, room, two more): none waits, three zeros. After iDroid
+        // (GPL-3.0). backboardd asks for each surface of a frame.
+        58 => held(*scalars.first().ok_or(BAD_ARGUMENT)? as u32).map(|_| vec![]).ok_or(BAD_ARGUMENT),
         5 | 12 | 17..=22 | 24 | 31 | 33 | 43 | 44 | 50 | 52 | 54 => Ok(vec![]),
         _ => Err(UNSUPPORTED),
     }
