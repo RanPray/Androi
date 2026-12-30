@@ -12,6 +12,8 @@ extern const char *_dyld_get_image_name(unsigned);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern char *strstr(const char *, const char *);
 extern int strcmp(const char *, const char *);
+extern int strncmp(const char *, const char *, unsigned long);
+extern char *strchr(const char *, int);
 extern id objc_getClass(const char *);
 extern SEL sel_registerName(const char *);
 extern id objc_msgSend(void);
@@ -26,7 +28,19 @@ static const char *text(id o) {
   return s ? s : "";
 }
 
-static const char *plain(const char *s) { return strstr(s, "://") ? "(has an address)" : s; }
+// The text without its addresses: what follows "://" up to the next blank or quote is left out.
+static const char *plain(const char *s) {
+  static __thread char out[400];
+  unsigned n = 0;
+  while (*s && n < sizeof out - 1) {
+    if (strncmp(s, "://", 3) == 0) {
+      while (*s && !strchr(" \"'<>\n", *s)) ++s;
+      out[n++] = '~';
+    } else if (*s) out[n++] = *s++;
+  }
+  out[n] = 0;
+  return out;
+}
 
 static int errors, messages;
 static const char *base;  // of the app: image 0 is this library, dyld put it in
@@ -119,7 +133,7 @@ static id error(id self, SEL s, id domain, long code, id info) {
   ++errors;
   char from[400];
   places(from, sizeof from);
-  dprintf(2, "app-tell: %llu ms error %.80s %ld from%s: %.250s\n", clock_gettime_nsec_np(8) / 1000000, text(domain), code, from, plain(text(info)));
+  dprintf(2, "app-tell: %llu ms error %.80s %ld from%s: %.380s\n", clock_gettime_nsec_np(8) / 1000000, text(domain), code, from, plain(text(info)));
   busy = 0;
   return e;
 }

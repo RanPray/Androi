@@ -169,9 +169,13 @@ draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has b
 
 **YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike), open.** The app gets its feed's
 data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
-services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. In all three logs no
-server of googlevideo.com is looked up and every thread is idle: it stops before it asks for the video. The phone's log now has the errors
-that YouTube and mediaplaybackd tell os_log (`ANDROK_OSLOG_FOR` in `ios.rs`, `stderr:` lines); read those next.
+services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. `tools/apptell`, a library
+that androk puts into YouTube alone (`proc.rs`, `inject`), tells the steps of its player (`app-tell:` lines). Phone log of 50466a7: Google says the
+video is playable, the player asks the video's server over QUIC, about 4 KB go out, nothing comes back, and after 60 s the player gives up
+(`hamplayer 6001`, never seen in CI). TCP works meanwhile. Now QUIC is refused to YouTube (`net.rs`, `refused`), and IP_DONTFRAG, which was only
+accepted, is set. Neither is proven on the phone. Why QUIC stops there is open.
+In CI the server itself asks YouTube to load again (first Short) or answers "This content isn't available" after 2.5 s of play: Google does not
+trust the machine or its address; that is another matter.
 YouTube 20.21.6 runs a check of its own before it asks for a video, iOSGuard: JavaScript (JSContext), the keychain, App Attest. Without
 devicecheckd App Attest only answers with an error (read from the code), and iDroid has none either: look at the keychain and the JavaScript.
 
