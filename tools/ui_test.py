@@ -421,7 +421,7 @@ class Speaker:
 
     def __init__(self, p):
         self.p, self.sock, self.frames, self.peak, self.volumes = p, None, 0, 0, []
-        self.last = array.array("h")  # the last second
+        self.last = array.array("f")  # the last second
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -435,9 +435,9 @@ class Speaker:
                     if len(b) == 8 and b[:4] == b"IDVL":
                         self.volumes.append(round(struct.unpack("<f", b[4:])[0], 3))
                     elif b[:4] != b"IDAU":
-                        x = array.array("h", b[:len(b) // 2 * 2])
+                        x = array.array("f", b)
                         self.frames += len(x) // 2
-                        self.peak = max(self.peak, max(x), -min(x))
+                        self.peak = max(self.peak, round(max(max(x), -min(x)) * 32767))
                         self.last = (self.last + x)[-96000:]
             except OSError:
                 pass
@@ -458,9 +458,9 @@ class Speaker:
         for side, hz in ((side, hz) for side in (0, 1) for hz in TONES):
             x = both[side::2]
             w = [cmath.exp(-1j * math.tau * hz * i / 48000) for i in range(480)]  # each fits 480 samples
-            a = abs(sum(sum(x[k::480]) * w[k] for k in range(480))) * 2 / max(len(x), 1) / 3276.7
+            a = abs(sum(sum(x[k::480]) * w[k] for k in range(480))) * 2 / max(len(x), 1) / 0.1
             out.append(f"{20 * math.log10(max(a, 1e-6)):.1f}")
-        say(f"{name}: volume {v}, dB from 100 to 12800 Hz: left {' '.join(out[:8])}, right {' '.join(out[8:])}; peak {max(map(abs, both), default=0)}")
+        say(f"{name}: volume {v}, dB from 100 to 12800 Hz: left {' '.join(out[:8])}, right {' '.join(out[8:])}; peak {round(max(map(abs, both), default=0) * 32767)}")
 
     def heard(self, name):
         say(f"{name}: {self.frames / 48000:.1f} s of sound, peak {self.peak} of 32767, volumes from iOS {self.volumes}")

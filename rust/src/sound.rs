@@ -1,7 +1,7 @@
 //! iOS's speaker on the phone's: the records androk passes on from /dev/androi-audio and
 //! /dev/androi-volume (androk/src/audio.rs), each after its u32 length. 16 bytes are the format
 //! ('IDAU', sample rate, channels, bits per sample), 8 are iOS's volume ('IDVL', f32), the rest
-//! are interleaved samples, played with AAudio. iOS's volume is the phone's media volume: a change
+//! are interleaved samples (floats), played with AAudio. iOS's volume is the phone's media volume: a change
 //! of either sets the other. iOS's microphone is the phone's, on only while iOS listens. After
 //! iDroid's AudioLink, VolumeLink and MicLink (GPL-3.0).
 
@@ -15,12 +15,12 @@ const SECOND: Duration = Duration::from_secs(1);
 /// ui_test.py's `tones`, once ios.rs, `plain_speaker` is done with iOS 18's settings.
 fn undone(volume: f32) -> f32 { 10f32.powf(57.15 / 20.0 * (1.0 - volume.clamp(0.0, 1.0).powf(0.34))) }
 
-/// The samples of 16 bits by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
+/// The samples by `gain`, or by as much as fits: the volume's news can come after the first samples at that volume.
 fn louder(pcm: &mut [u8], gain: f32) {
-    let of = |b: &[u8]| i16::from_le_bytes([b[0], b[1]]) as f32;
-    let peak = pcm.chunks_exact(2).map(|b| of(b).abs()).fold(1.0, f32::max);
-    let gain = gain.min(i16::MAX as f32 / peak);
-    for b in pcm.chunks_exact_mut(2) { let v = (of(b) * gain).round() as i16; b.copy_from_slice(&v.to_le_bytes()); }
+    let of = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+    let peak = pcm.chunks_exact(4).map(|b| of(b).abs()).fold(f32::MIN_POSITIVE, f32::max);
+    let gain = gain.min((1.0 / peak).max(1.0));
+    for b in pcm.chunks_exact_mut(4) { let v = of(b) * gain; b.copy_from_slice(&v.to_le_bytes()); }
 }
 
 #[test]
@@ -28,11 +28,11 @@ fn the_volume_counts_once() {
     for (volume, down) in [(1.0, 0.0), (0.75, -5.3), (0.5, -12.0), (0.25, -21.5), (0.1, -31.1f32)] {
         assert!((20.0 * undone(volume).log10() + down).abs() < 0.1, "{volume}");
     }
-    let of = |v: [i16; 3]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let of = |v: [f32; 3]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     let by = |v, gain| { let mut b = of(v); louder(&mut b, gain); b };
-    assert_eq!(by([100, -200, 0], 4.0), of([400, -800, 0]));
-    assert_eq!(by([100, i16::MIN, 0], 4.0), of([100, -32767, 0]));
-    assert_eq!(by([0, 0, 0], 700.0), of([0, 0, 0]));
+    assert_eq!(by([0.125, -0.25, 0.0], 4.0), of([0.5, -1.0, 0.0]));
+    assert_eq!(by([0.125, -0.5, 0.0], 4.0), of([0.25, -1.0, 0.0]));
+    assert_eq!(by([0.0; 3], 700.0), of([0.0; 3]));
 }
 
 /// Plays while iOS runs, connecting again when the audio server restarts. `undo`: iOS's step down for its volume is taken back.
@@ -63,10 +63,11 @@ pub fn play(path: PathBuf, undo: bool) {
             if c.read_exact(&mut buf).is_err() { break; }
             let v = |i: usize| u32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap());
             if buf.len() == 16 && buf.starts_with(b"IDAU") {
-                (format, out) = (Some((v(1), v(2))).filter(|f| v(3) == 16 && (1..=8).contains(&f.1)), None);
+                (format, out) = (Some((v(1), v(2))).filter(|f| v(3) == 32 && (1..=8).contains(&f.1)), None);
                 log::info!("audio: {} Hz, {} channels, {} bits", v(1), v(2), v(3));
             } else if buf.len() == 8 && buf.starts_with(b"IDVL") {
                 gain = undone(f32::from_bits(v(1)));
+                log::info!("audio: iOS's volume {:.2}, the phone's {:?}", f32::from_bits(v(1)), media_volume());
                 if let Some((step, max)) = media_volume() {
                     known = (f32::from_bits(v(1)).clamp(0.0, 1.0) * max as f32).round() as i32;
                     if known != step { set_media_volume(known); }
@@ -137,6 +138,8 @@ mod aaudio {
         pub fn AAudioStreamBuilder_setChannelCount(b: *mut c_void, c: i32);
         pub fn AAudioStreamBuilder_setFormat(b: *mut c_void, f: i32);
         pub fn AAudioStreamBuilder_setPerformanceMode(b: *mut c_void, m: i32);
+        pub fn AAudioStreamBuilder_setUsage(b: *mut c_void, u: i32);
+        pub fn AAudioStreamBuilder_setContentType(b: *mut c_void, c: i32);
         pub fn AAudioStreamBuilder_openStream(b: *mut c_void, s: *mut *mut c_void) -> i32;
         pub fn AAudioStreamBuilder_delete(b: *mut c_void) -> i32;
         pub fn AAudioStream_requestStart(s: *mut c_void) -> i32;
@@ -146,7 +149,7 @@ mod aaudio {
     }
 }
 
-/// An AAudio stream of 16-bit samples, out or in.
+/// An AAudio stream, floats out or 16-bit samples in.
 #[cfg(target_os = "android")]
 struct Stream(*mut std::ffi::c_void);
 #[cfg(target_os = "android")]
@@ -161,8 +164,15 @@ impl Stream {
             AAudioStreamBuilder_setDirection(b, direction);
             AAudioStreamBuilder_setSampleRate(b, rate as i32);
             AAudioStreamBuilder_setChannelCount(b, ch as i32);
-            AAudioStreamBuilder_setFormat(b, 1); // AAUDIO_FORMAT_PCM_I16
-            AAudioStreamBuilder_setPerformanceMode(b, 12); // AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+            if direction == 0 {
+                // As music apps play: low latency can pass by the phone's own sound effects (Dolby), and so may sound of no told use.
+                AAudioStreamBuilder_setFormat(b, 2); // AAUDIO_FORMAT_PCM_FLOAT
+                AAudioStreamBuilder_setUsage(b, 1); // AAUDIO_USAGE_MEDIA
+                AAudioStreamBuilder_setContentType(b, 2); // AAUDIO_CONTENT_TYPE_MUSIC
+            } else {
+                AAudioStreamBuilder_setFormat(b, 1); // AAUDIO_FORMAT_PCM_I16
+                AAudioStreamBuilder_setPerformanceMode(b, 12); // AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+            }
             let mut s = std::ptr::null_mut();
             let r = AAudioStreamBuilder_openStream(b, &mut s);
             AAudioStreamBuilder_delete(b);
@@ -179,7 +189,7 @@ impl Out {
     fn open(rate: u32, ch: u32) -> Option<Out> { Stream::open(0, rate, ch).map(Out) }
     /// Blocks until the phone takes the samples (at most 100 ms), which paces the reads. False: the stream is over.
     fn write(&self, pcm: &[u8], ch: u32) -> bool {
-        unsafe { aaudio::AAudioStream_write(self.0.0, pcm.as_ptr() as _, (pcm.len() / (2 * ch as usize)) as i32, 100_000_000) >= 0 }
+        unsafe { aaudio::AAudioStream_write(self.0.0, pcm.as_ptr() as _, (pcm.len() / (4 * ch as usize)) as i32, 100_000_000) >= 0 }
     }
 }
 
