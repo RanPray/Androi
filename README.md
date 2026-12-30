@@ -20,6 +20,14 @@ To add an app, put its IPA into the GitHub release with the tag `store` (not int
 }
 ```
 
+The store shows a text in iOS's language where the list has it, else the plain one. An app, a version and a notice may carry:
+
+```json
+"translations": { "id": { "subtitle": "Satu baris", "localizedDescription": "Apa ini" }, "ja": { "subtitle": "一行" } }
+```
+
+(`title` and `caption` for a notice.) Codes: en, id, ms, de, es, fr, it, pt-BR, ru, tr, vi, ja, ko, zh-Hans, zh-Hant.
+
 The newest version stands first. A notice goes into `news`: `{ "title": "", "caption": "", "date": "2026-12-30", "imageURL": "", "url": "" }`.
 
 Only apps that may be passed on: your own, open source, or with their maker's permission.
