@@ -191,7 +191,8 @@ subpass and barriers there, not measured. No log of that phone: if it runs on Qu
 
 **Brightness**: iOS's slider dims iOS's own window (`IosActivity`), not Android's setting. CoreBrightness only tells where the slider is to a service
 `AppleARMBacklight` under the tree's `backlight` node (`iokit.rs`, after iDroid); the position goes over the panel socket as `IDSR` 6. The app follows it
-only after a finger was on iOS's screen, so a start does not change the phone's brightness.
+only after a finger was on iOS's screen, so a start does not change the phone's brightness. Build 6655692 cannot start iOS 18: CoreBrightness
+(`DisplayCreateWithCapabilitiesAndID`) read three currents of the LCD's calibration that iDroid's list does not have, and backboardd ended.
 
 **Events** (`androk/src/run/kevent.rs`): one thread per program looks at all its queues at each wake, holding the lock every kevent call
 needs; on a Poco F7 SpringBoard's took 15 to 21 % of a CPU. So `look` asks poll once for all, forgets workloops that wait for nothing, and a change to

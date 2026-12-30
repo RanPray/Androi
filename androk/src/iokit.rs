@@ -328,7 +328,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
             ("IODisplayParameters", dict(&[("brightness", level(0, 0x10000, 0x8000)), ("BrightnessMilliNits", level(milli(least), milli(most), milli(mid))),
                 ("BrightnessMicroAmps", level(0, milli(amps), milli(amp)))])),
             ("backlight-calibration-parameters", dict(&[("lMaxProduct", num(most)), ("lMidProduct", num(mid)), ("lMinProduct", num(least)),
-                ("lMaxPanel", num(most)), ("lMidPanel", num(mid)), ("lMinPanel", num(least)), ("milliAmps2NitsScaleFactor", num(1 << 16))]))]);
+                ("lMaxPanel", num(most)), ("lMidPanel", num(mid)), ("lMinPanel", num(least)), ("milliAmps2NitsScaleFactor", num(1 << 16)),
+                // iOS 18 asks an LCD for these without a look whether they are there: backboardd ended at each start.
+                ("current-for-max-backlight", num(amps)), ("current-for-mid-backlight", num(amp)), ("hardware-max-current-limit", num(amps))]))]);
         b.add("AppleARMBacklight", "AppleARMBacklight", &["AppleARMBacklight", "IOService", "IORegistryEntry", "OSObject"], 1, props, Some(l));
     }
     // The framebuffer service sits on the display pipe, where IOMobileFramebuffer looks for it.
