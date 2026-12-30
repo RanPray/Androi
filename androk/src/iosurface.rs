@@ -103,11 +103,39 @@ fn rows(w: u64, h: u64, ew: u64, eh: u64, bytes: u64, known: bool, by: u64, lead
     (lead <= *size && min <= *size - lead).then_some(extent)
 }
 
+/// Apple's losslessly compressed formats as their linear ones, for nothing here compresses: every reader and writer then
+/// agrees on the linear surface. The sizes that came with them are those of compressed tiles, so they go. Another '&'
+/// format stays, and is refused. From iDroid's kernel/iosurface.cpp (compress_normalize).
+fn linear(p: &mut Props) {
+    let one = |w: u64, h: u64, bpe: u16| Plane { w, h, bpe, ew: 1, eh: 1, ..Plane::default() };
+    let (fmt, bpe) = match p.fmt {
+        0x2642_4741 => (0x4247_5241, 4), // &BGA -> BGRA
+        0x2652_6841 => (0x5247_6841, 8), // &RhA -> RGhA
+        0x2677_3372 => (0x7733_3072, 4), // &w3r -> w30r
+        0x2632_3068 => (0x3243_3068, 4), // &20h -> 2C0h
+        0x2662_3338 => (0x6233_6138, 0), // &b38 -> b3a8: colours, then alpha
+        _ => return,
+    };
+    if p.nplanes > 0 {
+        if p.w == 0 { p.w = p.planes[0].w; }
+        if p.h == 0 { p.h = p.planes[0].h; }
+    }
+    p.planes = Default::default();
+    p.nplanes = 0;
+    if bpe == 0 {
+        p.nplanes = 2;
+        p.planes[0] = one(p.w, p.h, 4);
+        p.planes[1] = one(p.w, p.h, 1);
+    }
+    (p.fmt, p.bpe, p.ew, p.eh, p.offset, p.bpr, p.alloc) = (fmt, bpe, 1, 1, 0, 0, 0);
+}
+
 /// Works out strides, plane offsets and the size the creator left out, with rows as the GPU host's
 /// linear images want them where the creator's numbers allow it. False for a layout that does not
-/// hold. shortcut: no compressed ('&') formats; CoreVideo is not told of a host alignment over 64
+/// hold. shortcut: CoreVideo is not told of a host alignment over 64
 /// (iDroid's corevideo_minimum_alignment), so such a host copies its buffers.
 pub fn layout(p: &mut Props) -> bool {
+    linear(p);
     let mut wide = *p;
     let host = crate::gpu::row_alignment();
     if host > 64 && layout_by(&mut wide, host) { *p = wide; return true; }
@@ -593,6 +621,21 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What YouTube asks for before an HDR picture: compressed tiles of 16x16, served as linear rows.
+    #[test]
+    fn a_compressed_surface_is_a_linear_one() {
+        let mut p = Props { w: 1088, h: 1152, fmt: 0x2652_6841, alloc: 1_976_384, bpr: 17408, nplanes: 1, ..Props::default() };
+        p.planes[0] = Plane { w: 1088, h: 1152, bpe: 2048, ew: 16, eh: 16, bpr: 139_264, ..Plane::default() };
+        assert!(layout(&mut p));
+        assert_eq!((p.fmt, p.nplanes, p.bpe, p.bpr), (0x5247_6841, 0, 8, 1088 * 8));
+        assert!(p.alloc >= 1088 * 8 * 1152);
+        let mut two = Props { w: 64, h: 32, fmt: 0x2662_3338, ..Props::default() };
+        assert!(layout(&mut two));
+        assert_eq!((two.fmt, two.nplanes, two.planes[0].bpr, two.planes[1].bpr), (0x6233_6138, 2, 256, 64));
+        assert!(two.planes[1].offset >= 256 * 32);
+        assert!(!layout(&mut Props { w: 64, h: 32, fmt: 0x2634_3230, ..Props::default() }));
+    }
 
     #[test]
     fn bgra_layout() {

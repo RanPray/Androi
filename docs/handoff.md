@@ -593,6 +593,14 @@ smoothly on the same phones. No phone has tried any of this yet.
   reclaim ring (4c00901; androk has none), reads into protected memory (b3989e0; only memory mapped twice is held, and briefly).
 - Open: YouTube's memory faults on the 8300, and what the 8 GB phone's swap and restarting widgets cost.
 
+- **YouTube's HDR surfaces were refused.** zammm's log of build 869fd47 has 282 refused IOSurfaces of the format `&RhA`
+  (Apple's losslessly compressed RGBA half float), all in three YouTube processes, and each of the three then crashed: one
+  through a null pointer, two in malloc on a broken block. iDroid serves those formats as linear ones; `iosurface::linear`
+  now does too. Whether that was the cause is not proven: a fourth YouTube crash (pid 3212) had no refusal before it, and
+  the test video of CI is not HDR.
+- The `mali_gralloc: ... invalid write locks` lines of that phone come from Android's own codec. Our decoder reads stride,
+  slice height and crop from the output format and was right in every size logged there.
+
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 
 None of it is confirmed on that phone: ask for a try of each with a new build, and Share logs at once.
