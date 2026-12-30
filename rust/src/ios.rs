@@ -686,8 +686,8 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
 }
 
 /// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
-/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). Bypassed, the sound
-/// comes as the apps make it.
+/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more (sound.rs). Only the
+/// first effect stays, a DC blocker as a rule and bypassed; iOS would switch the ones that follow its volume on again.
 fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let tunings = root.join("Library/Audio/Tunings");
     for model in std::fs::read_dir(&tunings)?.flatten() {
@@ -697,10 +697,11 @@ fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error
             let mut v = plist::Value::from_file(f.path())?;
             let mut changed = false;
             for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
-                for effect in strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()).into_iter().flatten() {
-                    let Some(e) = effect.as_dictionary_mut() else { continue };
-                    changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
-                }
+                let Some(effects) = strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()) else { continue };
+                changed |= effects.len() > 1;
+                effects.truncate(1);
+                let Some(e) = effects.first_mut().and_then(|e| e.as_dictionary_mut()) else { continue };
+                changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
             }
             if changed { v.to_file_binary(f.path())?; }
         }
@@ -716,8 +717,13 @@ fn the_speaker_has_no_tuning() {
     let strip = "<plist version=\"1.0\"><dict><key>strips</key><array><dict><key>effects</key><array><dict><key>bypass</key><integer>0</integer></dict><dict/></array></dict></array></dict></plist>";
     for f in ["n841_speaker_general.austrip", "n841_bottom_mic_general.austrip"] { std::fs::write(vad.join(f), strip).unwrap(); }
     plain_speaker(&root).unwrap();
-    let on = |f: &str| format!("{:?}", plist::Value::from_file(vad.join(f)).unwrap()).matches("Integer(1)").count();
-    assert_eq!((on("n841_speaker_general.austrip"), on("n841_bottom_mic_general.austrip")), (2, 0));
+    let bypass = |f: &str| {
+        let v = plist::Value::from_file(vad.join(f)).unwrap();
+        let effects = v.as_dictionary().unwrap()["strips"].as_array().unwrap()[0].as_dictionary().unwrap()["effects"].as_array().unwrap().clone();
+        effects.iter().map(|e| e.as_dictionary().unwrap().get("bypass").and_then(plist::Value::as_signed_integer)).collect::<Vec<_>>()
+    };
+    assert_eq!(bypass("n841_speaker_general.austrip"), [Some(1)]);
+    assert_eq!(bypass("n841_bottom_mic_general.austrip"), [Some(0), None]);
     let _ = std::fs::remove_dir_all(&root);
 }
 
