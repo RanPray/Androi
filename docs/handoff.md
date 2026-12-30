@@ -629,6 +629,13 @@ smoothly on the same phones. No phone has tried any of this yet.
 - The CI's phone never got "crowded" (`jetsam.rs`): matrix `"crowded":1` (`ANDROK_CROWDED`) makes it so. In run lag2 the watchdog ended
   Camera as its video viewer was left, and in 52775740042's `ui-mali2` too, 2 of 7 runs, with CPU to spare: a hang. The dumps
   were empty as runningboardd stops a program (SIGSTOP) before it ends it; `sys.rs` continues it for the dump now.
+  **Found** in run 52778417514 (`ui-cam3`): SwiftUI's `MovableLock`. A thread that draws calls the main thread over
+  (`_MovableLockSyncMain`) with `pthread_cond_signal_thread_np`, which leaves the condition variable's U as it is; a main thread that had
+  read U and did not sleep yet never heard it, and both waited for good. `tell_waiter` (`run/sys.rs`) moves U first, as iDroid does. Any
+  SwiftUI screen could hang so; whether it was behind the endings of Instagram, TikTok and Photos on zammm's phone is not proven.
+- The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
+- Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
+  9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
 - Open: YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026

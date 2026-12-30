@@ -1872,7 +1872,11 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             Err(4) // EINTR: libpthread takes it for a wakeup and settles the sequence words itself
         }
         // cvsignal and cvbroad wake every waiter: a spurious wakeup is allowed, a lost one is not.
-        303 | 304 => { unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) }; ok(0) }
+        303 | 304 => {
+            if n == 304 && a[3] != 0 { tell_waiter(unsafe { &*(cv_useq(a[0]) as *const std::sync::atomic::AtomicU32) }, a[1] as u32, a[2] as u32); }
+            unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) };
+            ok(0)
+        }
         312 => ok(0), // cvclrprepost
         // mach_eventlink_signal, _wait_until, _signal_wait_until: the count in the low 56 bits, a kern_return_t above.
         496 => ok(ipc::eventlink_signal(a[0] as u32) << 56),
@@ -1948,6 +1952,17 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
 fn cv_useq(cv: u64) -> *mut u32 {
     let bits = unsafe { ((cv + 12) as *const u32).read_unaligned() };
     (cv + if (bits >> 29) & 1 != 0 { 24 } else { 32 }) as *mut u32
+}
+
+/// A signal to one thread (pthread_cond_signal_thread_np: SwiftUI's lock between the main thread and the one that draws) comes
+/// with U as it was, unlike the others. A waiter that had read U and did not sleep yet missed it, and both threads waited for good:
+/// Camera did not leave its video and iOS's watchdog ended it. U goes on to the signaller's L first. After iDroid's bsd.cpp (GPL-3.0).
+fn tell_waiter(u: &std::sync::atomic::AtomicU32, l: u32, mut seen: u32) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let limit = l & !0xff;
+    while (limit.wrapping_sub(seen) as i32) > 0 {
+        match u.compare_exchange(seen, limit, SeqCst, SeqCst) { Ok(_) => return, Err(now) => seen = now }
+    }
 }
 
 /// Waiters per unfair-lock address in this process.
@@ -2284,6 +2299,15 @@ mod xattr_tests {
 
 #[cfg(test)]
 mod call_tests {
+    #[test]
+    fn a_signal_to_one_thread_is_seen_by_one_not_asleep_yet() {
+        let after = |u: u32, l: u32, seen: u32| { let u = u.into(); super::tell_waiter(&u, l, seen); u.into_inner() };
+        assert_eq!(after(0x100, 0x203, 0x100), 0x200); // was left as it was: the waiter slept on it for good
+        assert_eq!(after(0x200, 0x303, 0x100), 0x300); // another signal came between
+        assert_eq!(after(0x400, 0x303, 0x100), 0x400); // never back
+        assert_eq!(after(0xffff_ff00, 0x103, 0xffff_ff00), 0x100); // round the end
+    }
+
     #[test]
     fn a_thread_that_waits_for_a_lock_stands_still() {
         let took = |option: u64, time: u64| { let t = std::time::Instant::now(); super::mach(61, [0, option, time, 0, 0, 0, 0, 0]); t.elapsed().as_micros() };
