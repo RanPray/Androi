@@ -38,6 +38,8 @@ const MATRIX: usize = 58;
 const STATE2: u64 = 0x2000;
 /// androk's own word at the state page's end: set once the GPU works on the surface in place, so CPU locks go to the host.
 const ST_ON_GPU: u64 = STATE - 8;
+/// How many write to it since before the GPU knew it (write_begins).
+const ST_UNTOLD: u64 = STATE - 16;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 #[repr(C)]
@@ -374,8 +376,21 @@ pub fn gpu_pages(id: u32, base: u64, length: u64) -> Option<(u64, u64)> {
     if s.at < RAM || base != s.at + STATE || length > s.len - STATE { return None; }
     s.refs += 1;
     s.on_gpu = true;
-    word(s, ST_ON_GPU).store(1, Release);
+    word(s, ST_ON_GPU).store(1, SeqCst);
     Some((s.at + STATE - RAM, s.len - STATE))
+}
+
+/// A CPU begins to write the surface: true where the GPU works on it, which is to be told. Where it does not yet, the end tells
+/// it (write_ends): a GPU without the phone's memory (Mali) may copy the pages in the middle of the write, and a photo stayed green.
+fn write_begins(s: &Surf) -> bool {
+    word(s, ST_UNTOLD).fetch_add(1, SeqCst);
+    let told = word(s, ST_ON_GPU).load(SeqCst) != 0;
+    if told { word(s, ST_UNTOLD).fetch_sub(1, SeqCst); }
+    told
+}
+/// The write is done: whether the GPU came to know the surface meanwhile, and is to read it again.
+fn write_ends(s: &Surf) -> bool {
+    word(s, ST_UNTOLD).fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() && word(s, ST_ON_GPU).load(SeqCst) != 0
 }
 
 /// Its layout and pixels' address, for the display (None: no such surface), holding what the GPU drew.
@@ -387,12 +402,15 @@ pub fn pixels(id: u32) -> Option<(Props, u64)> {
 
 /// As `pixels`, to write to them: `written` once that is done.
 pub fn pixels_mut(id: u32) -> Option<(Props, u64)> {
-    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, s.on_gpu) };
+    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, write_begins(s)) };
     if on_gpu { crate::gpu::surface_lock(id, false); }
     Some((p, at))
 }
 /// Whoever keeps a copy by the seed takes a new one.
-pub fn written(id: u32) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { word(s, ST_SEED).fetch_add(1, AcqRel); } }
+pub fn written(id: u32) {
+    let late = { let _g = table().lock.lock(); find(table(), id).is_some_and(|s| { word(s, ST_SEED).fetch_add(1, AcqRel); write_ends(s) }) };
+    if late { crate::gpu::surface_lock(id, false); }
+}
 
 /// The surface's values: a dictionary in one arena block (u32 length, then OSSerializeBinary).
 fn values(s: &Surf) -> Vec<(String, V)> {
@@ -524,7 +542,12 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
             let Some(s) = held(id) else { return NOT_FOUND };
             let read_only = p[1] & 1 != 0;
             // What the GPU drew is in the pixels once the lock is given, and it reads what is written under one.
-            if index == 2 && word(s, ST_ON_GPU).load(Acquire) != 0 { crate::gpu::surface_lock(id, read_only); }
+            let tell = match (index, read_only) {
+                (2, false) => write_begins(s),
+                (2, true) => word(s, ST_ON_GPU).load(Acquire) != 0,
+                (_, w) => !w && write_ends(s),
+            };
+            if tell { crate::gpu::surface_lock(id, read_only); }
             let w = word(s, ST_SEED);
             let seed = if index == 3 && !read_only { w.fetch_add(1, AcqRel) + 1 } else { w.load(Acquire) };
             if p[2] != 0 { unsafe { *(p[2] as *mut u32) = seed }; }
@@ -637,6 +660,24 @@ mod tests {
         }
         assert_eq!((trap(8, &[id as u64, 0, 0]), at(MATRIX), at(101)), (0, 0, 7));
         assert_eq!((trap(5, &[id as u64, 0, 0]), trap(5, &[id as u64, 0, 0])), (0, NOT_FOUND));
+    }
+
+    #[test]
+    fn a_write_begun_before_the_gpu_knew_the_surface_is_told_at_its_end() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut p = Props { w: 8, h: 8, fmt: 0x4247_5241, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        let s = held(id).unwrap();
+        // The GPU never comes; then in the middle of the first of two writes; then it is there before.
+        assert_eq!((write_begins(s), write_ends(s)), (false, false));
+        assert_eq!((write_begins(s), write_begins(s)), (false, false));
+        word(s, ST_ON_GPU).store(1, SeqCst);
+        assert_eq!((write_ends(s), write_ends(s)), (true, true));
+        assert_eq!((write_begins(s), write_ends(s)), (true, false));
+        word(s, ST_ON_GPU).store(0, SeqCst);
+        trap(5, &[id as u64, 0, 0]);
     }
 
     /// Needs the GPU's host (tools/gpu-linux): ANDROI_GPU=<its socket> cargo test --release -- --ignored
