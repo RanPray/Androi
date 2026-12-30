@@ -401,14 +401,19 @@ fn refresh(s: &mut State, kqs: &[i64]) {
                 }
             }
         };
-        if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents); }
+        if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents, p.revents & libc::POLLERR != 0 && datagram(k.ev.ident as i32)); }
         told |= k.ev.filter == VNODE && p.revents != 0;
     }
     if told { news(s); }
 }
-/// A socket's state from what poll says of it.
-fn come_to(r: i16) -> u32 {
-    if r & (libc::POLLHUP | libc::POLLERR) != 0 { return DISCONNECTED | READ_CLOSED | WRITE_CLOSED; }
+fn datagram(fd: i32) -> bool {
+    let (mut kind, mut len) = (0i32, 4u32);
+    unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, &mut kind as *mut i32 as _, &mut len) == 0 && kind == libc::SOCK_DGRAM }
+}
+/// A socket's state from what poll says of it. An error is no end for a datagram socket: a closed port is told once and the next
+/// datagram comes as ever. Taken for the end, Network.framework gave up the connection (QUIC) for good. After iDroid (GPL-3.0).
+fn come_to(r: i16, datagram: bool) -> u32 {
+    if r & if datagram { libc::POLLHUP } else { libc::POLLHUP | libc::POLLERR } != 0 { return DISCONNECTED | READ_CLOSED | WRITE_CLOSED; }
     (if r & libc::POLLOUT != 0 { CONNECTED } else { 0 }) | if r & libc::POLLRDHUP != 0 { READ_CLOSED } else { 0 }
 }
 /// Whether the process a PROC knote watches has exited (refresh asked its pidfd).
@@ -1290,6 +1295,19 @@ mod workloop_tests {
         drop(b);
         assert_eq!(got(&mut s), [(READ, 1), (WRITE, 0)]);
         a.flush().unwrap();
+    }
+
+    #[test]
+    fn a_closed_port_does_not_end_a_datagram_socket() {
+        let to = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed again
+        let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        a.connect(to).unwrap();
+        a.send(b"x").unwrap();
+        use std::os::fd::AsRawFd;
+        let mut p = libc::pollfd { fd: a.as_raw_fd(), events: libc::POLLIN | libc::POLLOUT, revents: 0 };
+        for _ in 0..100 { unsafe { libc::poll(&mut p, 1, 0) }; if p.revents & libc::POLLERR != 0 { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(p.revents & libc::POLLERR != 0 && datagram(p.fd));
+        assert_eq!((come_to(p.revents, true), come_to(p.revents, false)), (CONNECTED, DISCONNECTED | READ_CLOSED | WRITE_CLOSED));
     }
 
     #[test]

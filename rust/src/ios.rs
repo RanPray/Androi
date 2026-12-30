@@ -492,7 +492,7 @@ const GPU_ONLY: &str = "cameracaptured,com.apple.WebKit.GPU";
 
 /// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
 /// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
-const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1";
+const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1;CA_DISPLAY_EDR_HEADROOM=1.0;CA_DISABLE_HDR_DISPLAY_COMPENSATION=1";
 
 /// iOS 27 as well. CoreAnimation draws what asks for no rate of its own at 60 a second on an iPhone with ProMotion
 /// (CAPrefers60HzAPT), so a frame that is late costs two refreshes; 2 turns that off, as on the iPhone XR that iOS 18 is.
