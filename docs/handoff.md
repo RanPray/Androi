@@ -658,6 +658,11 @@ smoothly on the same phones. No phone has tried any of this yet.
   swapped the same surface twice in a row; the app's view reads the first one's pages, which waits for the next frame posted into the surface,
   which waits for the second swap's signal, which was queued behind the read. Those signals now go before or during it (`Queue::repeated`). Only
   where the app's view shows the picture (no Vulkan layer, CI): both Dimensity logs have "copied", so their short standstills are another fault.
+- aa95cbe: iOS 27.3 went through three times (run 52804308513), iOS 18 in ui-plain, ui-mali and ui-crowded (52811503328). A dispatch of build.yml
+  without `do` skips the ui jobs and is green all the same.
+- **Open, wrong pictures in CI at last**: with `"hide":"incoherent"` (memory as on Mali) a video's picture in Photos is now and then magenta with
+  stripes, what looks like the memory's old content (52811503328: ui-crowded `vthumb1`, ui-mali `vlook2`; before it 52781899925: ui-cam3 `vthumb5`),
+  and in ui-mali the Calendar widget turned black and stayed so. ui-plain has none. It may be zammm's green pictures; not proven.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
