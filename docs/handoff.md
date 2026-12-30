@@ -169,7 +169,9 @@ draws with OpenGL ES. GL over Metal stays black there; no open IPA with it has b
 
 **YouTube loads for ever (iOS 18, Adreno 710 on Qualcomm's driver, build 39f1fae; the Mali log is alike), open.** The app gets its feed's
 data and thumbnails and does not crash; its first GPU pipelines block it for 10.5 s (`method 0x107 took 10487 ms`). Its unanswered messages go to
-services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause.
+services of `disabled-daemons.txt`, but SpringBoard and Settings wait for the same ones, so they need not be the cause. In all three logs no
+server of googlevideo.com is looked up and every thread is idle: it stops before it asks for the video. The phone's log now has the errors
+that YouTube and mediaplaybackd tell os_log (`ANDROK_OSLOG_FOR` in `ios.rs`, `stderr:` lines); read those next.
 
 **iOS 27.3: a dark notch in the middle of an icon's edge while the Home Screen scrolls (tester's video), open.** It moves between icons and edges
 and goes when the icon rests; the dark trails in Settings (Mali-G615) may be the same.

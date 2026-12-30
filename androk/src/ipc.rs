@@ -2139,7 +2139,9 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let w = match flavor {
                 1 => vec![ncpu, ncpu, mm, 0x0100_000c, crate::identity::cpu_subtype(), 0, ncpu, ncpu, ncpu, ncpu, mem as u32, (mem >> 32) as u32],
                 3 => vec![1, 1],
-                5 => vec![31, 47, 31, 0, 4, 63, 80, 127],
+                // kernel, system, server, user, depress, idle, min, max. After iDroid (GPL-3.0): with a user priority of 0,
+                // sched_get_priority_min is negative, and threads made with it are refused.
+                5 => vec![80, 80, 64, 31, 0, 0, 0, 79],
                 11 => vec![0],
                 12 => vec![0x0100_000c, crate::identity::cpu_subtype()],
                 _ => { log(&format!("androk: host_info flavor {flavor} refused")); vec![] }

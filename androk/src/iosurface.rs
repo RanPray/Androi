@@ -518,7 +518,9 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
             collect();
             0
         }
-        8 => 0, // remove bridged values
+        // Remove bridged values: the matrix, primaries and transfer function. After iDroid (GPL-3.0): with a stale one in a
+        // surface used again, CoreVideo does not write the new picture's, and WebKit's video fails with -12743.
+        8 => change_bulk(id, None, bulk_place().1, 0xe0).err().unwrap_or(0),
         9 => change_bulk(id, None, bulk_place().1, p[1]).err().unwrap_or(0), // remove bulk attachments
         _ => UNSUPPORTED,
     }
@@ -590,6 +592,7 @@ mod tests {
             method(27, &[], &arg, &mut []).unwrap();
             assert_eq!(at(MATRIX), kept);
         }
+        assert_eq!((trap(8, &[id as u64, 0, 0]), at(MATRIX), at(101)), (0, 0, 7));
         assert_eq!((trap(5, &[id as u64, 0, 0]), trap(5, &[id as u64, 0, 0])), (0, NOT_FOUND));
     }
 
