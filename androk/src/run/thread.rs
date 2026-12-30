@@ -337,10 +337,11 @@ pub fn nice_reset(program: &str, kind: u32) {
 }
 /// Work nobody waits for that keeps whole CPUs busy after a start of iOS 27: 80 % each on the Poco F7, while backboardd's
 /// threads stood in line for a CPU and the screen got half its frames. Last in the line was not enough.
+/// Not iconservicesagent: SpringBoard and the widgets waited up to 83 s for its icons on a Dimensity 8350, and it keeps what it drew.
 fn aside(program: &str) -> bool {
     let name = program.rsplit('/').next().unwrap_or("");
     // The last two unpack Siri's downloads and build its suggestions: 90 % of a CPU each on a Galaxy A36.
-    matches!(name, "BackgroundShortcutRunner" | "iconservicesagent" | "STExtractionService" | "IntelligencePlatformComputeService"
+    matches!(name, "BackgroundShortcutRunner" | "STExtractionService" | "IntelligencePlatformComputeService"
         // These learn habits, plan background work and index: 100 % of a CPU together on the Poco F7 with iOS 27.
         | "dasd" | "duetexpertd" | "linkd" | "searchpartyd" | "triald" | "biomed") || program.contains(".appex/") && name.contains("Widget") && !wallpaper(name)
 }
@@ -758,7 +759,7 @@ mod tests {
     }
     #[test]
     fn the_slow_cores_are_for_work_nobody_waits_for() {
-        for (p, is) in [("/System/Library/CoreServices/iconservicesagent", true), ("/x/STExtractionService.xpc/STExtractionService", true), ("/private/var/x/Stocks.app/PlugIns/StocksWidget.appex/StocksWidget", true),
+        for (p, is) in [("/System/Library/CoreServices/iconservicesagent", false), ("/x/STExtractionService.xpc/STExtractionService", true), ("/private/var/x/Stocks.app/PlugIns/StocksWidget.appex/StocksWidget", true),
             ("/System/Library/CoreServices/SpringBoard.app/SpringBoard", false), ("/x/WebContentExtension.appex/com.apple.WebKit.WebContent", false)] {
             assert_eq!(super::aside(p), is, "{p}");
         }

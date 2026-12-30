@@ -426,12 +426,9 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
 }
 
 /// Off in iOS 27 as well (iDroid's list, GPL-3.0), though kept-daemons.txt may name them: PerfPowerServices took a whole CPU on
-/// the Poco F7 all the time; cloudd ends without a volume that has data protection, fileindexerd without
-/// APFS's own calls, each again and again; promotedcontentd, for advertisements, has an instruction that only Apple's CPUs know; the others serve Apple Intelligence, the watch and the cellular network.
-const OFF_27: [&str; 27] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
-    "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
-    "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
-    "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
+/// the Poco F7 all the time; cloudd ends without a volume that has data protection, again and again; promotedcontentd, for
+/// advertisements, has an instruction that only Apple's CPUs know.
+const OFF_27: [&str; 3] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd"];
 
 /// How many jobs start on demand now and did not before.
 fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
