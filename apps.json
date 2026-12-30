@@ -2,5 +2,268 @@
   "name": "Androi Store",
   "identifier": "com.androi.store.server",
   "apps": [],
-  "news": []
+  "news": [
+    {
+      "title": "Merry Christmas and a Happy New Year!",
+      "caption": "Thank you for using Androi, and for every report and test this year.",
+      "date": "2026-12-30",
+      "tintColor": "6B2A1E",
+      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/christmas.jpg",
+      "translations": {
+        "id": {
+          "title": "Selamat Natal dan Tahun Baru!",
+          "caption": "Makasih udah pakai Androi, juga buat semua laporan dan tes tahun ini."
+        },
+        "ms": {
+          "title": "Selamat Hari Krismas dan Tahun Baharu!",
+          "caption": "Terima kasih kerana menggunakan Androi, dan atas semua laporan serta ujian tahun ini."
+        },
+        "de": {
+          "title": "Frohe Weihnachten und ein gutes neues Jahr!",
+          "caption": "Danke, dass du Androi nutzt, und für jeden Bericht und Test in diesem Jahr."
+        },
+        "es": {
+          "title": "¡Feliz Navidad y próspero Año Nuevo!",
+          "caption": "Gracias por usar Androi y por cada informe y prueba de este año."
+        },
+        "fr": {
+          "title": "Joyeux Noël et bonne année !",
+          "caption": "Merci d’utiliser Androi, et pour chaque rapport et chaque test de cette année."
+        },
+        "it": {
+          "title": "Buon Natale e felice anno nuovo!",
+          "caption": "Grazie per aver usato Androi e per ogni segnalazione e prova di quest’anno."
+        },
+        "pt-BR": {
+          "title": "Feliz Natal e um ótimo Ano Novo!",
+          "caption": "Obrigado por usar o Androi e por cada relato e teste deste ano."
+        },
+        "ru": {
+          "title": "С Рождеством и Новым годом!",
+          "caption": "Спасибо, что пользуетесь Androi, и за все отчёты и проверки в этом году."
+        },
+        "tr": {
+          "title": "Mutlu Noeller ve mutlu yıllar!",
+          "caption": "Androi’yi kullandığınız, bu yılki her bildirim ve test için teşekkürler."
+        },
+        "vi": {
+          "title": "Giáng sinh vui vẻ và Chúc mừng năm mới!",
+          "caption": "Cảm ơn bạn đã dùng Androi, và cảm ơn mọi báo cáo, thử nghiệm trong năm nay."
+        },
+        "ja": {
+          "title": "メリークリスマス、そしてよいお年を！",
+          "caption": "Androiのご利用と、今年のたくさんの報告やテストに感謝します。"
+        },
+        "ko": {
+          "title": "메리 크리스마스, 그리고 새해 복 많이 받으세요!",
+          "caption": "Androi를 사용해 주시고 올해 보내 주신 모든 제보와 테스트에 감사드립니다."
+        },
+        "zh-Hans": {
+          "title": "圣诞快乐，新年快乐！",
+          "caption": "感谢你使用 Androi，也感谢今年的每一份反馈和测试。"
+        },
+        "zh-Hant": {
+          "title": "聖誕快樂，新年快樂！",
+          "caption": "感謝你使用 Androi，也感謝今年的每一份回報和測試。"
+        }
+      }
+    },
+    {
+      "title": "Androi 0.4 is here",
+      "caption": "Runs on more phones, with a GPU driver for Mali, animated wallpapers and Sileo on iOS 27.3. Tap to see what is new.",
+      "date": "2026-12-29",
+      "tintColor": "145C39",
+      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/androi.jpg",
+      "url": "https://github.com/RanPray/Androi/releases/latest",
+      "translations": {
+        "id": {
+          "title": "Androi 0.4 udah rilis",
+          "caption": "Jalan di lebih banyak HP, ada driver GPU buat Mali, wallpaper bergerak, dan Sileo di iOS 27.3. Ketuk buat lihat isinya."
+        },
+        "ms": {
+          "title": "Androi 0.4 sudah tersedia",
+          "caption": "Berjalan pada lebih banyak telefon, dengan pemacu GPU untuk Mali, kertas dinding bergerak dan Sileo pada iOS 27.3. Ketik untuk melihatnya."
+        },
+        "de": {
+          "title": "Androi 0.4 ist da",
+          "caption": "Läuft auf mehr Handys, mit GPU-Treiber für Mali, animierten Hintergründen und Sileo unter iOS 27.3. Tippen für alles Neue."
+        },
+        "es": {
+          "title": "Ya está aquí Androi 0.4",
+          "caption": "Funciona en más móviles, con un controlador de GPU para Mali, fondos animados y Sileo en iOS 27.3. Toca para ver las novedades."
+        },
+        "fr": {
+          "title": "Androi 0.4 est là",
+          "caption": "Compatible avec plus de téléphones : pilote GPU pour Mali, fonds d’écran animés et Sileo sous iOS 27.3. Touchez pour voir."
+        },
+        "it": {
+          "title": "È arrivato Androi 0.4",
+          "caption": "Funziona su più telefoni, con un driver GPU per Mali, sfondi animati e Sileo su iOS 27.3. Tocca per le novità."
+        },
+        "pt-BR": {
+          "title": "O Androi 0.4 chegou",
+          "caption": "Funciona em mais celulares, com driver de GPU para Mali, papéis de parede animados e Sileo no iOS 27.3. Toque para ver."
+        },
+        "ru": {
+          "title": "Вышел Androi 0.4",
+          "caption": "Работает на большем числе телефонов: драйвер GPU для Mali, живые обои и Sileo в iOS 27.3. Коснитесь, чтобы узнать больше."
+        },
+        "tr": {
+          "title": "Androi 0.4 çıktı",
+          "caption": "Daha çok telefonda çalışır: Mali için GPU sürücüsü, hareketli duvar kâğıtları ve iOS 27.3’te Sileo. Yenilikler için dokunun."
+        },
+        "vi": {
+          "title": "Đã có Androi 0.4",
+          "caption": "Chạy trên nhiều điện thoại hơn, có trình điều khiển GPU cho Mali, hình nền động và Sileo trên iOS 27.3. Chạm để xem."
+        },
+        "ja": {
+          "title": "Androi 0.4 公開中",
+          "caption": "対応機種が増え、Mali用GPUドライバ、動く壁紙、iOS 27.3でのSileoに対応しました。タップして詳細を表示。"
+        },
+        "ko": {
+          "title": "Androi 0.4 출시",
+          "caption": "더 많은 휴대폰에서 실행되며 Mali용 GPU 드라이버, 움직이는 배경화면, iOS 27.3의 Sileo를 지원합니다. 탭하여 확인하세요."
+        },
+        "zh-Hans": {
+          "title": "Androi 0.4 已发布",
+          "caption": "支持更多手机，新增 Mali GPU 驱动、动态壁纸，以及 iOS 27.3 上的 Sileo。轻点查看新功能。"
+        },
+        "zh-Hant": {
+          "title": "Androi 0.4 已推出",
+          "caption": "支援更多手機，新增 Mali GPU 驅動程式、動態背景圖片，以及 iOS 27.3 上的 Sileo。點一下查看新功能。"
+        }
+      }
+    },
+    {
+      "title": "iOS 18.7.2 or iOS 27.3?",
+      "caption": "iOS 18.7.2 is the lighter one. If iOS 27.3 is not smooth, choose 60 Hz in Androi: Settings, Refresh rate.",
+      "date": "2026-12-28",
+      "tintColor": "17489C",
+      "imageURL": "https://raw.githubusercontent.com/RanPray/Androi/androi-store/images/ios.jpg",
+      "url": "https://github.com/RanPray/Androi/blob/main/docs/ios27.md",
+      "translations": {
+        "id": {
+          "title": "iOS 18.7.2 atau iOS 27.3?",
+          "caption": "iOS 18.7.2 lebih ringan. Kalau iOS 27.3 kurang lancar, pilih 60 Hz di Androi: Pengaturan, Refresh rate."
+        },
+        "ms": {
+          "title": "iOS 18.7.2 atau iOS 27.3?",
+          "caption": "iOS 18.7.2 lebih ringan. Jika iOS 27.3 tidak lancar, pilih 60 Hz dalam tetapan paparan Androi."
+        },
+        "de": {
+          "title": "iOS 18.7.2 oder iOS 27.3?",
+          "caption": "iOS 18.7.2 ist leichter. Läuft iOS 27.3 nicht flüssig, wähle 60 Hz in den Anzeigeeinstellungen von Androi."
+        },
+        "es": {
+          "title": "¿iOS 18.7.2 o iOS 27.3?",
+          "caption": "iOS 18.7.2 es más ligero. Si iOS 27.3 no va fluido, elige 60 Hz en los ajustes de pantalla de Androi."
+        },
+        "fr": {
+          "title": "iOS 18.7.2 ou iOS 27.3 ?",
+          "caption": "iOS 18.7.2 est plus léger. Si iOS 27.3 n’est pas fluide, choisissez 60 Hz dans les réglages d’affichage d’Androi."
+        },
+        "it": {
+          "title": "iOS 18.7.2 o iOS 27.3?",
+          "caption": "iOS 18.7.2 è più leggero. Se iOS 27.3 non è fluido, scegli 60 Hz nelle impostazioni schermo di Androi."
+        },
+        "pt-BR": {
+          "title": "iOS 18.7.2 ou iOS 27.3?",
+          "caption": "O iOS 18.7.2 é mais leve. Se o iOS 27.3 não estiver fluido, escolha 60 Hz nos ajustes de tela do Androi."
+        },
+        "ru": {
+          "title": "iOS 18.7.2 или iOS 27.3?",
+          "caption": "iOS 18.7.2 легче. Если iOS 27.3 работает не плавно, выберите 60 Гц в настройках экрана Androi."
+        },
+        "tr": {
+          "title": "iOS 18.7.2 mi, iOS 27.3 mü?",
+          "caption": "iOS 18.7.2 daha hafiftir. iOS 27.3 akıcı değilse Androi’nin ekran ayarlarından 60 Hz seçin."
+        },
+        "vi": {
+          "title": "iOS 18.7.2 hay iOS 27.3?",
+          "caption": "iOS 18.7.2 nhẹ hơn. Nếu iOS 27.3 chưa mượt, hãy chọn 60 Hz trong cài đặt màn hình của Androi."
+        },
+        "ja": {
+          "title": "iOS 18.7.2とiOS 27.3、どちらを選ぶ？",
+          "caption": "軽いのはiOS 18.7.2です。iOS 27.3が滑らかでないときは、Androiの画面設定で60 Hzを選んでください。"
+        },
+        "ko": {
+          "title": "iOS 18.7.2와 iOS 27.3 중 무엇을?",
+          "caption": "iOS 18.7.2가 더 가볍습니다. iOS 27.3이 부드럽지 않으면 Androi의 화면 설정에서 60Hz를 선택하세요."
+        },
+        "zh-Hans": {
+          "title": "选 iOS 18.7.2 还是 iOS 27.3？",
+          "caption": "iOS 18.7.2 更轻快。如果 iOS 27.3 不流畅，请在 Androi 的显示设置中选择 60 Hz。"
+        },
+        "zh-Hant": {
+          "title": "選 iOS 18.7.2 還是 iOS 27.3？",
+          "caption": "iOS 18.7.2 較輕快。如果 iOS 27.3 不流暢，請在 Androi 的顯示設定中選擇 60 Hz。"
+        }
+      }
+    },
+    {
+      "title": "Something is wrong?",
+      "caption": "In Androi: Settings, Share logs. Send the file with your phone's name on GitHub. Tap to open the page.",
+      "date": "2026-12-27",
+      "tintColor": "5B3A8C",
+      "url": "https://github.com/RanPray/Androi/issues",
+      "translations": {
+        "id": {
+          "title": "Ada yang error?",
+          "caption": "Di Androi: Pengaturan, Bagikan log. Kirim file-nya dan nama HP lo di GitHub. Ketuk buat buka halamannya."
+        },
+        "ms": {
+          "title": "Ada masalah?",
+          "caption": "Kongsi log daripada tetapan Androi, kemudian hantar failnya bersama nama telefon anda di GitHub. Ketik untuk membuka halaman."
+        },
+        "de": {
+          "title": "Etwas funktioniert nicht?",
+          "caption": "Teile die Protokolle in den Einstellungen von Androi und sende die Datei mit dem Namen deines Handys auf GitHub. Tippen zum Öffnen."
+        },
+        "es": {
+          "title": "¿Algo no funciona?",
+          "caption": "Comparte los registros desde los ajustes de Androi y envía el archivo con el nombre de tu móvil en GitHub. Toca para abrir."
+        },
+        "fr": {
+          "title": "Un problème ?",
+          "caption": "Partagez les journaux depuis les réglages d’Androi, puis envoyez le fichier avec le nom du téléphone sur GitHub. Touchez pour ouvrir."
+        },
+        "it": {
+          "title": "Qualcosa non va?",
+          "caption": "Condividi i log dalle impostazioni di Androi e invia il file con il nome del telefono su GitHub. Tocca per aprire."
+        },
+        "pt-BR": {
+          "title": "Algo deu errado?",
+          "caption": "Compartilhe os registros nos ajustes do Androi e envie o arquivo com o nome do celular no GitHub. Toque para abrir."
+        },
+        "ru": {
+          "title": "Что-то не работает?",
+          "caption": "Поделитесь журналами из настроек Androi и отправьте файл с названием телефона на GitHub. Коснитесь, чтобы открыть."
+        },
+        "tr": {
+          "title": "Bir sorun mu var?",
+          "caption": "Androi ayarlarından günlükleri paylaşın, dosyayı telefonunuzun adıyla GitHub’da gönderin. Açmak için dokunun."
+        },
+        "vi": {
+          "title": "Có lỗi xảy ra?",
+          "caption": "Chia sẻ nhật ký từ cài đặt của Androi rồi gửi tệp kèm tên điện thoại lên GitHub. Chạm để mở trang."
+        },
+        "ja": {
+          "title": "うまく動かないときは",
+          "caption": "Androiの設定からログを共有し、機種名を添えてGitHubに送ってください。タップしてページを開きます。"
+        },
+        "ko": {
+          "title": "문제가 있나요?",
+          "caption": "Androi 설정에서 로그를 공유한 다음 휴대폰 이름과 함께 GitHub에 보내 주세요. 탭하여 페이지를 엽니다."
+        },
+        "zh-Hans": {
+          "title": "遇到问题？",
+          "caption": "在 Androi 设置中分享日志，并附上手机型号发到 GitHub。轻点打开页面。"
+        },
+        "zh-Hant": {
+          "title": "遇到問題？",
+          "caption": "在 Androi 設定中分享記錄檔，並附上手機型號傳到 GitHub。點一下開啟頁面。"
+        }
+      }
+    }
+  ]
 }

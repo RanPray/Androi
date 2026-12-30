@@ -30,4 +30,8 @@ The store shows a text in iOS's language where the list has it, else the plain o
 
 The newest version stands first. A notice goes into `news`: `{ "title": "", "caption": "", "date": "2026-12-30", "imageURL": "", "url": "" }`.
 
+The store shows the first 4 notices. A caption has room for three lines.
+
+Pictures: `images/christmas.jpg` is a photo from [Unsplash](https://unsplash.com/license) (Unsplash License); the others are screenshots of Androi.
+
 Only apps that may be passed on: your own, open source, or with their maker's permission.
