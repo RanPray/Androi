@@ -106,7 +106,7 @@ Your phone is not here? It may still work: see if the checks on the setup page p
 
 - **Poco X6 Pro:** some pictures are still green, the keyboard can lag, frames drop at times, and YouTube can crash.
 - **Redmi Note 9 Pro:** iOS 27.3's picture can freeze. Close iOS and start it again.
-- **Infinix GT 30 Pro:** iOS 27.3 lags at 120 Hz. Choose 60 Hz.
+- **Infinix GT 30 Pro:** smooth while you use it, says its tester. The frame rate drops while the screen stands still: iOS draws a new picture only when something changes. Should it lag at 120 Hz, choose 60 Hz.
 - **Dimensity phones:** the screen can stand still for some seconds after a swipe.
 - **Helio G99:** iOS runs, but slowly with the GPU. Safari's pages stay white with the CPU renderer.
 - **iOS 27.3:** widgets can stay white, and the About page in Settings is sometimes empty.
