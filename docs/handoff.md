@@ -679,7 +679,12 @@ smoothly on the same phones. No phone has tried any of this yet.
     PanVK cleans and invalidates (DC CIVAC), so a phone loses nothing there. Before that, it also lost a write of an unchanged value; with that
     alone fixed, 2 of 8 runs still showed it (52852608616: ui-m6 `vthumb1`, ui-m8 `vhome4`). Look at the pictures: a count of colours missed them.
     With both fixed none of 12 runs showed it (52855988221, all 204 strips looked at; about half of them reached the video, the others lost step with
-    the slower driver at Camera's first questions). So it was most likely the test driver, and zammm's green pictures stay unexplained.
+    the slower driver at Camera's first questions). So the magenta video was most likely the test driver; zammm's green pictures stay unexplained.
+  - **The black Calendar widget is not the test driver's: open.** It came in ui-plain too, without `hide` (52865412073, 90e5cde, `b1-home`): black for
+    all of the step's 10 s after Camera, right again a minute later. WidgetRenderer_Default drew as Camera opened (RenderBox built
+    `primitive_gradient` for 1.2 s) and was suspended three seconds later. Not proven: that it was stopped (`GRACE`) before the picture was done, or
+    that the GPU read the surface before it was written; iDroid tells the GPU as a surface's port is made while a writer holds it
+    (`surface_publish`, method 35), androk only at the end of the write.
 - The same run: `assetsd` ended itself once at start (`SQLITE_ERROR_SNAPSHOT`, a read of the photo database's log): open.
 - Issue 23 (iQOO Neo 10, 0.4): the app is gone 1 to 4 minutes into every preparation of iOS 27.3, with no crash in the log, and lives
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
