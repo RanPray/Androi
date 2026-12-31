@@ -134,6 +134,9 @@ if p.poll() is None:
             ui.step(screen, p, "camera-not-now", 199, 523, quiet=8, limit=40)  # Photographic Styles
             ui.step(screen, p, "camera-shutter", 207, 722, quiet=8, limit=40)
             lenses.asked("camera-shutter")
+            for zoom, x in (("half", 127), ("half2", 167), ("one", 247)):  # 0.5x is one or two places left of the chosen one
+                ui.step(screen, p, "camera-" + zoom, x, 644, quiet=8, limit=30)
+                lenses.asked("camera-" + zoom)
         if name == "calendar": ui.step(screen, p, "calendar-no", 130, 531, quiet=5, limit=20)  # no notifications
     ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
     ui.step(screen, p, "maps-no", 206, 742, quiet=5, limit=15)  # a question that Maps may have left
