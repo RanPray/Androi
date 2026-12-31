@@ -72,9 +72,9 @@
       "localizedDescription": "A very exact emulator of the Game Boy and Game Boy Color. Bring your own games.\n\nThe core is open source (Expat); the iOS app has its own license.\nhttps://sameboy.github.io",
       "versions": [
         {
-          "version": "1.0.5",
-          "size": 3179164,
-          "downloadURL": "https://github.com/LIJI32/SameBoy/releases/download/v1.0.5/sameboy_ios_v1.0.5.ipa"
+          "version": "1.0.3",
+          "size": 3170899,
+          "downloadURL": "https://github.com/LIJI32/SameBoy/releases/download/v1.0.3/sameboy_ios_v1.0.3.ipa"
         }
       ],
       "translations": {
