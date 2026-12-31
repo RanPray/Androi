@@ -150,7 +150,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 39] = [
+const CODE_27: [(u64, u32, u32); 40] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -208,6 +208,9 @@ const CODE_27: [(u64, u32, u32); 39] = [
     (0x1_8bfc_71cc, 0xb500_0248, 0x1400_0012),
     // FrontBoardServices, _FBSSnapshot: no picture of a window in extended colours, a surface of two planes that stays transparent.
     (0x1_a84d_3790, 0x1a9f_17e2, 0x5280_0002),
+    // CameraUI, -[CAMCaptureCapabilities superWideToWideZoomFactorForDevicePosition:]: 1.0 for the back, not 2.0. Its lenses are streams of
+    // their own here, and Camera started at 2x. The branch to the answer goes. After iDroid's CameraZoom.m, wideFactor.
+    (0x1_bf20_c3b8, 0x143a_fc42, 0xd503_201f),
 ];
 
 /// System calls without a trap (fast.rs).

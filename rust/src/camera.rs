@@ -77,8 +77,9 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
     let mut all = apple.into_dictionary()?;
     let (mut devices, mut seen) = (Vec::new(), false);
     let apples = all.remove("AVCaptureDevices")?.into_array()?;
-    // iOS 18 is an iPhone XR, whose Camera has no 0.5x.
-    let wide = apples.iter().any(|d| d.as_dictionary().and_then(|d| d.get("uniqueName")).and_then(Value::as_string) == Some("Back Ultra Wide Camera"));
+    let presets = |d: &Dictionary| d.get("MultiStream")?.as_dictionary()?.get("AVCaptureSessionPresets")?.as_dictionary().filter(|p| !p.is_empty()).cloned();
+    // The ultra wide lens may have none of its own: it takes the back camera's, as in iDroid's camera.go.
+    let backs = apples.iter().filter_map(Value::as_dictionary).find(|d| d.get("uniqueName").and_then(Value::as_string) == Some("Back Camera")).and_then(presets);
     for d in apples {
         let Some(mut d) = d.into_dictionary() else { continue };
         if d.get("mediaType").and_then(Value::as_string) == Some("soun") {
@@ -87,26 +88,23 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
             devices.push(Value::Dictionary(d));
             continue;
         }
-        let front = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => false, Some("Front Camera") => true, _ => continue };
-        // The ultra wide lens is a copy of the back one under its own name.
-        for lens in lenses.iter().filter(|l| l.front == front && (!l.wide || wide)) {
-            let mut d = d.clone();
-            if lens.wide { d.insert("uniqueName".into(), "Back Ultra Wide Camera".into()); }
-            seen = true;
-            let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
-            d.insert("MultiStream".into(), stream(lens, presets));
-            // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
-            for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
-            if d.contains_key("hasAutoFocus") {
-                for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
-            }
-            plain(&mut d);
-            d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
-            d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else if lens.wide { "PortTypeBackSuperWide" } else { "PortTypeBack" }.into());
-            d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
-                .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
-            devices.push(Value::Dictionary(d));
+        // iOS 18 is an iPhone XR, which has no ultra wide lens.
+        let (front, wide) = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => (false, false), Some("Back Ultra Wide Camera") => (false, true), Some("Front Camera") => (true, false), _ => continue };
+        let Some(lens) = lenses.iter().find(|l| l.front == front && l.wide == wide) else { continue };
+        let Some(presets) = presets(&d).or_else(|| backs.clone().filter(|_| wide)) else { if wide { continue } else { return None } };
+        seen = true;
+        d.insert("MultiStream".into(), stream(lens, presets));
+        // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
+        for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
+        if d.contains_key("hasAutoFocus") {
+            for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
         }
+        plain(&mut d);
+        d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
+        d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else if wide { "PortTypeBackSuperWide" } else { "PortTypeBack" }.into());
+        d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
+            .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
+        devices.push(Value::Dictionary(d));
     }
     if !seen { return None; }
     all.insert("AVCaptureDevices".into(), Value::Array(devices));
@@ -251,7 +249,7 @@ mod tests {
         let of = |apple: Value, k: &str| profile(apple, &lenses()).unwrap().into_dictionary().unwrap()["AVCaptureDevices"].as_array().unwrap().iter()
             .map(|d| d.as_dictionary().unwrap().get(k).and_then(Value::as_string).unwrap_or("").to_owned()).collect::<Vec<_>>();
         assert_eq!(of(apple.clone(), "uniqueName"), ["Back Camera", "Front Camera", "Microphone"]);
-        let ios27 = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), device("Back Ultra Wide Camera"), device("Front Camera"), microphone(true)].into()))]);
+        let ios27 = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), dict([("uniqueName", "Back Ultra Wide Camera".into())]), device("Front Camera"), microphone(true)].into()))]);
         assert_eq!(of(ios27.clone(), "uniqueName"), ["Back Camera", "Back Ultra Wide Camera", "Front Camera", "Microphone"]);
         assert_eq!(of(ios27, "AndroiPortType"), ["PortTypeBack", "PortTypeBackSuperWide", "PortTypeFront", ""]);
         assert_eq!(profile(apple, &[]), None);

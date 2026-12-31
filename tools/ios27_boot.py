@@ -176,12 +176,14 @@ with open(sys.argv[3] + "/camera-code.txt", "w") as f:
                     "FigCaptureCameraSourcePipeline _buildMultiStreamCameraSourcePipeline"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
 # Camera starts at 2x: who multiplies by the ultra wide lens's factor.
 with open(sys.argv[3] + "/zoom-code.txt", "w") as f:
-    subprocess.run(FUNC + ["400", "CAMCaptureCapabilities superWideToWideZoomFactorForDevicePosition:"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+    subprocess.run(FUNC + ["3000", "CAMCaptureCapabilities superWideToWideZoomFactorForDevicePosition:", "CAMCaptureCapabilities initWithHostProcess",
+                    "CAMZoomControlUtilities shouldEmulateWideDualCameraZoomForMode"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+print("Camera's own list of lenses:", glob.glob(root + "/private/var/mobile/Media/DCIM/.MISC/CAMFallback*"))
 # What the camera profile switches on: only the plain values, for all lenses and for the back camera.
 plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
 for f in glob.glob(root + "/System/Library/PrivateFrameworks/CMCapture.framework/V63/AVCaptureSession*.plist"):
     d = plistlib.load(open(f, "rb"))
-    print("profile", os.path.basename(f), plain(d.get("AVCaptureDeviceCommonSettings", {})), [plain(x) for x in d["AVCaptureDevices"] if x.get("uniqueName") == "Back Camera"], flush=True)
+    print("profile", os.path.basename(f), plain(d.get("AVCaptureDeviceCommonSettings", {})), [plain(x) for x in d["AVCaptureDevices"] if x.get("uniqueName") in ("Back Camera", "Back Ultra Wide Camera")], flush=True)
 for f in sorted(glob.glob(root + "/System/Library/FeatureFlags/**/*.plist", recursive=True)):
     try:
         for name, v in plistlib.load(open(f, "rb")).items():
