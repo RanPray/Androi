@@ -691,9 +691,12 @@ smoothly on the same phones. No phone has tried any of this yet.
   9 minutes when it does nothing; the phone's system ends it. 0.4 does not log Android's reason, the builds since 2d1104a do.
 - Open: YouTube crashed twice on the 8300, in its own code (null + 8) and in a library outside the shared cache (null + 0x10).
 
-- **iOS ends after hours: `Mach port table full` (Redmi Note 9 Pro, Snapdragon 720G, iOS 27.3, build 869fd47, 31 December): open.** The app says
+- **iOS ends after hours: `Mach port table full` (Redmi Note 9 Pro, Snapdragon 720G, iOS 27.3, build 869fd47, 31 December): fixed in the code, not yet seen on a phone.** The app says
   `androk ended with 133` 4.8 hours after the start: the table's 131072 ports went from 16 000 to full with about 3100 programs begun (some 25 a program),
   then every program aborts on port 0. Both Dimensity logs climb too (52 000 with 1065 programs). The sweep tells who keeps them past 24 000 (`census`).
+  The census of two 15 minute runs (about 570 programs): 7600 to 9000 receive rights on their way in messages nobody will read, and 4100 to 4600 IoMain
+  ports, which the sweep never freed. The rights: a program ends, its port with a PORT_DESTROYED request goes to a port of its own that died first, and
+  stayed on that dead port. `enqueue_from` now discards what reaches a dead port, and IoMain ports go like the others.
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 

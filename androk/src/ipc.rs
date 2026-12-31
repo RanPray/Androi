@@ -210,7 +210,7 @@ fn sweep_ports() -> u32 {
         let may = match p.kobj {
             Kobj::None | Kobj::Set => p.recv_task == DEAD,
             Kobj::Semaphore => p.count == 0, // no waiter
-            Kobj::Host | Kobj::HostPriv | Kobj::Clock | Kobj::IoMain => false,
+            Kobj::Host | Kobj::HostPriv | Kobj::Clock => false,
             _ => true,
         };
         if !may || held[id] { p.idle = 0; }
@@ -249,7 +249,11 @@ fn census() -> String {
     }
     let mut queues = vec![];
     for (id, p) in k.ports.iter().enumerate().filter(|(_, p)| p.used != 0) {
-        let state = match p.recv_task { DEAD => "dead", IN_TRANSIT => "on its way", t if t >= 0 => "live", _ => "" };
+        let state = match p.recv_task { DEAD => "dead", IN_TRANSIT => match &k.ports[p.carrier as usize] {
+            c if c.used == 0 => "on its way to a freed port",
+            _ if p.carrier == id as u32 => "on its way to itself",
+            c => match c.recv_task { DEAD => "on its way to a dead port", IN_TRANSIT => "on its way to one on its way", _ => "on its way" },
+        }, t if t >= 0 => "live", _ => "" };
         // A receive right that its task has no name for, or an object that no task has.
         let kept = if named[id] { "" } else { " unnamed" };
         lost += (p.recv_task >= 0 && !named[id]) as u32;
@@ -1071,12 +1075,19 @@ fn destroy_receive_id(id: u32) {
         shm::wake_all(&p.seq);
         return;
     }
-    let mut at = p.head;
-    (p.head, p.tail, p.count, p.recv_task) = (0, 0, 0, DEAD);
+    p.recv_task = DEAD;
     // Wake a receiver blocked on the destroyed right so it leaves mach_msg (PORT_CHANGED).
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
     tell_dead(id);
+    discard_queue(id);
+}
+
+/// The messages on dead port `id` go, with the rights in them.
+fn discard_queue(id: u32) {
+    let p = &mut k().ports[id as usize];
+    let mut at = p.head;
+    (p.head, p.tail, p.count) = (0, 0, 0);
     while at != 0 {
         let m = unsafe { &*(at as *const MsgS) };
         let next = m.next;
@@ -1969,6 +1980,9 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
     let mut at = p.links;
     while let Some(l) = link(at) { signal(l.set); at = l.next; }
     trace_message(trace, "queued", id, &msg);
+    // Nobody reads a dead port: a receive right sent there (the notification of a destroyed port, when a
+    // program ends and the port to tell went first) stayed on its way for good, and hours of them filled the table.
+    if k().ports[id as usize].recv_task == DEAD { discard_queue(id); }
     true
 }
 
@@ -3346,6 +3360,25 @@ pub(crate) mod tests {
         let n = new_port();
         assert!(before.contains("None live") && census().contains("names (dead ones)"), "{before}");
         destroy_receive(n);
+    }
+    #[test]
+    fn a_right_sent_to_a_dead_port_dies() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (service, tell, inner) = (new_port(), new_port(), new_port());
+        let _g = lock();
+        let id = |n| id_of(me(), n);
+        let (service, tell, inner) = (id(service), id(tell), id(inner));
+        k().ports[service as usize].pd = tell;
+        // A message with a receive right waits on the service port, as an XPC client's first one.
+        k().ports[inner as usize].recv_task = IN_TRANSIT;
+        enqueue_from(service, bytemuck(&[COMPLEX, 40, 0, service, 0, 1, 1, inner, 0, 16 << 16]).to_vec(), -1);
+        destroy_receive_id(tell);
+        destroy_receive_id(service);
+        for p in [service, tell, inner] {
+            let p = &k().ports[p as usize];
+            assert_eq!((p.recv_task, p.head, p.count), (DEAD, 0, 0));
+        }
     }
     #[test]
     fn sweep_frees_only_ports_nothing_holds() {
