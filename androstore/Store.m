@@ -32,7 +32,8 @@ static NSArray* only(NSString* server) {
     @"com.miguel.psx3ios", @"com.mafty.dukex", @"dev.linuxrunner.app", @"com.lollipopkit.toolbox", @"com.ishtiaqsyed.StatsForIOS", @"com.wm0104.RepoPocket",
     @"MikeMichael225.qBitControl", @"com.aigch.OpenParsec", @"io.nekohasekai.screensharing", @"com.twindesk.ios", @"com.jeetraj.tdrive",
     @"com.g8row.photosbackup", @"com.iky.dsmgr", @"org.zhaohe.MiniWatts", @"com.silverphase.editor", @"com.utmapp.UTM", @"com.xitrix.iTorrent2",
-    @"me.oatmealdome.DolphiniOS-njb-patreon-beta", @"io.github.johnny901901901.applesauce"
+    @"me.oatmealdome.DolphiniOS-njb-patreon-beta", @"io.github.johnny901901901.applesauce", @"com.ephone.app", @"io.github.emupc.EmuPC",
+    @"wiki.qaq.GhostRemote"
   ];
 }
 
@@ -217,17 +218,6 @@ static Store* store;
     NSArray* only_these = only(s[@"url"]);
     NSString* ios = [[UIDevice currentDevice] systemVersion];
     for (id a in list(all, @"apps")) {
-      NSString *site = text(a, @"websiteURL"), *called = text(a, @"name");
-      if (!only_these && web(site) && called && !text(a, @"downloadURL") && ![list(a, @"versions") count]) {  // an app for Safari
-        NSMutableDictionary* page = [NSMutableDictionary dictionary];
-        page[@"name"] = called;
-        page[@"site"] = page[@"url"] = page[@"id"] = site;
-        page[@"by"] = text(a, @"developerName") ?: name;
-        page[@"short"] = said(a, @"subtitle") ?: page[@"by"];
-        if (web(text(a, @"iconURL"))) page[@"icon"] = text(a, @"iconURL");
-        [apps addObject:page];
-        continue;
-      }
       id v = nil;  // the newest that runs on this iOS; the newest stands first
       for (id one in [list(a, @"versions") count] ? list(a, @"versions") : @[ a ]) {
         NSString* min = text(one, @"minOSVersion");
