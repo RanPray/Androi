@@ -1,68 +1,95 @@
 > [!IMPORTANT]
-> **Still on 0.3? Update to 0.4.** Install it over 0.3: iOS, your apps and settings stay. The first start of iOS can take a few minutes longer.
+> **Still on 0.4? Update to 0.4.1.** Install it over 0.4: iOS, your apps and settings stay. The first start of iOS can take a few minutes longer.
 
-**0.4 is the version that brings Androi to more phones.** iOS starts on phones where 0.3 stopped, MediaTek phones with a Mali GPU get a driver, and iOS 27.3 runs more smoothly. Most of it began with your reports. Thank you!
+**0.4.1 is the version that keeps going.** iOS no longer ends by itself after hours, YouTube plays, and apps come from a store inside iOS. Nearly all of it began with your reports and logs. Thank you!
 
-### 0.3 or 0.4?
+### Snapdragon or MediaTek?
 
-| | 0.3 | 0.4 |
+- **Snapdragon: stable.** This is what we recommend for daily use. One open problem on the Snapdragon 720G is under *Known issues*.
+- **MediaTek: not stable yet.** iOS starts and apps run, but expect lag, green pictures and an app that closes now and then. We are still working on it.
+
+### 0.4 or 0.4.1?
+
+| | 0.4 | 0.4.1 |
 | --- | --- | --- |
-| MediaTek phones like the Helio G99 | the CPU drew iOS | drawn by the GPU, with PanVK |
-| iOS 27.3 on older processors | exit code 132 | starts |
-| iOS 27.3 without pointer authentication | exit code 139 | starts |
-| Android 12 and older | could stop with exit code 134 | fixed |
-| Safari on older processors | loaded forever | opens pages |
-| Animated wallpapers | no | yes, with a search and previews |
-| Sileo on iOS 27.3 | no | yes |
-| Locking the screen again and again | the picture could freeze | fixed |
-| iOS's home bar on Samsung phones | too close to One UI's own swipe | raised |
+| iOS left on for hours | ended by itself after about 5 hours | keeps running * |
+| YouTube | loaded forever | plays, with sound |
+| Installing apps | Import IPA only | Androi Store inside iOS, with search |
+| Sound at normal volume | too quiet | as loud as Android's * |
+| Live Photos | no | yes |
+| Deleting a prepared iOS | not in the app | *Settings › Remove iOS* |
+| Home bar | raised or not | choose the height, with a preview |
+| Icons on the Snapdragon 720G | had notches | fixed |
 
-If 0.3 did not work on your phone, please try again with 0.4.
+\* Fixed in our own tests. No tester has confirmed it yet.
 
 ### New
 
-- **Animated wallpapers.** *Settings › Wallpapers* searches, downloads and applies `.tendies` wallpapers, with previews, on iOS 18.7.2 and iOS 27.3. *Import tendies* takes a file of your own. Stop iOS before you apply one, or see it at the next start.
-- **A GPU driver for Mali phones.** Androi brings PanVK, so phones like the Helio G99 can draw iOS with the GPU. *Auto* chooses it where the phone's own driver cannot do enough; *Settings › Driver* picks it by hand (#9, asked for by @Cryztalic).
-- **Sileo and tweak support on iOS 27.3.** Before, they were for iOS 18 only.
-- **Camera with the CPU renderer**, on phones whose GPU driver can be used for it (#18, asked for by @easyvpn848-star).
-- **Raise the home bar** (*Settings*): iOS ends a little above the bottom, clear of Android's own swipe up, with a thin black strip under it. Rather have the full screen? Switch it off and start iOS again. On by default on Samsung phones (#13, asked for by @omasianwhite-droid).
-- The start page offers the iOS version that is not installed yet, with its own download.
+- **Androi Store.** An app inside iOS that finds and installs IPAs. It has a search, follows iOS's language, and takes a server of your own.
+- **Live Photos** in iOS's Camera, with their three seconds of film.
+- **Remove iOS** in *Settings › Firmware* deletes an iOS that is already prepared, with its apps, photos and settings, and frees its space. Choose the version first, and stop iOS. *Remove firmware* still deletes only the downloaded file.
+- **0.5× in iOS 27.3's Camera**, on phones that have an ultra wide lens. iOS always writes 0.5, also when your phone calls it 0.6. \*
+- **Navigation page** in *Settings*: choose how high iOS's home bar sits and see it before you start iOS (#17, asked for by @easyvpn848-star).
+- **iOS's brightness slider works on iOS 27.3.** It sets the brightness of iOS's window. On iOS 18.7.2 it is off.
+- **Frame generation** on Adreno GPUs, off at first. It draws pictures between the real ones. The edges can flicker, and a phone that is already busy gets slower.
+- iOS 27.3 has a refresh rate of its own in *Settings*.
 
-### Fixed: iOS did not start
+### Fixed: iOS stopped or stood still
 
-- iOS 27.3 stopped with exit code 132 on processors without newer instructions, such as the Snapdragon 6 Gen 3 (#7, thanks @stanleykan22-hash).
-- iOS 27.3 stopped on phones without pointer authentication (#14, thanks @Aamiirr).
-- Androi stopped with exit code 134 on Android 12 and older, before iOS began (#12, thanks @Kyot4ro).
-- Import IPSW refused a good file because of its name. It goes by the file's size now (#2, thanks @killuaxiaomi-lang).
-- iOS 18.7.2 stopped with exit code 139 when it had been closed during its very first start. 0.4 prevents that. An iOS that is already damaged this way must be prepared once more, from the start: Androi says so and offers it. It needs the firmware file for that, so download it again if you deleted it.
+- iOS ended by itself after hours, 4.8 of them on a Redmi Note 9 Pro. Each program that closed left some of iOS's message ports behind, until none was free. \*
+- iOS 27.3's screen could stand still for good when a picture was shown twice.
+- iOS 27.3's wallpaper could stop the screen while iOS put it to sleep.
+- Camera and other apps could hang while they opened.
+- When the GPU's driver loses the device, its host starts again.
 
-### Fixed: while iOS runs
+### Fixed: apps
 
-- Safari loaded forever on older processors, because the process that draws pages crashed (#6, thanks @Kauanzinho208).
-- The picture froze after the screen was locked and unlocked a few times.
-- The flashlight turned the screen pink on Mali phones.
-- With the Turnip driver, the Dynamic Island flickered, labels had boxes behind them and shapes lost parts.
-- With PanVK, icons and labels lost their middle or had the wrong colors.
-- iOS could stand still while it waited for the GPU.
-- The back swipe from the side edges stays inside iOS (#9, thanks @Cryztalic).
+- YouTube loaded forever. It plays now, seen on a Poco F7.
+- Chrome did not start (#19, thanks @Seregaosm66pon).
+- Screen recordings are saved to Photos.
+- AssistiveTouch rotates the screen, and its Home button is there. \*
+- Apps that draw with OpenGL ES find their driver.
+
+### Fixed: picture and sound
+
+- iOS was too quiet at normal volume. Its volume counted twice, and the sound was tuned for the iPhone's own speaker. \*
+- Icons had notches on the Redmi Note 9 Pro.
+- Black blocks on the screen of the Snapdragon 6 Gen 3 (Adreno 710), such as the Galaxy A36 5G.
+- Drawing faults on GPUs that read their own picture while they draw (#20, thanks @Seregaosm66pon). \*
+- Live Photos and the first picture of some videos were green. \*
+- The Calendar widget could turn black for a while.
 
 ### Faster
 
-- Touches and pictures take a shorter way through Androi's kernel.
-- iOS and the GPU share memory instead of sending messages for every call.
-- Faster shaders and lighter drawing, from iDroid's newest GPU work.
-- The screen has the fast cores. Background work stays on the slower ones, also on phones that do not let apps choose, like many with a Helio G99.
-- iOS 27.3: widgets and wallpapers get enough time to appear. Before, iOS ended them and began again, many times.
+- iOS 27.3 runs at 60 Hz at most on older Adreno GPUs, such as the 618 in the Snapdragon 720G.
+- Mali phones no longer copy every shared buffer.
+- The keyboard and the Home Screen come back from Android's swap before you need them.
+- Idle daemons no longer end and start in circles.
 
-On a Poco F7, iOS 27.3 went from about 39 to 55 frames a second between two test builds of 0.4. The last changes came after that and are not measured yet.
+### Settings
+
+- Chips of MediaTek's MT6769 family have their own names. The Helio G91 Ultra in a Redmi 13 was shown as a Helio G85.
+- *Share logs* tells why Android ended the app.
 
 ### After you update
 
 1. Start iOS once and give it a few minutes. It prepares some parts again, and widgets and wallpapers fill in slowly the first time.
-2. Not smooth? *Settings › Rendering quality*: **2×** is lighter than 3×. On iOS 27.3 take **2× · no liquid glass**. *Refresh rate* at 60 Hz also helps.
+2. Not smooth? Set *Refresh rate* to 60 Hz first. Then try *Rendering quality*: **2×** is lighter than 3×. On iOS 27.3 take **2× · no liquid glass**.
 3. On a phone that is not among the fastest, iOS 18.7.2 is the better choice. Both versions can be installed side by side.
 4. Android closes iOS after a moment (exit code 137)? Lift its limit on background processes: the setup page shows how.
 5. Something is wrong? *Settings › Share logs* makes a ZIP. Attach it to an [issue](https://github.com/RanPray/Androi/issues) with your phone's name.
+
+### Confirmed on a Redmi Note 9 Pro
+
+Brightness, flashlight, Chrome, YouTube, screen recording, Camera, Live Photos, a smooth keyboard, saving photos and downloading files.
+
+### Planned for 0.5
+
+- Location
+- CarPlay
+- Bluetooth
+- The region in the model number
+- Kernel 4.14
 
 ### Phones used by testers
 
@@ -70,50 +97,40 @@ On a Poco F7, iOS 27.3 went from about 39 to 55 frames a second between two test
 | --- | --- |
 | Poco F7 | Snapdragon 8s Gen 4 |
 | Redmi Note 9 Pro | Snapdragon 720G |
-| Infinix Note 30 4G | Helio G99 |
-| Samsung Galaxy A24 | Helio G99 |
-| Redmi Note 14 4G | Helio G99 Ultra |
-| Tecno Pova 6 | Helio G99 Ultimate |
 | Samsung Galaxy A36 5G | Snapdragon 6 Gen 3 |
+| Poco X6 Pro | Dimensity 8300 Ultra |
+| Infinix GT 30 Pro | Dimensity 8350 Ultimate |
+| Redmi 13 | Helio G91 Ultra |
 
 Your phone is not here? It may still work: see if the checks on the setup page pass.
 
 ### Known issues
 
-- **Helio G99:** iOS runs, but slowly with the GPU. If the CPU renderer is faster on your phone, use *Settings › Renderer › CPU*. Safari's pages stay white there.
-- **Snapdragon 6 Gen 3 (Adreno 710):** there can be black blocks on the screen. This version has a change for it that is not confirmed yet.
-- **Moto G54 and other PowerVR phones:** the CPU draws iOS, so Safari and the camera do not work. Planned for 0.5.
-- **iOS 27.3** needs more of the phone than iOS 18.7.2, and its first minutes are slower. *Settings › Rendering quality › 2× · no liquid glass* helps.
-- iOS 27.3: videos recorded with the camera have problems with the microphone. Planned for 0.5.
-- Swiping up at the very bottom can leave Androi, because Android keeps that gesture (#9). *Raise the home bar* helps.
-- The App Store says "Cannot Connect" (#3). Apple Account, iCloud, iMessage and FaceTime cannot sign in.
-- Import IPA only takes apps that are not encrypted.
-- Passcode and Face ID cannot be turned on. No Bluetooth, calls or SMS in iOS.
+- **Poco X6 Pro:** some pictures are still green, the keyboard can lag, frames drop at times, and YouTube can crash.
+- **Redmi Note 9 Pro:** iOS 27.3's picture can freeze. Close iOS and start it again.
+- **Infinix GT 30 Pro:** iOS 27.3 lags at 120 Hz. Choose 60 Hz.
+- **Dimensity phones:** the screen can stand still for some seconds after a swipe.
+- **Helio G99:** iOS runs, but slowly with the GPU. Safari's pages stay white with the CPU renderer.
+- **iOS 27.3:** widgets can stay white, and the About page in Settings is sometimes empty.
+- Weather shows no data. The App Store says "Cannot Connect" (#3). Apple Account, iCloud, iMessage and FaceTime cannot sign in.
+- Only apps that are not encrypted can be installed.
+- Location, CarPlay and Bluetooth do not work, and the model number has no region. They are planned for 0.5.
+- Linux 4.14 and the Mali-G52 are not supported yet (#22).
 
-### Next: 0.5
+### Experimental: Andarium
 
-iPadOS for tablets, more iOS versions, PowerVR phones, and video with sound on iOS 27.
+[Andarium](https://github.com/imxieyi/Kernarium), Android inside iOS, starts in Androi, but its screen stays black. It is here for those who like to try things. Please do not report the black screen.
 
 ### Thanks
 
-For reports, logs and ideas on GitHub:
-
-- @killuaxiaomi-lang: Import IPSW refused a good file (#2)
-- @Kauanzinho208: Safari on the Moto G54 and G84, with logs of both (#6)
-- @stanleykan22-hash: exit code 132 on iOS 27.3 (#7)
-- @Cryztalic: PanVK for the Helio G99, and the gestures (#9)
-- @Kyot4ro: logs from Android 12 (#12)
-- @omasianwhite-droid: a test and the home bar (#13)
-- @Aamiirr: iOS 27.3 on the Poco X3 Pro (#14)
-- @easyvpn848-star: four reports about the Tecno Pova 6 (#15, #16, #17, #18)
-- @hydrexe and @orreip-cmd: Safari's internet and the App Store (#1, #3)
+For reports, logs and ideas on GitHub: @Seregaosm66pon (#19, #20, #21), @easyvpn848-star (#17, #18) and @omasianwhite-droid (#13).
 
 And everyone in the Telegram group who installed one test build after another and sent logs.
 
-Androi builds on the work of others: [iDroid](https://github.com/tiann/iDroid), whose GPU path and many findings are in here, Mesa (Turnip and PanVK), ElleKit and Sileo. The wallpapers come from the users of [cowabun.ga](https://cowabun.ga).
+Androi builds on the work of others: [iDroid](https://github.com/tiann/iDroid), whose GPU path and many findings are in here, Mesa (Turnip and PanVK), ElleKit and Sileo.
 
 ### Install
 
 Download **Androi.apk** below and open it. Steps and requirements are in the [README](https://github.com/RanPray/Androi#readme).
 
-**Full changelog**: https://github.com/RanPray/Androi/compare/v0.3...v0.4
+**Full changelog**: https://github.com/RanPray/Androi/compare/v0.4...v0.4.1
