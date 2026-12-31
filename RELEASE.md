@@ -89,7 +89,6 @@ Brightness, flashlight, Chrome, YouTube, screen recording, Camera, Live Photos, 
 - CarPlay
 - Bluetooth
 - The region in the model number
-- Kernel 4.14
 
 ### Phones used by testers
 
