@@ -620,7 +620,8 @@ smoothly on the same phones. No phone has tried any of this yet.
     So the 8350 cannot hold 120 Hz with iOS 27.3; try 60. Both logs are of d9d1376.
   - zammm's log also has 272 dispatches refused for 36864 bytes of threadgroup memory (PanVK has 32768) and 70 failed command buffers. The kernel is
     `cnnConvWinograd`, a neural network's (photo analysis), not the screen's. PanVK's limit is left alone: a wrong one may lose the device.
-  - The host's release of a surface block no longer waits in the completion thread when its queue is full (iDroid 5293c12). No phone tried it.
+  - iDroid's 5293c12 (the host's release of a surface block never waits in the completion thread) was in 90e5cde to 5dae9a6 and is out again:
+    with it both ui-plain runs showed a black Calendar widget, before it none did. Not proven to be the cause; six ui-plain runs without it follow.
   - What follows is the average over all seconds, the idle ones too:
   - The GPU is not the limit (14 to 441 ms of work a second). `method 0x107` of many seconds is the wait for completions, not a slow call.
   - launchd used a median of 31 % of a CPU (6 % in zammm's older log), from the fourth minute on, also while it started nothing. 9 to 19
