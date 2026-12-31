@@ -706,12 +706,11 @@ smoothly on the same phones. No phone has tried any of this yet.
 
 ## The Snapdragon 720G's log of 31 December 2026 (build a08bbfd, iOS 27.3)
 
-- One run lasted from 23:11 to 09:05, 3 h 45 min of it with the phone asleep. It did not end by itself; the build before did after 4.8 h.
-  The next run had 17,500 to 19,600 ports in use after 13 minutes.
-- That long run froze, at about 08:50: the last video decoder closed at 08:49:56 and the battery cooled from then on. The cause is
-  unknown, because the next start deleted androk's and the GPU host's logs. They are kept now as `androk.prev.log` and
-  `gpu-host.prev.log`, and Share logs sends them. Ask for a log after the next freeze.
-- The run after it did not freeze for good, but one second had 895 ms of GPU submissions in the host. New 64 MiB blocks took up to 589 ms to make.
+- a08bbfd itself ran for 13 minutes only (09:08 to 09:21), with 17,500 to 19,600 ports in use. That says nothing yet about hours.
+- The run before it was of the old build 869fd47, from 07:45 to 09:05. It seems to have frozen at about 08:50: the last video decoder
+  closed at 08:49:56 and the battery cooled from then on. The cause is unknown, because the next start deleted androk's and the GPU
+  host's logs. They are kept now as `androk.prev.log` and `gpu-host.prev.log`, and Share logs sends them.
+- In a08bbfd's run the last pictures came late: one second had 895 ms of GPU submissions in the host. New 64 MiB blocks took up to 589 ms to make.
 - The tester says these work: brightness, flashlight, Chrome, screen recording, Camera, Live Photos, the keyboard, saving pictures,
   downloads and YouTube. These do not: location, CarPlay, Bluetooth. Settings' model number lacks its region, though
   `FILLS` in `androk/src/iokit.rs` has `region-info`.
