@@ -697,6 +697,9 @@ smoothly on the same phones. No phone has tried any of this yet.
   The census of two 15 minute runs (about 570 programs): 7600 to 9000 receive rights on their way in messages nobody will read, and 4100 to 4600 IoMain
   ports, which the sweep never freed. The rights: a program ends, its port with a PORT_DESTROYED request goes to a port of its own that died first, and
   stayed on that dead port. `enqueue_from` now discards what reaches a dead port, and IoMain ports go like the others.
+  Seen at a8e2d0c, same two runs: none on their way without a reader, and the lowest count after a sweep went from 39 000 and 36 000 to 18 000 and 12 000.
+- zammm's green pictures: the refused `fragmentTransformYUV` (attachment format 546) is in every machine's log, so it is not the cause. Four HEVC
+  sessions of the phone's decoder ended with 0 pictures there; the log now tells how many samples came and how many got no picture.
 
 ## The tester zammm's list (iOS 18), as of 30 December 2026
 

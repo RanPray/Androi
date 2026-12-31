@@ -78,10 +78,11 @@ trait Codec {
 }
 
 /// What is on its way to iOS.
-struct Answer<W: Write> { to: W, waiting: std::collections::BTreeSet<u32>, pictures: u64 }
+struct Answer<W: Write> { to: W, waiting: std::collections::BTreeSet<u32>, pictures: u64, without: u64 }
 
 impl<W: Write> Answer<W> {
     fn none(&mut self, number: u32) -> Result<()> {
+        self.without += 1;
         self.waiting.remove(&number);
         self.to.write_all(&[number.to_le_bytes(), [0; 4]].concat())
     }
@@ -118,12 +119,18 @@ fn serve<C: Codec>(mut from: impl Read, mut to: impl Write, open: impl Fn(&Strea
     let codec = if stream.plain() { open(&stream) } else { Err(bad("the profile is not for the phone")) };
     to.write_all(&(codec.is_ok() as u32).to_le_bytes())?;
     let mut codec = codec?;
-    let mut answer = Answer { to, waiting: Default::default(), pictures: 0 };
+    let mut answer = Answer { to, waiting: Default::default(), pictures: 0, without: 0 };
     // The last sample decoding can begin at, with the sets before it.
     let mut last: Option<Vec<u8>> = None;
     let (mut number, mut fresh, mut skips) = (0u32, true, false);
     loop {
-        let size = match word(&mut from) { Ok(n) => n, Err(_) => return Ok(answer.pictures) }; // iOS closes at the end
+        let size = match word(&mut from) {
+            Ok(n) => n,
+            Err(_) => { // iOS closes at the end
+                log::info!("decoder: {number} samples came, {} got no picture, {} still wait", answer.without, answer.waiting.len());
+                return Ok(answer.pictures);
+            }
+        };
         if size > MOST_BYTES { return Err(bad("size")); }
         if size == 0 {
             answer.until(&mut codec, "end", |c| c.end())?;
