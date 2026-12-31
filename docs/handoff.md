@@ -308,9 +308,9 @@ uncompressed, because Apple's JPEG hardware is missing. In CI: a JPG and a MOV o
 (`superWideDisplayZoomFactor` is a constant). `phone_camera.rs`, `ultra_wide`: the back camera itself where Android lets it zoom out below 0.95
 (`ZOOM_RATIO_RANGE`, asked with `ZOOM_RATIO`; after iDroid's `CameraLink.java`), else another back lens whose view is a third wider; a phone whose
 Android shows neither has no 0.5x. It is a third lens for iOS: "Back Ultra Wide Camera" with `PortTypeBackSuperWide` in the capture profile,
-`/dev/androi-camera-wide` in androk (byte 5). iOS 18 thinks it is an iPhone XR, which has no such lens: AVFCapture's table of what each iPhone's
-cameras do (`_AVGestaltGetDeviceFeatures`, 400 bytes a row) says so, not the device tree, and `cache.rs` changes two words of the XR's row. A phone
-without the lens has those words too, and Camera shows no 0.5x as the profile lacks it: `ui-tweaks` runs with `ANDROI_NO_WIDE`.
+`/dev/androi-camera-wide` in androk (byte 5). iOS 27 only: iOS 18 thinks it is an iPhone XR, which has no such lens. With the lens in its profile
+and the XR's row of AVFCapture's table (`_AVGestaltGetDeviceFeatures`, words 0x1e7b0e7d8 and 0x1e7b0e7f8) changed, Camera still showed no 0.5x; the owner
+said to leave it. Where it stopped: `-[CAMCaptureCapabilities zoomControlSupported]`.
 
 **Camera** (`androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs`): CMCapture looks for the IOKit
 classes AppleH16CamIn, H13, H10, H9, H6 and loads the plug-in of the first one that exists. `H10ISP.mediacapture` is in

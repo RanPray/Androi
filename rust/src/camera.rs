@@ -76,7 +76,10 @@ fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.in
 fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
     let mut all = apple.into_dictionary()?;
     let (mut devices, mut seen) = (Vec::new(), false);
-    for d in all.remove("AVCaptureDevices")?.into_array()? {
+    let apples = all.remove("AVCaptureDevices")?.into_array()?;
+    // iOS 18 is an iPhone XR, whose Camera has no 0.5x.
+    let wide = apples.iter().any(|d| d.as_dictionary().and_then(|d| d.get("uniqueName")).and_then(Value::as_string) == Some("Back Ultra Wide Camera"));
+    for d in apples {
         let Some(mut d) = d.into_dictionary() else { continue };
         if d.get("mediaType").and_then(Value::as_string) == Some("soun") {
             // androaudio's microphone has one channel.
@@ -85,8 +88,8 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
             continue;
         }
         let front = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => false, Some("Front Camera") => true, _ => continue };
-        // The iPhone XR has no ultra wide lens: here it is another back lens, under the name iOS knows it by.
-        for lens in lenses.iter().filter(|l| l.front == front) {
+        // The ultra wide lens is a copy of the back one under its own name.
+        for lens in lenses.iter().filter(|l| l.front == front && (!l.wide || wide)) {
             let mut d = d.clone();
             if lens.wide { d.insert("uniqueName".into(), "Back Ultra Wide Camera".into()); }
             seen = true;
@@ -178,10 +181,10 @@ pub fn four_by_three(w: u32, h: u32) -> (u32, u32) {
     if w * 3 > h * 4 { (h * 4 / 3 & !1, h) } else { (w, w * 3 / 4 & !1) }
 }
 
-/// The phone's lenses. On a desktop (and in the UI test) three of them, 1920x1440; without the ultra wide one with ANDROI_NO_WIDE.
+/// The phone's lenses. On a desktop (and in the UI test) three of them, 1920x1440.
 #[cfg(not(target_os = "android"))]
 pub fn lenses() -> Vec<Lens> {
-    [(false, false), (true, false), (false, true)].into_iter().filter(|l| !l.1 || std::env::var_os("ANDROI_NO_WIDE").is_none_or(|v| v.is_empty())).map(|(front, wide)| Lens { front, wide, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(if wide { 2.1 } else { 4.25 }), aperture: Some(1.8), autofocus: !front, flash: !front }).collect()
+    [(false, false), (true, false), (false, true)].into_iter().map(|(front, wide)| Lens { front, wide, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(if wide { 2.1 } else { 4.25 }), aperture: Some(1.8), autofocus: !front, flash: !front }).collect()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -245,10 +248,12 @@ mod tests {
         let live = |f: &str| m["AVCaptureDeviceFormats"].as_dictionary().unwrap()[f].as_dictionary().unwrap().contains_key("IrisSupported");
         assert_eq!([live("1920x1440"), live("720p30")], [true, false]);
         assert_eq!(m["FigCaptureStreamFormats"].as_dictionary().unwrap().len(), 1);
-        let p = profile(apple.clone(), &lenses()).unwrap().into_dictionary().unwrap();
-        let of = |k: &str| p["AVCaptureDevices"].as_array().unwrap().iter().map(|d| d.as_dictionary().unwrap().get(k).and_then(Value::as_string).unwrap_or("").to_owned()).collect::<Vec<_>>();
-        assert_eq!(of("uniqueName"), ["Back Camera", "Back Ultra Wide Camera", "Front Camera", "Microphone"]);
-        assert_eq!(of("AndroiPortType"), ["PortTypeBack", "PortTypeBackSuperWide", "PortTypeFront", ""]);
+        let of = |apple: Value, k: &str| profile(apple, &lenses()).unwrap().into_dictionary().unwrap()["AVCaptureDevices"].as_array().unwrap().iter()
+            .map(|d| d.as_dictionary().unwrap().get(k).and_then(Value::as_string).unwrap_or("").to_owned()).collect::<Vec<_>>();
+        assert_eq!(of(apple.clone(), "uniqueName"), ["Back Camera", "Front Camera", "Microphone"]);
+        let ios27 = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), device("Back Ultra Wide Camera"), device("Front Camera"), microphone(true)].into()))]);
+        assert_eq!(of(ios27.clone(), "uniqueName"), ["Back Camera", "Back Ultra Wide Camera", "Front Camera", "Microphone"]);
+        assert_eq!(of(ios27, "AndroiPortType"), ["PortTypeBack", "PortTypeBackSuperWide", "PortTypeFront", ""]);
         assert_eq!(profile(apple, &[]), None);
     }
 

@@ -248,7 +248,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60},{"name":"ui-tweaks","hz":60,"nowide":1},{"name":"ui-ram","hz":60,"ram":1900,"nopac":1,"icons":1}]') }}
+        include: ${{ fromJSON(inputs.jobs || '[{"name":"ui","hz":60},{"name":"ui-120","hz":120},{"name":"ui-ipa","hz":60},{"name":"ui-tweaks","hz":60},{"name":"ui-ram","hz":60,"ram":1900,"nopac":1,"icons":1}]') }}
     name: ${{ matrix.name }}
     env:
       UI_TEST: ${{ matrix.name }}
@@ -267,7 +267,6 @@ jobs:
       ANDROK_CROWDED: ${{ matrix.crowded }}
       GPU_HIDE: ${{ matrix.hide }}
       NO_GPU: ${{ matrix.cpu }}
-      ANDROI_NO_WIDE: ${{ matrix.nowide }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}
     steps:
       - uses: actions/checkout@v4
