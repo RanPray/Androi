@@ -15,7 +15,8 @@ if [ "${2:-}" = store ]; then  # the first apps of the branch androi-store inste
     G=https://github.com
     get 9-Namida "$G/namidaco/namida-snapshots/releases/download/9.0.0-beta%2B261228186/Namida-v9.0.0-beta-ios.ipa" &
     get a-DevilutionX $G/diasurgical/DevilutionX/releases/download/1.5.5/devilutionx-ios.ipa &
-    get b-SameBoy $G/LIJI32/SameBoy/releases/download/v1.0.5/sameboy_ios_v1.0.5.ipa &
+    # 1.0.4 and 1.0.5 do not start: they have no LC_RPATH for libswiftCoreMedia.
+    get b-SameBoy $G/LIJI32/SameBoy/releases/download/v1.0.3/sameboy_ios_v1.0.3.ipa &
     get c-Play https://purei.org/downloads/play/stable/0.70/Play.ipa &
     get d-Ready $G/T-Pau/Ready/releases/download/release-1.6.1/Ready-1.6.1.ipa &
     get e-Gopeed $G/GopeedLab/gopeed/releases/download/v1.8.3/Gopeed-v1.8.3-ios.ipa &
