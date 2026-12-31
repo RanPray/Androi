@@ -503,6 +503,10 @@ Eight testers' logs: Helio G99, Snapdragon 865, 720G, 695, 7s Gen 2, 6 Gen 3, Di
   The GPU was not what held it back (build b89bd30): it was over 60 % busy in one second of the whole log, a picture took 3 to 13 ms. iOS used 520
   to 660 % of the 800 % CPU, and backboardd's threads waited 850 to 1150 ms a second for one. After that build came `unpin`, the call ring and the
   60 Hz limit; Siri's unpacker and suggestions are kept to the slow cores too (`aside`).
+  The limit covers all slower Adrenos too since 2026-12-31 (under 640, and 702 to 710: the 720G's 618, the 695's 619); measured on none of those.
+- **Snapdragon 8s Gen 4 (Adreno 825, the owner's), 12 logs**: the GPU needs 0.4 to 3.6 ms a picture at the median, so it is no limit. The dearest
+  kernel call is io_connect_method, 10 to 14 % of one CPU at about 1100 a second, of which only some 360 reach the GPU's host. The health lines
+  name the service and method of each since 2026-12-31. A test of iOS 27 after a change of `androgpu/reims/gpu` has to wait for build.yml's cache.
 - **Seen in CI, not on a phone**: opening RetroArch ends gpu-host with signal 11 in code that lavapipe made (old and new host alike);
   once, at a first start, assetsd ended after SQLite's "locking protocol" (two threads waited 10 s for a new database's WAL lock) and began again.
 - **Issue 14 (Poco X3 Pro, iOS 27.3 in 0.3, exit 139 at 0x1800c02d8)**: as the G99's spoilt cache above, or the ARMv8.4 instructions; 0.4 has fixes

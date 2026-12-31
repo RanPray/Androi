@@ -2308,7 +2308,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // io_connect_add_client: the GPU bundle asks whether a port it was handed is a shared event's.
         (Kobj::IoConnect, 2820) => Reply::simple(if event_of_port(first_port(msg)).is_some() { 0 } else { crate::iokit::BAD_ARGUMENT }, &[]),
         (Kobj::IoEvent, 2816) => Reply::simple(0, &[]), // io_service_close
-        (Kobj::IoEvent, 2865) => { let o = crate::iokit::event_call(kdata as u64, data_of(msg)); Reply::simple(o.ret, if o.ret == 0 { &o.data } else { &[] }) }
+        (Kobj::IoEvent, 2865) => { crate::jetsam::method(0xffff, 0); let o = crate::iokit::event_call(kdata as u64, data_of(msg)); Reply::simple(o.ret, if o.ret == 0 { &o.data } else { &[] }) }
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
         (Kobj::Task, 4817 | 3825) => make_entry(kdata, msg), // _mach_make_memory_entry, mach_make_memory_entry_64
         // mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.

@@ -566,7 +566,11 @@ pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("re
 /// a Snapdragon 8s Gen 4 that draws iOS 18 in time was late with every picture of iOS 27, and smooth at 60.
 pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), firmware::current().island)) }
 /// The highest rate offered. An Adreno 710 takes 7 to 11 ms for a picture of iOS 27: of 240 at 120 Hz, 187 to 222 came too late.
-pub fn fastest(gpu: &str, ios27: bool) -> u32 { if ios27 && gpu.ends_with(" 710") { 60 } else { 120 } }
+/// The slower ones with it (Snapdragon 720G: 618, 695: 619), which nobody measured.
+pub fn fastest(gpu: &str, ios27: bool) -> u32 {
+    let weak = gpu.strip_prefix("Adreno (TM) ").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n < 640 || (700..=710).contains(&n));
+    if ios27 && weak { 60 } else { 120 }
+}
 fn refresh_file(ios27: bool) -> std::path::PathBuf { crate::data_dir().join(if ios27 { "refresh-27" } else { "refresh" }) }
 fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(firmware::current().island)).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 /// What iOS is told: 60 at most on a GPU that only PanVK's small floor takes. The first, a Mali-G57 with 120 chosen, drew 28 to 47
@@ -1301,6 +1305,7 @@ mod tests {
         assert_eq!(super::network_words("0 0 0.0.0.0/0 0.0.0.0 0 0 0 ").unwrap()[1], 0);
         assert_eq!(super::network_words(""), None);
         assert_eq!((super::fastest("Adreno (TM) 710", true), super::fastest("Adreno (TM) 710", false), super::fastest("Adreno (TM) 825", true)), (60, 120, 120));
+        assert_eq!(["Adreno (TM) 618", "Adreno (TM) 619", "Adreno (TM) 650", "Adreno (TM) 730", "Mali-G615 MC6", ""].map(|g| super::fastest(g, true)), [60, 60, 120, 120, 120, 120]);
         assert_eq!((super::turnip_env("Adreno (TM) 710"), super::turnip_env("Adreno (TM) 825"), super::turnip_env("")), ("TU_DEBUG=sysmem,noubwc", "TU_DEBUG=noubwc", "TU_DEBUG=noubwc"));
         assert_eq!((super::meter_line(60, 1004, "Turnip"), super::meter_line(0, 1000, "")), ("60 FPS · Turnip".into(), "Still · CPU".into()));
         assert_eq!((super::short_name("the phone's driver, Vulkan 1.3 adapter"), super::short_name("driver Turnip v26")), ("System".into(), "Turnip v26".into()));

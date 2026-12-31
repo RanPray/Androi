@@ -234,7 +234,11 @@ pub fn kind(x16: i64, x0: u64, message: Option<u32>) -> (usize, u32) {
     let i = if x16 < 0 { 640 + x16.unsigned_abs() as usize } else if x16 == 0 { x0 as usize } else { x16 as usize };
     (i.min(767), 0)
 }
+/// This thread's latest io_connect_method, told apart by the service's place in the registry and the method.
+pub fn method(service: usize, method: u32) { METHOD.with(|m| m.set(3 << 30 | (service as u32 & 0xffff) << 12 | method & 0xfff)); }
+thread_local!(static METHOD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
 pub fn cost((i, id): (usize, u32), ns: u64) {
+    let (i, id) = match METHOD.with(|m| m.replace(0)) { m if id == 2865 && m != 0 => (768 + (m >> 12).wrapping_mul(61).wrapping_add(m) as usize % 1024, m), _ => (i, id) };
     let c = &ipc::costs()[i];
     c.n.fetch_add(1, Relaxed);
     c.id.store(id, Relaxed);
@@ -247,7 +251,7 @@ fn costs(secs: u64) -> String {
         let (n, t) = (c.n.swap(0, Relaxed) as u64, c.ns.swap(0, Relaxed));
         if n == 0 { continue; }
         (calls, ns) = (calls + n, ns + t);
-        let name = match i { 767 => "the clock".into(), 0..640 => crate::names::bsd(i as u64).to_string(), 640..768 => crate::names::mach(i as u64 - 640).to_string(), _ => { let id = c.id.load(Relaxed); format!("message {id:#x} {}", crate::names::mig(id)) } };
+        let name = match i { 767 => "the clock".into(), 0..640 => crate::names::bsd(i as u64).to_string(), 640..768 => crate::names::mach(i as u64 - 640).to_string(), _ => { let id = c.id.load(Relaxed); if id >> 30 == 3 { format!("{} method {:#x}", crate::iokit::reg().get((id >> 12 & 0xffff) as usize).map_or("?", |n| &n.cls), id & 0xfff) } else { format!("message {id:#x} {}", crate::names::mig(id)) } } };
         all.push((t, n, name));
     }
     all.sort_by_key(|c| std::cmp::Reverse(c.0));
@@ -482,6 +486,9 @@ mod tests {
         assert_eq!((kind(0, 5, None), kind(-31, 0, None), kind(9999, 0, None)), ((5, 0), (671, 0), (767, 0)));
         assert_eq!(costs(2), "352 calls a second, CPU 3 %: message 0xb31 io_connect_method 3.2 % 32/s, read 0.0 % 320/s");
         assert_eq!(costs(2), "0 calls a second, CPU 0 %: ");
+        method(0, 0x107);
+        cost(kind(-47, 0, Some(2865)), 1_000_000);
+        assert_eq!(costs(1), format!("64 calls a second, CPU 6 %: {} method 0x107 6.4 % 64/s", crate::iokit::reg()[0].cls));
     }
 
     #[test]

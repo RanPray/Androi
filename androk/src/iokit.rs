@@ -733,6 +733,7 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     let mut rd = Rd { d, p: 0 };
     if async_call { let nref = rd.u32(); for _ in 0..nref.min(8) { rd.u64(); } }
     let sel = rd.u32();
+    crate::jetsam::method(n, sel);
     let scalars = rd.scalars();
     let mut inband = rd.inband();
     let (ool_in, ool_in_size) = (rd.u64(), rd.u64());
