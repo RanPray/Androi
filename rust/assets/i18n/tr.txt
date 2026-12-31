@@ -292,3 +292,7 @@ iOS duvar kâğıdını kabul etmedi
 Bu duvar kâğıdı hasarlı
 Bu duvar kâğıdı çok büyük
 Tendies içe aktar
+iOS'u kaldır
+iOS {} uygulamaları, fotoğrafları ve ayarlarıyla birlikte silinir. Yeniden kullanmak için tekrar hazırla.
+iOS kaldırıldı
+iOS kaldırılamadı

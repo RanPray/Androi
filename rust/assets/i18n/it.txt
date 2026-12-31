@@ -292,3 +292,7 @@ iOS non ha accettato lo sfondo
 Questo sfondo è danneggiato
 Questo sfondo è troppo grande
 Importa tendies
+Rimuovi iOS
+iOS {} viene eliminato con app, foto e impostazioni. Per usarlo di nuovo, preparalo ancora.
+iOS rimosso
+Impossibile rimuovere iOS

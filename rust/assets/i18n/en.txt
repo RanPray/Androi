@@ -292,3 +292,7 @@ iOS did not take the wallpaper
 This wallpaper is damaged
 This wallpaper is too large
 Import tendies
+Remove iOS
+iOS {} is deleted with its apps, photos and settings. To use it again, prepare it again.
+iOS removed
+iOS could not be removed

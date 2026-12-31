@@ -292,3 +292,7 @@ iOS hat das Hintergrundbild nicht angenommen
 Dieses Hintergrundbild ist beschädigt
 Dieses Hintergrundbild ist zu groß
 Tendies importieren
+iOS entfernen
+iOS {} wird mit seinen Apps, Fotos und Einstellungen gelöscht. Um es wieder zu nutzen, bereite es neu vor.
+iOS entfernt
+iOS konnte nicht entfernt werden

@@ -292,3 +292,7 @@ iOS tidak menerima wallpaper ini
 Wallpaper ini rusak
 Wallpaper ini terlalu besar
 Impor tendies
+Hapus iOS
+iOS {} akan dihapus beserta aplikasi, foto, dan pengaturannya. Untuk memakainya lagi, siapkan lagi.
+iOS dihapus
+iOS tidak bisa dihapus

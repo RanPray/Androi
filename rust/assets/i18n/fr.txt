@@ -292,3 +292,7 @@ iOS n’a pas accepté le fond d’écran
 Ce fond d’écran est endommagé
 Ce fond d’écran est trop volumineux
 Importer un tendies
+Supprimer iOS
+iOS {} est supprimé avec ses apps, photos et réglages. Pour l’utiliser à nouveau, préparez-le encore.
+iOS supprimé
+Impossible de supprimer iOS

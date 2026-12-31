@@ -292,3 +292,7 @@ iOS tidak menerima kertas dinding ini
 Kertas dinding ini rosak
 Kertas dinding ini terlalu besar
 Import tendies
+Padam iOS
+iOS {} akan dipadam bersama aplikasi, foto dan tetapannya. Untuk menggunakannya lagi, sediakannya semula.
+iOS dipadam
+iOS tidak dapat dipadam

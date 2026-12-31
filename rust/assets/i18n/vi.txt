@@ -292,3 +292,7 @@ iOS không nhận hình nền này
 Hình nền này bị hỏng
 Hình nền này quá lớn
 Nhập tendies
+Xóa iOS
+iOS {} sẽ bị xóa cùng ứng dụng, ảnh và cài đặt. Để dùng lại, hãy chuẩn bị lại.
+Đã xóa iOS
+Không thể xóa iOS

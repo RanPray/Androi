@@ -292,3 +292,7 @@ iOS no aceptó el fondo
 Este fondo está dañado
 Este fondo es demasiado grande
 Importar tendies
+Eliminar iOS
+iOS {} se elimina con sus apps, fotos y ajustes. Para volver a usarlo, prepáralo de nuevo.
+iOS eliminado
+No se pudo eliminar iOS

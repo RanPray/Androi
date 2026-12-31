@@ -276,11 +276,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Navigation, Raise(usize), Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, Get(usize), PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Wallpapers, ImportWallpaper, Search, SearchAll, Wallpaper(u32), Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
+pub enum Action { Navigation, Raise(usize), Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, Get(usize), PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Wallpapers, ImportWallpaper, Search, SearchAll, Wallpaper(u32), Sileo, WifiName, DeleteFirmware, DeleteIos, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
+pub enum Confirm { RemoveFirmware, RemoveIos, CancelDownload, NewSerial, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
 
 /// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island. And with more than one
 /// firmware on the phone: the one to start, and the one an IPA goes into.
@@ -669,6 +669,14 @@ impl Ui {
         self.prog = 0.0;
     }
 
+    /// To an iOS that is there, when nothing is left of the chosen one.
+    fn to_present(&mut self) {
+        let there = firmware::present();
+        if !there.iter().any(|f| f.build == firmware::current().build) {
+            if let Some(&f) = there.first() { self.switch(f); }
+        }
+    }
+
     fn poll_download(&mut self) {
         #[cfg(target_os = "android")]
         match crate::android::download_state() {
@@ -782,12 +790,15 @@ impl Ui {
                 crate::android::cancel_download();
                 self.fw = State::None;
                 self.fw.save(firmware::current());
-                // Nothing is left of this one: back to the iOS that is there.
-                if !firmware::current().prepared() {
-                    if let Some(&f) = firmware::present().first() { self.switch(f); }
-                }
+                self.to_present();
                 self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
+            // It may have been started while the question was open.
+            Confirm::RemoveIos if crate::ios::running() || crate::ios::busy() => self.toast("Stop iOS first"),
+            Confirm::RemoveIos => match crate::ios::remove(&crate::ios::dir()) {
+                Ok(()) => { self.to_present(); self.toast("iOS removed"); }
+                Err(e) => { log::warn!("iOS not removed: {e}"); self.toast("iOS could not be removed"); }
+            },
             Confirm::RemoveDriver => {
                 let _ = std::fs::remove_dir_all(crate::data_dir().join("driver"));
                 self.toast("GPU driver removed");
@@ -975,6 +986,8 @@ impl Ui {
                 crate::android::ask_wifi_name();
             },
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
+            Action::DeleteIos if crate::ios::running() || crate::ios::busy() => self.toast("Stop iOS first"),
+            Action::DeleteIos => self.ask(Confirm::RemoveIos),
             Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
             Action::RemovePasscode => self.ask(Confirm::RemovePasscode),
             Action::Renderer(cpu) => if cpu != crate::ios::cpu_chosen() {
@@ -1715,10 +1728,12 @@ impl Ui {
         y = self.group(d, x, y, w, "GPU", &gpu);
         let sileo = self.sileo_rows();
         y = self.group(d, x, y, w, "SILEO", &sileo);
-        y = self.group(d, x, y, w, "FIRMWARE", &[
+        let mut fw = vec![
             Row::Value("file-up", "Import IPSW", String::new(), Action::Import),
             Row::Danger("trash-2", "Remove firmware", Action::DeleteFirmware),
-        ]);
+        ];
+        if crate::ios::prepared() { fw.push(Row::Danger("trash-2", "Remove iOS", Action::DeleteIos)); }
+        y = self.group(d, x, y, w, "FIRMWARE", &fw);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
             Row::Value("download", "Check for updates", crate::VERSION.into(), Action::CheckUpdate),
@@ -2041,6 +2056,7 @@ impl Ui {
         if let Confirm::Pick(p) = self.shown { return self.picker(d, p, k); }
         let newer = format!("Androi {} is out", self.newer);
         let gone = format!("The {:.1} GB file is deleted. You need to download it again.", firmware::current().size as f64 / 1e9);
+        let ios_gone = format!("iOS {} is deleted with its apps, photos and settings. To use it again, prepare it again.", firmware::current().version);
         let (no, no_act, main) = match self.shown {
             Confirm::Update => ("Later", Action::CloseDialog, GREEN),
             Confirm::Limit => ("Start anyway", Action::Start, GREEN),
@@ -2051,6 +2067,7 @@ impl Ui {
             Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
             Confirm::Limit => ("Android would stop iOS", "This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.", "Show how"),
             Confirm::RemoveFirmware => ("Remove firmware?", gone.as_str(), "Remove"),
+            Confirm::RemoveIos => ("Remove iOS", ios_gone.as_str(), "Remove"),
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),

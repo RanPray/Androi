@@ -75,6 +75,22 @@ pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>)
     });
 }
 
+const GONE: &str = "root.gone";
+/// Deletes the prepared iOS of `dir` with what is in it; the .ipsw stays. It is out of the way at once, its files go behind it.
+pub fn remove(dir: &std::path::Path) -> std::io::Result<()> {
+    sweep(dir)?;
+    std::fs::rename(dir.join("root"), dir.join(GONE))?;
+    std::fs::remove_file(dir.join("prepared"))?;
+    let dir = dir.to_owned();
+    std::thread::spawn(move || { let r = sweep(&dir); prep_log(&format!("iOS removed: {r:?}")); });
+    Ok(())
+}
+/// What is left of a removed iOS, also when Androi was ended in the middle.
+fn sweep(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir.join(GONE)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) }
+}
+pub fn sweep_all() { std::thread::spawn(|| for f in &firmware::ALL { if let Err(e) = sweep(&f.dir()) { log::warn!("{}: {e}", f.name()); } }); }
+
 /// What every boot needs in the root first (CI's UI test runs it too, ci.rs). The result is the
 /// timezone link's: tzinit exits 17 on later boots (launchd then reboots), so its links go back as
 /// prep made them, in both places: on some phones /var is a real folder, not iOS's link to private/var.
@@ -1248,6 +1264,19 @@ fn watch(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     /// A Mali-G720 stood at 12 black pictures while iOS went on starting.
+    #[test]
+    fn a_removed_ios_leaves_the_rest() {
+        let dir = std::env::temp_dir().join(format!("androi-remove-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("root/private/var")).unwrap();
+        for f in ["prepared", "kept", "root/private/var/x"] { std::fs::write(dir.join(f), b"").unwrap(); }
+        super::remove(&dir).unwrap();
+        assert!(!dir.join("root").exists() && !dir.join("prepared").exists() && dir.join("kept").exists());
+        assert!(super::remove(&dir).is_err()); // nothing there
+        for _ in 0..100 { if !dir.join(super::GONE).exists() { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+        assert!(!dir.join(super::GONE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_boot_logo_is_no_screen() { use super::past; assert!(!past(12, 90) && past(24, 1) && past(12, 240)); }
 
