@@ -116,7 +116,10 @@ pub fn chip_name(model: &str) -> Option<&'static str> {
         ("SM7150", "Snapdragon 730"), ("SM7125", "Snapdragon 720G"), ("SM6475", "Snapdragon 6 Gen 3"), ("SM6450", "Snapdragon 6 Gen 1"), ("SM6375", "Snapdragon 695"),
         ("SM6225", "Snapdragon 680"), ("SM6125", "Snapdragon 665"), ("SM6115", "Snapdragon 662"),
         ("SM4350", "Snapdragon 480"), ("SM4250", "Snapdragon 460"),
-        ("MT6789", "Helio G99"), ("MT6855", "Dimensity 7020"), ("MT6785", "Helio G90T"), ("MT6769", "Helio G85"), ("MT6768", "Helio G85"),
+        ("MT6789", "Helio G99"), ("MT6855", "Dimensity 7020"), ("MT6785", "Helio G90T"),
+        // One family from G70 to G92, told apart by the letters behind the number. A bare number stays as it is.
+        ("MT6769V/CB", "Helio G70"), ("MT6769V/CU", "Helio G80"), ("MT6769V/CZ", "Helio G85"), ("MT6769T", "Helio G80"),
+        ("MT6769Z", "Helio G85"), ("MT6769H", "Helio G88"), ("MT6769G", "Helio G91"), ("MT6769K", "Helio G91"), ("MT6769I", "Helio G92"),
         ("MT6765", "Helio G35"), ("MT6833", "Dimensity 700"), ("MT6877", "Dimensity 1080"),
         ("MT6895", "Dimensity 8100"), ("MT6983", "Dimensity 9000"), ("MT6985", "Dimensity 9200"),
     ];
@@ -250,6 +253,7 @@ mod tests {
         assert_eq!(fake("sd680").verdict(), Level::Fail);
         assert_eq!(fake("sd8g2").verdict(), Level::Ok);
         assert_eq!(chip_name("SM8735"), Some("Snapdragon 8s Gen 4"));
+        assert_eq!((chip_name("MT6769G"), chip_name("MT6769V/CZ"), chip_name("MT6769")), (Some("Helio G91"), Some("Helio G85"), None));
         let mut i = fake("sd8g2");
         i.kernel = (0, 0);
         assert_eq!(i.verdict(), Level::Ok);

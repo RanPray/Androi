@@ -276,11 +276,11 @@ impl Scroll {
 // ---------- App state ----------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Action { Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, Get(usize), PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Wallpapers, ImportWallpaper, Search, SearchAll, Wallpaper(u32), Sileo, WifiName, DeleteFirmware, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
+pub enum Action { Navigation, Raise(usize), Language, SetLanguage(Option<usize>), Next, Back, Recheck, LiftLimit, AboutPhone, DevOptions, ShareAdb, Download, Get(usize), PauseDownload, CancelDownload, Import, Finish, Tab(usize), Toggle(usize), Serial, ShareLogs, CheckUpdate, RedoSetup, Source, ImportIpa, Wallpapers, ImportWallpaper, Search, SearchAll, Wallpaper(u32), Sileo, WifiName, DeleteFirmware, DeleteIos, Yes, CloseDialog, ExpandBar, Start, Prepare, CloseBoot, Hide, Resume, Root, RootCheck, RootBest, RootCpu(usize), RootGpu(usize), RootLimit, RootApps, ImportDriver, RemoveDriver, RemovePasscode, ClosePanel, Renderer(bool), Refresh(u32), Smooth(u32), Pick(Pick), Choose(Pick, usize), DriverMode, None }
 
 /// Actions that need a yes before they run, because they delete or replace something.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Confirm { RemoveFirmware, CancelDownload, NewSerial, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
+pub enum Confirm { RemoveFirmware, RemoveIos, CancelDownload, NewSerial, RemoveDriver, InstallSileo, RemoveSileo, RemovePasscode, Limit, Update, Pick(Pick) }
 
 /// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island. And with more than one
 /// firmware on the phone: the one to start, and the one an IPA goes into.
@@ -321,24 +321,33 @@ struct Hit { x: f32, y: f32, w: f32, h: f32, a: Action }
 #[derive(Clone, Copy, PartialEq, Debug)]
 /// Boot: the black screen of a start, with the logo animation, until iOS is there.
 /// Panel: the launcher shortcut's own Settings page, over a running iOS.
-pub enum Screen { Setup(u8), Main, Boot, Panel, Root, Language, Wallpapers }
+pub enum Screen { Setup(u8), Main, Boot, Panel, Root, Language, Wallpapers, Navigation }
 
 struct Touch { id: u64, x0: f32, y0: f32, y: f32, t: f32, drag: bool, hit: Option<usize> }
 
 /// Toggles in Settings, saved as `name=0/1` lines.
-pub const TOGGLES: [(&str, &str, &str); 7] = [
+pub const TOGGLES: [(&str, &str, &str); 13] = [
     ("nav_bar", "Android navigation bar", "Keep it shown, so a swipe up always reaches iOS"),
-    ("home_gap", "Raise the home bar", "iOS ends a little higher, clear of Android's own swipe up"),
+    ("back_home", "Back goes to Home", "Android's back gesture is iOS's home button"),
     ("pip", "Picture-in-picture", "A small iOS window when you leave the app"),
     // Not "camera" or "cameras": older versions saved those as off with any other switch, and iOS then had no camera at all.
     ("lenses", "Camera", "iOS uses the phone's lenses. Off saves memory"),
     ("fps", "Frame rate and GPU driver", "A small line over iOS, such as 60 FPS · Turnip"),
+    ("ahead", "Frame generation", "Experimental, Adreno only. Moving edges may flicker"),
+    ("no_widgets", "Without widgets", "Less work for iOS. Widgets stay empty"),
+    // The next four are iOS's own switches (ios::LOOKS): Androi writes one only when it changes here.
+    ("flat", "Reduce transparency", "Fewer blurs in iOS, less work for the GPU"),
+    ("calm", "Reduce motion", "iOS fades instead of zooming"),
+    ("bold", "Bold text", "Thicker letters in iOS"),
+    ("dark", "Dark mode", "iOS with a dark background"),
     ("tweaks", "Enable tweak injection", "Tweaks from Sileo load into iOS at its next start"),
     ("fast_cores", "All CPU cores for iOS", "Also when Android wants iOS on the slow ones"),
 ];
 /// The last two switches are not with the display: Sileo's, and the root page's.
 const TWEAKS: usize = TOGGLES.len() - 2;
 const CORES: usize = TWEAKS + 1;
+/// The first two are on the Navigation page.
+const NAVIGATION: usize = 2;
 
 pub struct Ui {
     pub w: f32,
@@ -364,7 +373,7 @@ pub struct Ui {
     knob_lift: [Spring; TOGGLES.len()],
     knob_hold: [f32; TOGGLES.len()],
     prog: f32,
-    pub scroll: [Scroll; 8],
+    pub scroll: [Scroll; 9],
     /// The row that the wallpapers grew out of; the words looked for; whose picture is in which place, and since which frame it is not drawn.
     grown: [f32; 4],
     words: String,
@@ -390,6 +399,8 @@ pub struct Ui {
     dlg: Fade,
     dlg_scale: Fade,
     /// Tab bar minimised while scrolling down (0 full .. 1 compact), and the drag's progress.
+    /// How far the preview's home bar is raised, in dp.
+    rise: Spring,
     compact: Spring,
     compact_drag: f32,
     time: f32,
@@ -403,6 +414,8 @@ const PAGE_PANEL: usize = 4;
 const PAGE_ROOT: usize = 5;
 const PAGE_LANGUAGE: usize = 6;
 const PAGE_WALLPAPERS: usize = 7;
+const PAGE_NAVIGATION: usize = 8;
+const HOME_BAR_H: f32 = 236.0;
 
 impl Ui {
     pub fn new() -> Self {
@@ -430,9 +443,10 @@ impl Ui {
             newer: String::new(),
             dlg: Fade::new(0.0),
             dlg_scale: Fade::new(1.2),
+            rise: Spring::ios(0.0, 1.0, 0.3),
             compact: Spring::ios(0.0, 0.8, 0.3),
             compact_drag: 0.0,
-            scroll: [Scroll::default(); 8],
+            scroll: [Scroll::default(); 9],
             grown: [0.0; 4],
             words: String::new(),
             places: vec![(0, 0); crate::gfx::PLACES],
@@ -444,7 +458,7 @@ impl Ui {
             gpu: (String::new(), false),
             fw: State::load(firmware::current()),
             ipa_to: None,
-            toggles: [true, crate::ios::one_ui(), true, crate::camera::by_default(), false, false, false],
+            toggles: [true, true, true, crate::camera::by_default(), false, false, false, false, false, false, false, false, false],
             serial: "F2LXR18N0A7K".into(),
             toast: None,
             time: 0.0,
@@ -468,6 +482,8 @@ impl Ui {
         for l in s.lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             if let Some(i) = TOGGLES.iter().position(|t| t.0 == k) { self.toggles[i] = v == "1"; }
+            // The switch that 0.4 had for it: kept before the next save leaves it out.
+            if k == "home_gap" && !crate::data_dir().join("home_bar").exists() { crate::ios::choose("home_bar", (v == "1") as usize); }
             if k == "serial" && !v.is_empty() { self.serial = v.to_string(); }
         }
     }
@@ -508,12 +524,12 @@ impl Ui {
             Screen::Setup(n) if n > 0 => { self.nav(Screen::Setup(n - 1), self.tab, Nav::Pop); true }
             Screen::Main if self.tab != 0 => { self.set_tab(0); true }
             Screen::Boot => {
-                if !crate::ios::running() { self.act(Action::CloseBoot); } else if !crate::ios::home() { self.act(Action::Hide); }
+                if !crate::ios::running() { self.act(Action::CloseBoot); } else if (!crate::ios::IN_FRONT.load(std::sync::atomic::Ordering::Relaxed) || crate::ios::setting("back_home", true)) && !crate::ios::home() { self.act(Action::Hide); }
                 true
             }
             Screen::Panel => { self.act(Action::ClosePanel); true }
             Screen::Wallpapers => { self.nav(self.root_from, self.tab, Nav::Shrink); true }
-            Screen::Root | Screen::Language => { self.nav(self.root_from, self.tab, Nav::Pop); true }
+            Screen::Root | Screen::Language | Screen::Navigation => { self.nav(self.root_from, self.tab, Nav::Pop); true }
             _ => false,
         }
     }
@@ -598,6 +614,8 @@ impl Ui {
             moving |= self.knob_lift[i].step(dt) | (self.knob_hold[i] > 0.0);
         }
         for k in &mut self.knobs { moving |= k.step(dt); }
+        if self.screen == Screen::Navigation { self.rise.target = self.raise_dp(crate::ios::raised()); }
+        moving |= self.rise.step(dt);
         let want = match self.fw { State::Downloading { done, .. } => done as f32 / firmware::current().size as f32, _ => 0.0 };
         self.prog += (want - self.prog) * (1.0 - (-dt * 6.0).exp());
         for s in &mut self.scroll { moving |= s.step(dt); }
@@ -651,6 +669,14 @@ impl Ui {
         self.prog = 0.0;
     }
 
+    /// To an iOS that is there, when nothing is left of the chosen one.
+    fn to_present(&mut self) {
+        let there = firmware::present();
+        if !there.iter().any(|f| f.build == firmware::current().build) {
+            if let Some(&f) = there.first() { self.switch(f); }
+        }
+    }
+
     fn poll_download(&mut self) {
         #[cfg(target_os = "android")]
         match crate::android::download_state() {
@@ -663,7 +689,7 @@ impl Ui {
 
     // ---------- Input ----------
 
-    fn page(&self) -> usize { match self.screen { Screen::Setup(_) => PAGE_SETUP, Screen::Panel => PAGE_PANEL, Screen::Root => PAGE_ROOT, Screen::Language => PAGE_LANGUAGE, Screen::Wallpapers => PAGE_WALLPAPERS, _ => self.tab } }
+    fn page(&self) -> usize { match self.screen { Screen::Setup(_) => PAGE_SETUP, Screen::Panel => PAGE_PANEL, Screen::Root => PAGE_ROOT, Screen::Language => PAGE_LANGUAGE, Screen::Wallpapers => PAGE_WALLPAPERS, Screen::Navigation => PAGE_NAVIGATION, _ => self.tab } }
 
     /// phase 0 down, 1 move, 2 up.
     pub fn touch(&mut self, id: u64, phase: u8, x: f32, y: f32) {
@@ -764,12 +790,15 @@ impl Ui {
                 crate::android::cancel_download();
                 self.fw = State::None;
                 self.fw.save(firmware::current());
-                // Nothing is left of this one: back to the iOS that is there.
-                if !firmware::current().prepared() {
-                    if let Some(&f) = firmware::present().first() { self.switch(f); }
-                }
+                self.to_present();
                 self.toast(if c == Confirm::RemoveFirmware { "Firmware removed" } else { "Download deleted" });
             }
+            // It may have been started while the question was open.
+            Confirm::RemoveIos if crate::ios::running() || crate::ios::busy() => self.toast("Stop iOS first"),
+            Confirm::RemoveIos => match crate::ios::remove(&crate::ios::dir()) {
+                Ok(()) => { self.to_present(); self.toast("iOS removed"); }
+                Err(e) => { log::warn!("iOS not removed: {e}"); self.toast("iOS could not be removed"); }
+            },
             Confirm::RemoveDriver => {
                 let _ = std::fs::remove_dir_all(crate::data_dir().join("driver"));
                 self.toast("GPU driver removed");
@@ -859,7 +888,9 @@ impl Ui {
                 self.nav(Screen::Main, 0, Nav::Fade);
             }
             Action::Tab(n) => self.set_tab(n),
-            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings(); }
+            Action::Toggle(i) => { self.toggles[i] = !self.toggles[i]; self.knobs[i].target = self.toggles[i] as u8 as f32; self.save_settings();
+                if ["ahead", "no_widgets"].contains(&TOGGLES[i].0) || crate::ios::LOOKS.iter().any(|l| l.0 == TOGGLES[i].0) { self.toast_next(if self.toggles[i] { "On" } else { "Off" }); }
+            }
             Action::Serial => self.ask(Confirm::NewSerial),
             Action::ShareLogs => {
                 let rows: Vec<String> = self.device.rows().iter().map(|r| format!("{}: {} ({:?})", r.title, r.value, r.level)).collect();
@@ -883,6 +914,13 @@ impl Ui {
                 self.scroll[PAGE_LANGUAGE].y = 0.0;
                 self.nav(Screen::Language, self.tab, Nav::Push);
             }
+            Action::Navigation => {
+                self.root_from = self.screen;
+                self.scroll[PAGE_NAVIGATION].y = 0.0;
+                self.rise.x = self.raise_dp(crate::ios::raised());
+                self.nav(Screen::Navigation, self.tab, Nav::Push);
+            }
+            Action::Raise(n) => { crate::ios::choose("home_bar", n); let name = self.raise_name(n); self.toast_next(&name); }
             Action::SetLanguage(l) => {
                 crate::i18n::choose(l);
                 self.toast(if crate::ios::running() { "Saved, for the next start of iOS" } else { "Saved" });
@@ -948,6 +986,8 @@ impl Ui {
                 crate::android::ask_wifi_name();
             },
             Action::DeleteFirmware => self.ask(Confirm::RemoveFirmware),
+            Action::DeleteIos if crate::ios::running() || crate::ios::busy() => self.toast("Stop iOS first"),
+            Action::DeleteIos => self.ask(Confirm::RemoveIos),
             Action::RemoveDriver => self.ask(Confirm::RemoveDriver),
             Action::RemovePasscode => self.ask(Confirm::RemovePasscode),
             Action::Renderer(cpu) => if cpu != crate::ios::cpu_chosen() {
@@ -1109,6 +1149,7 @@ impl Ui {
             Screen::Root => self.root(d),
             Screen::Language => self.language(d),
             Screen::Wallpapers => self.wallpapers(d),
+            Screen::Navigation => self.navigation(d),
         }
     }
 
@@ -1687,10 +1728,12 @@ impl Ui {
         y = self.group(d, x, y, w, "GPU", &gpu);
         let sileo = self.sileo_rows();
         y = self.group(d, x, y, w, "SILEO", &sileo);
-        y = self.group(d, x, y, w, "FIRMWARE", &[
+        let mut fw = vec![
             Row::Value("file-up", "Import IPSW", String::new(), Action::Import),
             Row::Danger("trash-2", "Remove firmware", Action::DeleteFirmware),
-        ]);
+        ];
+        if crate::ios::prepared() { fw.push(Row::Danger("trash-2", "Remove iOS", Action::DeleteIos)); }
+        y = self.group(d, x, y, w, "FIRMWARE", &fw);
         y = self.group(d, x, y, w, "HELP", &[
             Row::Value("scroll-text", "Share logs", String::new(), Action::ShareLogs),
             Row::Value("download", "Check for updates", crate::VERSION.into(), Action::CheckUpdate),
@@ -1704,7 +1747,7 @@ impl Ui {
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
-        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), firmware::current().island)).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), firmware::current().island)).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
         for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island)] {
             if p == Pick::Island && firmware::current().island { continue; } // always on, as on that iPhone
             rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
@@ -1714,7 +1757,7 @@ impl Ui {
             let n = crate::ios::smooth();
             rows.push(Row::Choice("layers", "Smooth frames", ["Off", "1", "2"].iter().zip(0..).map(|(l, i)| (l.to_string(), i == n, Action::Smooth(i))).collect()));
         }
-        rows.extend(TOGGLES[..TWEAKS].iter().enumerate().map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
+        rows.extend(TOGGLES[..TWEAKS].iter().enumerate().skip(NAVIGATION).map(|(i, t)| Row::Toggle(t.1, t.2, self.toggles[i], Action::Toggle(i))));
         rows
     }
 
@@ -1736,6 +1779,58 @@ impl Ui {
         rows.extend(LANGS.iter().enumerate().map(|(i, l)| Row::Check(l.name, if l.ios_only() { "iOS only" } else { "" }, now == Some(i), Action::SetLanguage(Some(i)))));
         let y = self.group(d, 16.0, y - 22.0, self.w - 32.0, "", &rows);
         self.end_page(PAGE_LANGUAGE, y + 30.0 + sy);
+    }
+
+    /// A choice of ios::RAISES in dp, as far as it goes on this phone.
+    fn raise_dp(&self, n: usize) -> f32 { let k = crate::ios::density(); crate::ios::gap_for(n, (self.h * k) as u32) as f32 / k }
+    fn raise_name(&self, n: usize) -> String {
+        match n { 0 => tr("Off").into_owned(), 1 => format!("{} · {:.0} dp", tr("Auto"), self.raise_dp(1)), n => format!("{n} dp") }
+    }
+
+    /// Where iOS's home bar is and what Android's gestures do there, with a picture of it.
+    fn navigation(&mut self, d: &mut Draw) {
+        let sy = self.scroll[PAGE_NAVIGATION].y;
+        let (x, w) = (16.0, self.w - 32.0);
+        let y = self.back_row(d, self.top + 14.0 - sy);
+        let y = self.title(d, y, "Navigation", "iOS ends a little higher, clear of Android's own swipe up");
+        self.home_bar(d, x, y - 4.0, w);
+        let y = y + HOME_BAR_H + 16.0;
+        let now = crate::ios::raised();
+        let rows: Vec<Row> = crate::ios::RAISES.iter().map(|&n| {
+            let name = match n { 0 => "Off", 1 => "Auto", 16 => "16 dp", 24 => "24 dp", 32 => "32 dp", 40 => "40 dp", _ => "48 dp" };
+            Row::Check(name, match n { 0 => "As on an iPhone", 1 => "Above Android's gestures", _ => "" }, n == now, Action::Raise(n))
+        }).collect();
+        let y = self.group(d, x, y, w, "Raise the home bar", &rows);
+        let rows: Vec<Row> = (0..NAVIGATION).map(|i| Row::Toggle(TOGGLES[i].1, TOGGLES[i].2, self.toggles[i], Action::Toggle(i))).collect();
+        let y = self.group(d, x, y, w, "Android", &rows);
+        self.end_page(PAGE_NAVIGATION, y + 30.0 + sy);
+    }
+
+    /// The lower end of an iPhone with an app open, to scale: 414 points wide, iOS's tab bar of 49 points over the 34 that it keeps clear, in
+    /// them the home bar, 148 by 5 points and 8 above the edge. What Androi leaves to Android is black under it.
+    fn home_bar(&mut self, d: &mut Draw, x: f32, y: f32, w: f32) {
+        self.card(d, x, y, w, HOME_BAR_H);
+        let pw = (w - 72.0).min(320.0);
+        let (k, gap) = (pw / 414.0, self.rise.x.max(0.0) * pw / self.w);
+        let (px, py, ph) = (x + (w - pw) / 2.0, y + 20.0, HOME_BAR_H - 40.0);
+        let end = py + ph - gap;
+        d.rect(Layer::Over, px - 6.0, py - 6.0, pw + 12.0, ph + 12.0, 34.0, rgba(0x48484A, 1.0));
+        d.rect(Layer::Over, px, py, pw, ph, 28.0, rgba(0x000000, 1.0));
+        d.rect(Layer::Over, px, py, pw, ph - gap, 28.0, rgba(0xF7F7FA, 1.0));
+        // A raised picture ends in a straight edge.
+        d.rect(Layer::Over, px, end - 60.0, pw, 60.0, 28.0 * (1.0 - gap / 8.0).clamp(0.0, 1.0), rgba(0xF7F7FA, 1.0));
+        d.rect(Layer::Over, px, end - 83.0 * k, pw, 0.5, 0.0, rgba(0x000000, 0.2));
+        let bar = end - 83.0 * k;
+        let rows = ((bar - py - 14.0) / (52.0 * k)).floor().max(0.0) as usize;
+        for i in 0..rows {
+            let ry = bar - (i as f32 + 1.0) * 52.0 * k;
+            d.rect(Layer::Over, px + 18.0 * k, ry + 10.0 * k, 32.0 * k, 32.0 * k, 8.0 * k, rgba([0x34C759, 0x007AFF, 0xFF9500, 0xAF52DE][i % 4], 1.0));
+            d.rect(Layer::Over, px + 64.0 * k, ry + 21.0 * k, (120.0 + 50.0 * (i % 3) as f32) * k, 10.0 * k, 5.0 * k, rgba(0x000000, 0.18));
+        }
+        for i in 0..4 {
+            d.rect(Layer::Over, px + pw * (i as f32 + 0.5) / 4.0 - 13.0 * k, bar + 10.0 * k, 26.0 * k, 26.0 * k, 8.0 * k, rgba(if i == 0 { 0x007AFF } else { 0x8E8E93 }, 1.0));
+        }
+        d.rect(Layer::Over, px + (pw - 148.0 * k) / 2.0, end - 13.0 * k, 148.0 * k, 5.0 * k, 2.5 * k, rgba(0x000000, 1.0));
     }
 
     /// Wallpapers from the web, for iOS 18: a picture, its name and one button each.
@@ -1961,6 +2056,7 @@ impl Ui {
         if let Confirm::Pick(p) = self.shown { return self.picker(d, p, k); }
         let newer = format!("Androi {} is out", self.newer);
         let gone = format!("The {:.1} GB file is deleted. You need to download it again.", firmware::current().size as f64 / 1e9);
+        let ios_gone = format!("iOS {} is deleted with its apps, photos and settings. To use it again, prepare it again.", firmware::current().version);
         let (no, no_act, main) = match self.shown {
             Confirm::Update => ("Later", Action::CloseDialog, GREEN),
             Confirm::Limit => ("Start anyway", Action::Start, GREEN),
@@ -1971,6 +2067,7 @@ impl Ui {
             Confirm::Update => (newer.as_str(), "GitHub has the APK. Install it over this one: iOS, your apps and settings stay.", "Download"),
             Confirm::Limit => ("Android would stop iOS", "This phone lets an app run 32 processes, and iOS runs more than 100. Lift that limit once, then start iOS.", "Show how"),
             Confirm::RemoveFirmware => ("Remove firmware?", gone.as_str(), "Remove"),
+            Confirm::RemoveIos => ("Remove iOS", ios_gone.as_str(), "Remove"),
             Confirm::CancelDownload => ("Delete the download?", "What is downloaded so far is deleted. The next download starts from 0%. Use Stop to pause it instead.", "Delete"),
             Confirm::NewSerial => ("New serial number?", "iOS will see a different iPhone, so it may need to be activated and signed in again.", "Change"),
             Confirm::InstallSileo => ("Install Sileo?", "Sileo, dpkg and apt are downloaded from Procursus, and ElleKit, which loads tweaks, from its own site (24 MB), under their own licenses. Packages can change or break iOS in Androi, so install only what you trust.", "Install"),

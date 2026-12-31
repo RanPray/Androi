@@ -42,12 +42,29 @@ Barra de navegación de Android
 Siempre visible, para que deslizar arriba llegue a iOS
 Subir la barra de inicio
 iOS termina un poco más arriba, lejos del gesto de Android
+Navegación
+Como en un iPhone
+Por encima de los gestos de Android
+Atrás lleva al inicio
+El gesto atrás de Android es el botón de inicio de iOS
 Imagen en imagen
 Una ventana pequeña de iOS al salir de la app
 Cámara
 iOS usa las lentes del teléfono. No: ahorra memoria
 Fotogramas y driver de GPU
 Una línea pequeña sobre iOS, como 60 FPS · Turnip
+Generación de fotogramas
+Experimental, solo Adreno. Los bordes en movimiento pueden parpadear
+Sin widgets
+Menos trabajo para iOS. Los widgets quedan vacíos
+Reducir transparencia
+Menos desenfoques en iOS, menos trabajo para la GPU
+Reducir movimiento
+iOS funde en lugar de hacer zoom
+Texto en negrita
+Letras más gruesas en iOS
+Modo oscuro
+iOS con fondo oscuro
 Activar inyección de tweaks
 Los tweaks de Sileo cargan en el próximo inicio de iOS
 Todos los núcleos para iOS
@@ -275,3 +292,7 @@ iOS no aceptó el fondo
 Este fondo está dañado
 Este fondo es demasiado grande
 Importar tendies
+Eliminar iOS
+iOS {} se elimina con sus apps, fotos y ajustes. Para volver a usarlo, prepáralo de nuevo.
+iOS eliminado
+No se pudo eliminar iOS

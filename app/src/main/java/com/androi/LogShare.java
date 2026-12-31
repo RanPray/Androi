@@ -7,6 +7,12 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,15 +27,15 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Settings › Share logs: one ZIP with the device check, what files/ holds, Androi's log (this run
- * and the last), the firmware preparation's and androk's logs, this app's logcat and iOS's crash
+ * Settings › Share logs: one ZIP with the device check, what files/ holds, Androi's, androk's and
+ * the GPU host's logs (this run and the last), the firmware preparation's, this app's logcat and iOS's crash
  * reports. A log is its last LOG_TAIL bytes: androk's grows for as long as iOS runs.
  */
 final class LogShare {
     // A traced boot writes 20 MB or more of androk.log; the zip compresses it about 10x.
     private static final long LOG_TAIL = 64L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
-    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "gpu-host.log"};
+    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "androk.prev.log", "gpu-host.log", "gpu-host.prev.log"};
     private static final String[] CRASH_DIRS = {
         "ios/root/private/var/mobile/Library/Logs/CrashReporter", "ios/root/private/var/root/Library/Logs/CrashReporter",
         "ios-24C69/root/private/var/mobile/Library/Logs/CrashReporter", "ios-24C69/root/private/var/root/Library/Logs/CrashReporter",
@@ -49,6 +55,28 @@ final class LogShare {
         }, "androi-logs").start();
     }
 
+    /** What the phone's GPU driver has for making a frame out of two (Adreno's extensions). */
+    private static String frameGeneration() {
+        EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] v = new int[2], n = new int[1];
+        EGLConfig[] configs = new EGLConfig[1];
+        // Not ended with eglTerminate: the app's own window may use this display.
+        if (!EGL14.eglInitialize(d, v, 0, v, 1)
+                || !EGL14.eglChooseConfig(d, new int[] { EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE }, 0, configs, 0, 1, n, 0)
+                || n[0] == 0) return "no OpenGL ES 3";
+        EGLContext c = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE }, 0);
+        EGLSurface s = EGL14.eglCreatePbufferSurface(d, configs[0], new int[] { EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE }, 0);
+        StringBuilder found = new StringBuilder();
+        if (EGL14.eglMakeCurrent(d, s, s, c)) {
+            String all = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            for (String e : (all == null ? "" : all).split(" ")) if (e.contains("extrapolation") || e.contains("motion_estimation")) found.append(e).append(' ');
+            EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+        }
+        EGL14.eglDestroySurface(d, s);
+        EGL14.eglDestroyContext(d, c);
+        return found.length() == 0 ? "none" : found.toString();
+    }
+
     static File collect(Activity c, String device) throws IOException {
         File home = c.getFilesDir();
         File dir = LogProvider.dir(c);
@@ -57,7 +85,7 @@ final class LogShare {
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
         File zip = File.createTempFile("androi-logs-" + stamp + "-", ".zip", dir);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\n\n" + listing(home));
+            text(out, "device.txt", "Collected " + new Date() + "\n\n" + device + "\nFrame generation: " + frameGeneration() + "\n\n" + exits(c) + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
@@ -79,6 +107,17 @@ final class LogShare {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         send.setClipData(ClipData.newRawUri(zip.getName(), uri));  // the grant reaches the chooser's pick
         try { a.startActivity(Intent.createChooser(send, "Share logs")); } catch (Exception ignored) { }
+    }
+
+    /** Why Android says the app's last processes ended: memory, a crash or the user. The logs only stop there. */
+    private static String exits(Activity c) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return "";
+        StringBuilder s = new StringBuilder("Last ends of the app, by Android:\n");
+        try {
+            for (android.app.ApplicationExitInfo e : c.getSystemService(android.app.ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 8))
+                s.append("  ").append(new Date(e.getTimestamp())).append(": ").append(e).append('\n');
+        } catch (RuntimeException e) { s.append("  ").append(e).append('\n'); }
+        return s.append('\n').toString();
     }
 
     /** What files/ holds, one level down, with sizes and when each file was last written. */

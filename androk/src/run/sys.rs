@@ -169,7 +169,10 @@ fn put<T: Copy>(a: u64, v: T) -> Result<(), i32> {
     Ok(())
 }
 fn path(a: u64, follow: bool) -> Result<std::ffi::CString, i32> {
-    let p = fs().host(cstr(a)?, follow)?;
+    let g = cstr(a)?;
+    // Our video encoder ends no session it refused, and Andarium tries sizes until one is refused: it sees none.
+    if unsafe { super::ANDARIUM } && g.windows(19).any(|w| w == b"/VideoEncoders/Slim") { return Err(darwin::ENOENT); }
+    let p = fs().host(g, follow)?;
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| EINVAL)
 }
 use crate::ipc;
@@ -658,6 +661,7 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
             let Some(at) = vm::place(unsafe { *(a[1] as *const u64) }, size, mask.wrapping_add(1), flags as u32) else { return 3 };
             let r = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
             if r == libc::MAP_FAILED { return 3; } // KERN_NO_SPACE
+            vm::touched(b'a', at, size);
             unsafe { *(a[1] as *mut u64) = at };
             OK
         }
@@ -752,6 +756,13 @@ fn mach(n: u64, a: [u64; 8]) -> u64 {
         76 => match ipc::port_type(a[1] as u32) { // mach_port_type(task, name, *type)
             Some(t) => { unsafe { *(a[2] as *mut u32) = t }; OK }
             None => 15, // KERN_INVALID_NAME
+        },
+        90 => loop { // mach_wait_until(deadline): KERN_ABORTED when a signal ends it
+            let left = a[0].saturating_sub(super::commpage::absolute_time());
+            if left == 0 { break OK; }
+            if super::signal::waiting() { break 14; }
+            let ns = (left as u128 * 125 / 3).min(3_600_000_000_000) as i64;
+            unsafe { libc::nanosleep(&libc::timespec { tv_sec: ns / 1_000_000_000, tv_nsec: ns % 1_000_000_000 }, std::ptr::null_mut()) };
         },
         89 => { unsafe { *(a[0] as *mut [u32; 2]) = [125, 3] }; OK } // mach_timebase_info: 24 MHz
         88 => 46, // exclaves_ctl: KERN_NOT_SUPPORTED, as on a device without exclaves (the XR's A12)
@@ -878,6 +889,7 @@ const SYSCTLS: &[(&str, fn() -> Vec<u8>)] = &[
     ("vm.memory_pressure", || i32v(0)), ("vm.page_free_count", || i32v(100000)), ("vm.vm_page_free_target", || i32v(4000)),
     ("vm.shared_region_pager_reclaimed", || i32v(0)), ("vm.ecc.enabled", || i32v(0)),
     ("machdep.ptrauth_enabled", || i32v(hwcap(1 << 30))), // HWCAP_PACA
+    ("machdep.virtual_address_size", || i32v(39)), // 64 - T0SZ_BOOT, on an iPhone
     ("machdep.wake_abstime", || i64v(0)), ("machdep.wake_conttime", || i64v(0)),
     ("security.mac.lockdown_mode_state", || i32v(0)), ("security.mac.lockdown_mode_state_public", || i32v(0)),
     ("security.codesigning.config", || i32v(0)),
@@ -953,7 +965,7 @@ fn mmap(a: [u64; 8]) -> R {
     let len = vm::round(len);
     let fixed = flags & 0x10 != 0;
     if fixed && !vm::inside(addr, len) { return Err(EINVAL); }
-    let at = vm::place(addr, len, vm::PAGE, if fixed { 0x4000 } else { 1 }).ok_or(12)?;
+    let at = if fixed { vm::place(addr, len, vm::PAGE, 0x4000) } else { vm::at_hint(addr, len) }.ok_or(12)?;
     let anon = flags & 0x1000 != 0;
     // MAP_JIT (0x800) is shared memory: JavaScriptCore writes its code at a second address (vm::share), and
     // of private memory that can execute it got a copy, so Safari's pages ran into empty code.
@@ -964,6 +976,7 @@ fn mmap(a: [u64; 8]) -> R {
     if anon && len >= 256 << 20 { lf |= libc::MAP_NORESERVE; }
     let r = unsafe { libc::mmap(at as _, len as usize, prot, lf, if anon { -1 } else { fd }, if anon { 0 } else { off }) };
     if r == libc::MAP_FAILED { return Err(host_err()); }
+    vm::touched(b'a', at, len);
     vm::changed();
     if len >= 16 << 20 { log(&format!("androk: big mmap {len:#x} flags {flags:#x} fd {fd}")); }
     // What follows a file's end in its last page is zeroes; of a 16 KiB page Linux gives only its own 4 KiB
@@ -1378,6 +1391,7 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 if ours || super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(a[2]);
             }
+            if fd < 3 && unsafe { super::ANDARIUM } { printed(fd, bytes(a[1], a[2])); }
             host(unsafe { libc::write(fd, a[1] as _, a[2] as usize) } as i64)
         }
         216 => { let p = path(a[0], true)?; as_root(&[&p], || unsafe { libc::open(p.as_ptr(), darwin::open_flags(a[1]) | libc::O_CLOEXEC, a[4] as u32) } as i64) } // open_dprotected_np: no protection classes
@@ -1492,12 +1506,14 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
             // MADV_FREE (5), MADV_FREE_REUSABLE (7): malloc gives freed pages back; Linux MADV_FREE is the same promise (after iDroid)
             5 | 7 => {
                 let (lo, hi) = ((a[0] + 4095) & !4095, (a[0] + a[1]) & !4095);
-                if lo < hi { unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
+                if lo < hi { vm::touched(b'f', lo, hi - lo); unsafe { libc::madvise(lo as _, (hi - lo) as usize, libc::MADV_FREE) }; }
                 ok(0)
             }
             _ => ok(0),
         },
         46 => super::signal::action(a[0], a[1], a[2]),
+        83 => super::signal::timer(a[0], a[1], a[2]),
+        86 => if a[1] == 0 { Err(EFAULT) } else { super::signal::timer(a[0], 0, a[1]) },
         48 | 329 => super::signal::mask(a[0], a[1], a[2]),
         330 | 422 => super::signal::wait(a[0], a[1]),
         331 => ok(0), // __disable_threadsignal
@@ -1662,7 +1678,8 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if a[2] == 0x8bad_f00d && TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
                     super::dump_threads(pid);
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    unsafe { libc::kill(pid, libc::SIGCONT) }; // runningboardd stopped it first, so none ever told
+                    std::thread::sleep(std::time::Duration::from_millis(400));
                 }
                 return host(unsafe { libc::kill(pid, libc::SIGKILL) } as i64);
             }
@@ -1750,6 +1767,9 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
                 let text: String = iov.iter().map(|v| String::from_utf8_lossy(bytes(v.iov_base as u64, (v.iov_len as u64).min(600))).into_owned()).collect();
                 if super::told(&text) { log(&format!("  stderr: {}", text.replace('\n', " "))); }
                 return ok(iov.iter().map(|v| v.iov_len as u64).sum());
+            }
+            if fd < 3 && unsafe { super::ANDARIUM } {
+                for v in unsafe { std::slice::from_raw_parts(a[1] as *const libc::iovec, (a[2] as usize).min(16)) } { printed(fd, bytes(v.iov_base as u64, v.iov_len as u64)); }
             }
             host(unsafe { libc::writev(fd, a[1] as _, a[2] as i32) } as i64)
         }
@@ -1843,14 +1863,20 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
         302 => { super::mutex::drop(a[0]); ok(0) }
         305 => { // cvwait(cv, lsgen, ugen, mutex, mugen, flags, sec, nsec): sleeps on U while it is ugen
             let u = cv_useq(a[0]);
-            let ts = libc::timespec { tv_sec: a[6] as i64, tv_nsec: a[7] as i32 as i64 };
+            // Andarium tries the phone's video encoder before its machine starts, and gives it 300 s; it goes on without.
+            let sec = if unsafe { super::ANDARIUM } && matches!(a[6], 298..=300) { 3 } else { a[6] };
+            let ts = libc::timespec { tv_sec: sec as i64, tv_nsec: a[7] as i32 as i64 };
             if a[3] != 0 { super::mutex::drop(a[3]); } // the kernel hands a contended mutex on first
             let r = unsafe { libc::syscall(libc::SYS_futex, u, libc::FUTEX_WAIT, a[2] as u32, if a[6] != 0 || a[7] != 0 { &ts as *const _ } else { std::ptr::null() }, 0, 0) };
             if r != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ETIMEDOUT) { return Err(60); }
             Err(4) // EINTR: libpthread takes it for a wakeup and settles the sequence words itself
         }
         // cvsignal and cvbroad wake every waiter: a spurious wakeup is allowed, a lost one is not.
-        303 | 304 => { unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) }; ok(0) }
+        303 | 304 => {
+            if n == 304 && a[3] != 0 { tell_waiter(unsafe { &*(cv_useq(a[0]) as *const std::sync::atomic::AtomicU32) }, a[1] as u32, a[2] as u32); }
+            unsafe { libc::syscall(libc::SYS_futex, cv_useq(a[0]), libc::FUTEX_WAKE, i32::MAX, 0, 0, 0) };
+            ok(0)
+        }
         312 => ok(0), // cvclrprepost
         // mach_eventlink_signal, _wait_until, _signal_wait_until: the count in the low 56 bits, a kern_return_t above.
         496 => ok(ipc::eventlink_signal(a[0] as u32) << 56),
@@ -1926,6 +1952,17 @@ fn bsd_call(n: u64, a: [u64; 8]) -> R {
 fn cv_useq(cv: u64) -> *mut u32 {
     let bits = unsafe { ((cv + 12) as *const u32).read_unaligned() };
     (cv + if (bits >> 29) & 1 != 0 { 24 } else { 32 }) as *mut u32
+}
+
+/// A signal to one thread (pthread_cond_signal_thread_np: SwiftUI's lock between the main thread and the one that draws) comes
+/// with U as it was, unlike the others. A waiter that had read U and did not sleep yet missed it, and both threads waited for good:
+/// Camera did not leave its video and iOS's watchdog ended it. U goes on to the signaller's L first. After iDroid's bsd.cpp (GPL-3.0).
+fn tell_waiter(u: &std::sync::atomic::AtomicU32, l: u32, mut seen: u32) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let limit = l & !0xff;
+    while (limit.wrapping_sub(seen) as i32) > 0 {
+        match u.compare_exchange(seen, limit, SeqCst, SeqCst) { Ok(_) => return, Err(now) => seen = now }
+    }
 }
 
 /// Waiters per unfair-lock address in this process.
@@ -2108,6 +2145,16 @@ fn lock_refused(fd: i32, mut fl: libc::flock, lc: i32, refused: bool) {
     log(&format!("androk: a lock of {} was refused 64 times: bytes {}+{} are held by pid {} (-1: by an open file), type {}", path.display(), fl.l_start, fl.l_len, fl.l_pid, fl.l_type));
 }
 
+/// What Andarium says goes into our log too: why its machine did not start, and what its Linux prints.
+/// shortcut: at most 6000 lines a run, so that a talking Linux does not fill the log
+fn printed(fd: i32, text: &[u8]) {
+    static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(6000);
+    for l in String::from_utf8_lossy(&text[..text.len().min(4096)]).lines().filter(|l| !l.trim().is_empty()) {
+        if LEFT.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_err() { return; }
+        log(&format!("  says {fd}: {l}"));
+    }
+}
+
 fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
     match cmd {
         63 => ok(4), // F_GETPROTECTIONCLASS: class D, no data protection (after iDroid)
@@ -2168,8 +2215,15 @@ fn fcntl(fd: i32, cmd: i32, arg: u64) -> R {
             if arg != 0 { let len = unsafe { *((arg + 16) as *const u64) }; put(arg + 24, len)?; }
             ok(0)
         }
+        99 => { // F_PUNCHHOLE: struct fpunchhole { flags, reserved, i64 offset, i64 length }
+            let d = bytes(arg, 24);
+            let n = |i: usize| i64::from_le_bytes(d[i..i + 8].try_into().unwrap());
+            if n(0) as u32 != 0 || n(8) < 0 || n(16) <= 0 { return Err(EINVAL); }
+            host(unsafe { libc::fallocate(fd, libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, n(8) as _, n(16) as _) } as i64)
+        }
         44 | 68 | 76 => ok(0), // F_RDADVISE, F_SETSTATICCONTENT (CoreMedia's caches), F_SINGLE_WRITER: hints
         45 | 51 | 64 | 85 | 101 => ok(0), // F_RDAHEAD, F_FULLFSYNC, F_SETPROTECTIONCLASS (no classes), F_BARRIERFSYNC, F_SPECULATIVE_READ
+        73 | 74 => ok(cmd as u64 & 1 ^ 1), // F_SETNOSIGPIPE, F_GETNOSIGPIPE: always so (signal.rs)
         _ => { log(&format!("androk: fcntl {cmd} missing")); Err(EINVAL) }
     }
 }
@@ -2191,6 +2245,19 @@ mod xattr_tests {
         let files = get(8).ok().unwrap();
         assert!(files[0] < 1 << 32 && get(0x1008).is_ok_and(|l| l == files));
         assert!(get(9).is_err());
+    }
+
+    #[test]
+    fn a_punched_hole_reads_zero_and_keeps_the_size() {
+        use std::os::fd::AsRawFd;
+        let p = std::env::temp_dir().join(format!("androk-hole-{}", std::process::id()));
+        std::fs::write(&p, vec![7u8; 16384]).unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        let hole = |at: i64, len: i64| super::fcntl(f.as_raw_fd(), 99, [0i64, at, len].as_ptr() as u64);
+        assert!(hole(4096, 8192).is_ok() && hole(4096, 0).is_err());
+        let now = std::fs::read(&p).unwrap();
+        assert!(now.len() == 16384 && now[4096..12288].iter().all(|&b| b == 0) && now[4095] == 7 && now[12288] == 7);
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]
@@ -2232,6 +2299,15 @@ mod xattr_tests {
 
 #[cfg(test)]
 mod call_tests {
+    #[test]
+    fn a_signal_to_one_thread_is_seen_by_one_not_asleep_yet() {
+        let after = |u: u32, l: u32, seen: u32| { let u = u.into(); super::tell_waiter(&u, l, seen); u.into_inner() };
+        assert_eq!(after(0x100, 0x203, 0x100), 0x200); // was left as it was: the waiter slept on it for good
+        assert_eq!(after(0x200, 0x303, 0x100), 0x300); // another signal came between
+        assert_eq!(after(0x400, 0x303, 0x100), 0x400); // never back
+        assert_eq!(after(0xffff_ff00, 0x103, 0xffff_ff00), 0x100); // round the end
+    }
+
     #[test]
     fn a_thread_that_waits_for_a_lock_stands_still() {
         let took = |option: u64, time: u64| { let t = std::time::Instant::now(); super::mach(61, [0, option, time, 0, 0, 0, 0, 0]); t.elapsed().as_micros() };

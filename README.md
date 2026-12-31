@@ -25,16 +25,6 @@
 </p>
 <p align="center"><sub>iOS 27.3 on a Poco F7. Both pictures are screenshots from the phone.</sub></p>
 
-## New in 0.4
-
-- **MediaTek phones with a Mali GPU**, such as the Helio G99, draw iOS with the GPU: Androi brings the PanVK driver.
-- **iOS 27.3 starts on more phones**: older processors, and those without pointer authentication.
-- **Animated wallpapers** (`.tendies`), found and applied in Androi's Settings.
-- **Sileo on iOS 27.3**, Safari on older processors, no more frozen picture after a few screen locks.
-- **Raise the home bar**: iOS's swipe up no longer meets Samsung's.
-
-Coming from 0.3? Install 0.4 over it: iOS, your apps and settings stay. All of it is in the [release notes](RELEASE.md).
-
 ## What Androi is
 
 Androi is an Android app that runs iOS. You install the APK, give it Apple's firmware file, and iOS
@@ -88,10 +78,11 @@ Helio G99. Other phones can differ: see [Chips](#chips).
 | ✅ | **Your photo as wallpaper** | Lock Screen and Home Screen |
 | ✅ | **Animated wallpapers** | `.tendies` files, searched for in Androi or your own |
 | ✅ | **Import IPA** | Apps that are not encrypted, such as open source ones |
+| 🟡 | **Androi Store** | New: an app in iOS that searches AltStore sources and installs what you download, in 15 languages |
 | ✅ | **Sileo and tweaks** | With the rootless bootstrap and ElleKit |
 | ✅ | **Files** | With new folders |
 | ✅ | **Languages** | Androi in 15, iOS in 39. Both follow the phone's, or your choice in Settings |
-| 🟡 | **Videos in imported apps** | Most play. The YouTube app loads forever, its website in Safari plays |
+| 🟡 | **Videos in imported apps** | Most play, the YouTube app too |
 | 🟡 | **Vibration, motion sensors, turning the screen** | New, little tested on phones |
 | 🟡 | **The power button** as iOS's side button | New |
 | ⬜ | **Bluetooth, calls, SMS** | Missing |
@@ -122,7 +113,7 @@ These are in Androi's **Settings**:
 
 - **Rendering quality.** 3× is the sharpest, 2× is lighter. On iOS 27 choose **2× · no liquid glass** if
   frames drop. On iOS 18 there is also 1×, blurry but the lightest for the GPU.
-- **Refresh rate.** 60 Hz asks less of the phone than 120 Hz.
+- **Refresh rate.** 60 Hz asks less of the phone than 120 Hz. iOS 27 has a choice of its own, 60 at first.
 - **Root** (rooted phones only): higher clocks and no process limit. Androi does not need root.
 
 ### Something does not work?
@@ -187,7 +178,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
-| [Release notes](RELEASE.md) | Version 0.4: new, fixed, known issues |
+| [Release notes](RELEASE.md) | What is new, what is fixed, known issues |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS IPSW files: download, check, decryption, unpacking |
@@ -267,15 +258,23 @@ Parts and works Androi includes or builds on:
 | APFS reader (port of `reader.go` and decmpfs of go-apfs v1.0.34, with iDroid's fixes) | `rust/src/prep/apfs.rs` | Apache-2.0, blacktop/go-apfs (`licenses/go-apfs-LICENSE.txt`); GPL-3.0 (iDroid) |
 | LZBITMAP decoder (copied) and the PAC instruction rewrites (from pacstrip) | `rust/src/prep/lzbitmap.rs`, `androk/src/rewrite.rs` | MIT, Copyright (c) 2026 Moizes Sousa and the Bergamota contributors (`licenses/Bergamota-LICENSE.txt`) |
 | androk's Mach IPC, `kevent` and workloops (the event manager lane included), `ulock` waiter counts, port guards as contexts, IOKit registry and user clients, IOSurface (lock results, state page layout), `mach_vm_remap`, NECP and file locks: behaviour and layouts studied and ported | `androk/src/` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/` |
+| Ending daemons that had no work for a minute | `androk/src/jetsam.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/proc.cpp` |
+| Bringing a program's memory back from swap in one go | `androk/src/jetsam.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/swap_warm.h` |
+| A program's own HID device: AssistiveTouch's Home button (`IOHIDResource`) | `androk/src/hid.rs`, `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/iokit.cpp` |
 | androgpu's accelerator service and device client sizes (IOGPU device info 0x218 bytes, configuration 0x40) | `androk/src/iokit.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/gpu.cpp` |
 | The GPU path: the Metal bundle, Metal on Vulkan, and iDroid's patches, `gpu-host` and build scripts for them | `androgpu/reims/`, `rust/ios-drivers/System/Library/Extensions/`; fetched when the app is built | GPL-2.0-or-later or LGPL-3.0-or-later, [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and [metal2vulkan](https://github.com/steelbrain/metal2vulkan); GPL-3.0 (iDroid) |
 | Turnip, the Vulkan driver for Adreno GPUs | fetched when the app is built | MIT, [Mesa](https://gitlab.freedesktop.org/mesa/mesa) |
 | PanVK, the Vulkan driver for Mali GPUs | fetched when the app is built | MIT, [Mesa](https://gitlab.freedesktop.org/mesa/mesa), as [mali-panvk](https://github.com/JimVulkan/mali-panvk) with a fix of Androi's |
 | The loader of Vulkan drivers | fetched when the app is built | BSD-2-Clause, [libadrenotools](https://github.com/bylaws/libadrenotools) by Billy Laws |
+| iOS's brightness slider for its own window: the backlight service and what is read from it | `androk/src/iokit.rs`, `MainActivity.brightness` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/registry.go`, `kernel/iokit.cpp`, `WindowBrightness` |
 | The sound driver, its records and the volume link | `androaudio/`, `androk/src/audio.rs`, `rust/src/sound.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/audio/`, `kernel/hostlink.cpp`, `VolumeLink` |
 | The network iOS sees (NECP answers, interface and route calls, DNS through Android, the lease for configd) and the Wi-Fi card for wifid | `androk/src/net.rs`, `config.rs`, `wifi.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `kernel/bsd_net.cpp`, `bsd_if.cpp`, `wifi.cpp`, `tools/fwprep/wifi.go` |
 | IPA import: what an app needs to be registered with iOS | `rust/src/ipa.rs`, `rust/guest/lsrebuild.c` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `Installer`, `IpaPayload`, `guest/installer/` |
+| Androi Store: the format of its servers' lists | `androstore/` (GPL-3.0; the icon has Lucide's `download`, ISC) | [AltStore](https://faq.altstore.io/developers/make-a-source) defined it; no code of AltStore's is used. The servers and their apps belong to their makers |
+| Androi Store: a list of open-source apps | read from the network, not part of Androi | [AltGallery](https://github.com/bebound/AltGallery) (MIT) by bebound |
 | The camera: iOS's camera plug-in, the capture profile, the phone's lenses | `androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `guest/camera/`, `tools/fwprep/camera.go`, `CameraLink` |
+| What a finished first setup looks like, and the screen recorder's H.264 switch | `rust/src/ios.rs`, `first_boot_done` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/data.go` |
+| Web pages in 8 bits a colour, and events of a socket that was connected elsewhere | `androk/src/run/cache.rs`, `androk/src/net.rs` (`idle`) | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) `tools/fwprep/cache.go`, `kernel/kevent.cpp` |
 | Share logs ZIP and its content provider (adapted from `LogShare`, `LogProvider`) | `app/src/main/java/com/androi/LogShare.java`, `LogProvider.java` | GPL-3.0, [iDroid](https://github.com/tiann/iDroid) |
 | Rust crates for preparation: sha2, hmac, hkdf, aes, ctr, aes-gcm, p256, base64, lzfse_rust, flate2 | `rust/Cargo.toml` | MIT or Apache-2.0 (each crate's own license) |
 

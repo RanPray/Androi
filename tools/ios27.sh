@@ -3,6 +3,7 @@
 # Last round: a block's release no longer holds the ring the display's signals go behind (the standing Lock Screen)
 # Programs of iOS 27 under androk, for .github/workflows/ios27.yml: from the smallest to launchd. Logs go to logs27/.
 if [ "$1" = wait ]; then # for a commit after this one, 25 minutes at most
+  [ "$GITHUB_REF_NAME" != andarium ] || exit 0 # it would try androk-dev, not this branch
   old=$(git rev-parse HEAD)
   for _ in $(seq 100); do
     git fetch -q --depth 1 origin androk-dev; new=$(git rev-parse FETCH_HEAD)
@@ -32,7 +33,11 @@ if [ ! -e iosroot/Applications/PosterBoard.app/PosterBoard ]; then
     rust/target/release/androi-ci apps os.dmg iosroot
   rm -f os.aea os.dmg; ls iosroot/Applications | wc -l; df -h / | tail -1
 fi
+# On andarium: with Settings' "Without widgets".
+[ "$GITHUB_REF_NAME" != andarium ] || { mkdir -p /tmp/androi; echo no_widgets=1 > /tmp/androi/settings; }
 rust/target/release/androi-ci ready iosroot
+# The speaker's tunings that ios.rs, plain_speaker bypasses: the model's names
+ls iosroot/Library/Audio/Tunings/*/VAD | grep -i speaker | tee logs27/speaker.txt
 python3 - iosroot/System/Library/PrivateFrameworks/CMCapture.framework/V63 <<'EOF'
 import os, plistlib, sys
 for f in ("AVCaptureSession.apple.plist", "AVCaptureSession.plist"):
@@ -75,10 +80,20 @@ grep -B60 -A6 '#0x93$' /tmp/ld.txt | cut -c1-110 | head -400 >> logs27/launchd-1
 run dpkg 120 /var/jb/usr/bin/dpkg -l
 run uicache 60 /var/jb/usr/bin/dash -c 'echo hello; ls /var/jb/Applications'
 export ANDROI_TWEAKS=1
+command -v ffmpeg > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg; } > /dev/null
 # iOS on the GPU's path (lavapipe), with pictures of the screen.
 GPU_HOST=tools/gpu-linux/out/gpu-host timeout 1700 python3 tools/ios27_boot.py androk/target/release/androk iosroot logs27 600 | tee logs27/watch.txt
 pkill -KILL androk; pkill -KILL gpu-host
 rm -f logs27/*.sock; ls -la logs27
+echo '== brightness'; grep -a 'androk: brightness' logs27/boot1.log | cut -d: -f2- | tail -n 40
+echo '== sound'; grep -E '^(settings|tones):' logs27/steps.txt | tee -a logs27/speaker.txt
 echo '== tweaks'; grep -a -o 'androi-tweak: .*' logs27/boot1.log | sort | uniq -c | head -40; grep -a 'tweaks go into' logs27/boot1.log | cut -d: -f2- | sort | uniq -c; ls -la iosroot/private/var/mobile/.eksafemode 2>/dev/null
 gzip -f logs27/*.log
-exit 0
+# Up to 5 steps in a row show nothing new in a good run; a screen that stood still for good made 18 and more, with no crash.
+python3 - <<'EOF'
+import itertools, sys
+told = [("NO new" in l) for l in open("logs27/steps.txt", errors="replace") if "NO new" in l or "first picture after" in l]
+most = max((len(list(g)) for none, g in itertools.groupby(told) if none), default=0)
+print(f"== {len(told)} steps, {most} in a row without a new picture")
+if most >= 6 or not told: sys.exit("THE SCREEN STOOD STILL")
+EOF

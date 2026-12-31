@@ -53,7 +53,7 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// records that it was done.
 /// Code changes by address, for iOS 18.7.2 (22H124): (address, the word there, the word put in).
 /// Applied at every boot, by its first process (each one is checked against its word, so done ones stay).
-const CODE: [(u64, u32, u32); 30] = [
+const CODE: [(u64, u32, u32); 32] = [
     // QuartzCore: the function that waits for an IOAcceleratorES service tries 300 times, 0.1 s
     // apart, and backboardd calls it again and again: with no GPU (the CPU renderer) the boot
     // bar never ends. Its "tried enough" test (cset w8, hi) becomes mov w8, #1: one look.
@@ -125,6 +125,10 @@ const CODE: [(u64, u32, u32); 30] = [
     // older iPhones (mostly half floats, which a GPU blends itself), not the XR ones (550 to 555, "is the GPU older": b.lo, now
     // always). Those must be blended in the shader, and PanVK drew the Dynamic Island's flashlight pink or red with them.
     (0x2_13e4_f930, 0x5400_0103, 0x1400_0008),
+    // WebCore, screenContentsFormat: a web page's layers have 8 bits a colour (0), as the app's screen, not w30r or b3a8 (1), nor half
+    // floats (2): Core Animation's CPU renderer left those white (#18). mov w0, #0; ret. After iDroid's cache.go, contentsFormatForLayer.
+    (0x1_9586_9820, 0xd503_237f, 0x5280_0000),
+    (0x1_9586_9824, 0xd101_83ff, 0xd65f_03c0),
 ];
 
 /// The words of the cache at [addr, addr + size), from its files.
@@ -146,7 +150,7 @@ pub fn kernel_text() -> Option<&'static [u32]> {
 }
 
 /// The same for iOS 27.3 (24C69), in the translated cache.
-const CODE_27: [(u64, u32, u32); 39] = [
+const CODE_27: [(u64, u32, u32); 40] = [
     // QuartzCore, CADeviceSupportsDeepFramebuffer: whether the display has more colours than sRGB (bl MGGetBoolAnswer) is taken as no.
     (0x1_843a_89a0, 0x94f6_bfac, 0x5280_0000),
     // And IOMFBDisplay::framebuffer_pixel_format, for a display with extended colours: 'BGRA' as for one without (a branch to that
@@ -204,6 +208,9 @@ const CODE_27: [(u64, u32, u32); 39] = [
     (0x1_8bfc_71cc, 0xb500_0248, 0x1400_0012),
     // FrontBoardServices, _FBSSnapshot: no picture of a window in extended colours, a surface of two planes that stays transparent.
     (0x1_a84d_3790, 0x1a9f_17e2, 0x5280_0002),
+    // CameraUI, -[CAMCaptureCapabilities superWideToWideZoomFactorForDevicePosition:]: 1.0 for the back, not 2.0. Its lenses are streams of
+    // their own here, and Camera started at 2x. The branch to the answer goes. After iDroid's CameraZoom.m, wideFactor.
+    (0x1_bf20_c3b8, 0x143a_fc42, 0xd503_201f),
 ];
 
 /// System calls without a trap (fast.rs).

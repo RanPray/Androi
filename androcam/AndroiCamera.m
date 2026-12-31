@@ -304,8 +304,9 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
   int64_t first = 0;
   unsigned count = 0, busy = 0;
   CMTime base = {0};
-  // The viewfinder and a recorder both keep buffers of the preview's output: a bound on the backlog.
-  NSDictionary* limits = @{(id)kCVPixelBufferPoolAllocationThresholdKey : @6};
+  // The viewfinder and a recorder both keep buffers of the preview's output: a bound on the backlog. Beside
+  // stills iOS keeps the last 1.5 seconds and some more, a Live Photo's video before its shutter.
+  NSDictionary* limits = nil;
   while (buf) {
     uint8_t tag = 0;
     if (!read_all(fd, &tag, 1) || tag > 1) break;
@@ -314,14 +315,18 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
     if (!running(s, session)) break;
     @autoreleasepool {
       NSArray* previous = nil;
+      NSDictionary* before = nil;
       pthread_mutex_lock(&s->lock);
       if (!outputs || s->outputsChanged) {
         previous = outputs;
+        before = limits;
         outputs = [stream_outputs(s->properties, &s->hasStill) retain];
         s->outputsChanged = false;
+        limits = [@{(id)kCVPixelBufferPoolAllocationThresholdKey : s->hasStill ? @90 : @6} retain];
       }
       pthread_mutex_unlock(&s->lock);
       [previous release];
+      [before release];
       int64_t ts;
       memcpy(&ts, buf, sizeof ts);
       if (!first) {
@@ -354,6 +359,7 @@ static void frames(struct Stream* s, int fd, uint64_t session) {
     }
   }
   [outputs release];
+  [limits release];
   free(buf);
   LOG("%u frames, %u with a full pool", count, busy);
 }
@@ -611,11 +617,32 @@ static void render(id sink, SEL selector, CMSampleBufferRef sample, id input) {
   if (copy) CFRelease(copy);
 }
 
+// A Live Photo's video before its shutter: iOS keeps the preview's last pictures as JPEGs, which only Apple's JPEG
+// hardware makes ("Could not create intermediate JPEG"). They stay as they are: no JPEG of one is the picture itself,
+// and what undoes the JPEG gives that back.
+static CMSampleBufferRef (*gUncompress)(id, SEL, CMSampleBufferRef);
+
+static CMSampleBufferRef no_jpeg(id compressor, SEL selector, CMSampleBufferRef sample) {
+  return (CMSampleBufferRef)CFRetain(sample);
+}
+
+static CMSampleBufferRef uncompress(id decompressor, SEL selector, CMSampleBufferRef sample) {
+  CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sample);
+  uint32_t format = pixel ? CVPixelBufferGetPixelFormatType(pixel) : 0;
+  return format == k420v || format == k420f ? (CMSampleBufferRef)CFRetain(sample) : gUncompress(decompressor, selector, sample);
+}
+
 static void loaded(void) {
   if (gLog) return;
   gLog = os_log_create("com.androi.camera", "driver");
   // For a test of the GPU's own YCbCr textures: the viewfinder gets the lens's NV12 as it is.
   Method m = access("/private/var/db/androi-camera-nv12", 0) == 0 ? NULL : class_getInstanceMethod(objc_getClass("BWImageQueueSinkNode"), sel_registerName("renderSampleBuffer:forInput:"));
   if (m) gRender = (void*)method_setImplementation(m, (IMP)render);
+  Method jpeg = class_getInstanceMethod(objc_getClass("BWIntermediateJPEGCompressor"), sel_registerName("newJPEGSampleBufferFromUncompressedSampleBuffer:"));
+  Method back = class_getInstanceMethod(objc_getClass("BWPhotoDecompressor"), sel_registerName("newUncompressedSampleBufferFromSampleBuffer:"));
+  if (jpeg && back) {
+    gUncompress = (void*)method_setImplementation(back, (IMP)uncompress);
+    method_setImplementation(jpeg, (IMP)no_jpeg);
+  } else LOG("Live Photos' pictures not hooked");
   LOG("loaded, viewfinder %{public}s", m ? "hooked" : "not found");
 }

@@ -42,12 +42,29 @@ Barre de navigation Android
 Toujours visible, pour que glisser vers le haut atteigne iOS
 Relever la barre d’accueil
 iOS s’arrête un peu plus haut, à l’écart du geste d’Android
+Navigation
+Comme sur un iPhone
+Au-dessus des gestes d’Android
+Retour mène à l’accueil
+Le geste retour d’Android est le bouton d’accueil d’iOS
 Image dans l’image
 Une petite fenêtre iOS quand vous quittez l’app
 Appareil photo
 iOS utilise les objectifs du téléphone. Non : économise la mémoire
 Images par seconde et pilote GPU
 Une petite ligne sur iOS, comme 60 FPS · Turnip
+Génération d'images
+Expérimental, Adreno uniquement. Les bords en mouvement peuvent scintiller
+Sans widgets
+Moins de travail pour iOS. Les widgets restent vides
+Réduire la transparence
+Moins de flous dans iOS, moins de travail pour le GPU
+Réduire les animations
+iOS fait un fondu au lieu d'un zoom
+Texte en gras
+Lettres plus épaisses dans iOS
+Mode sombre
+iOS avec un fond sombre
 Activer l’injection de tweaks
 Les tweaks de Sileo se chargent au prochain démarrage d’iOS
 Tous les cœurs pour iOS
@@ -275,3 +292,7 @@ iOS n’a pas accepté le fond d’écran
 Ce fond d’écran est endommagé
 Ce fond d’écran est trop volumineux
 Importer un tendies
+Supprimer iOS
+iOS {} est supprimé avec ses apps, photos et réglages. Pour l’utiliser à nouveau, préparez-le encore.
+iOS supprimé
+Impossible de supprimer iOS

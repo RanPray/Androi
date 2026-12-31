@@ -152,14 +152,11 @@ scripts/gpu-sources.sh && scripts/build-gpu.sh && scripts/build.sh && scripts/bu
 scripts/demo.sh                 # installs the app and the firmware, and opens it
 ```
 
-On a Mac with the command line tools and no Xcode, `scripts/build-gpu.sh lib host` has no Metal
-compiler to run (`xcrun: unable to find utility "metal"`); `RVG_COMMITTED_METALLIBS=1` in its
-environment takes the metallibs committed in the working copy instead, the path a Linux host always
-takes, whose record is checked against these sources the same way. It is the opt-in and nothing else:
-a Mac whose Xcode has a compiler that runs takes the committed metallibs too when the variable is
-set, and the build says so, because those are the ones it then links. The APK workflow builds the
-library on a Linux runner, which takes them anyway; only the guest's parts and the Metal bundles
-are built on a Mac there.
+For the host library, reims-vgpu checks the committed metallibs against their sources and uses
+them on both Mac and Linux. A Mac only needs Xcode's Metal toolchain for this step if a shader
+has changed or the committed files fail verification. On Linux a mismatch stops the build.
+After editing a shader, run `cargo xtask metallibs` in the reims-vgpu working copy on a Mac
+with Xcode to regenerate the libraries and their source record.
 
 ### Vulkan adapter
 
@@ -314,6 +311,7 @@ while the host's ordinary lines remain.
 ```sh
 scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
+scripts/test-gpu.sh /usr/local/bin/metalevent    # a shared event passed to another process and signalled both ways
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
 scripts/test-gpu.sh /usr/local/bin/metalsurf --publish # publish twice under one write lock (surfaces in place, cached)
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
@@ -557,13 +555,20 @@ never contributes to this distribution. `--log frames` prints the individual
 measurement in `frame phase:` and the rolling budget in `frame pace:`.
 
 Three missed or predicted late frames in the last six feedback records at
-the current depth add one refresh. To remove one refresh during motion,
-16 consecutive frames must have enough time to reach the earlier latch with
-at least 1/12 refresh to spare. When Android deadline data is available,
-the same margin must hold there too. A pause of four refreshes lets four
-such frames suffice. A gap of 120 refreshes or a change of guest period
-resets the estimate and depth. Only frames issued at the current depth
-contribute to these decisions.
+the current depth add one refresh. Send time is checked against
+SurfaceFlinger's latch lead, while GPU readiness (`send + budget`) is checked
+against a learned display deadline lead that starts at zero, rises at step-up
+from non-cascaded late frames whose GPU finished after latch, and lowers when
+an on-time frame finishes closer to glass. After 16 consecutive frames with at
+least 1/12 refresh to spare against both deadlines, depth steps down on the
+next swap whose earlier target clears the previous swap's target by at least
+3/4 refresh (a skipped beat or brief gap), so two consecutive transactions
+never share one `desiredPresentTime`. When Android deadline data is available,
+the same margin must hold for send time on sampled frames (or raw slack when
+delivery is unsampled). A pause of four refreshes lets four such frames
+suffice. A gap of 120 refreshes or a change of guest period resets the
+estimate and depth. Only frames issued at the current depth contribute to
+these decisions.
 
 Each side says what it does, so an ikernel, a host and an app of different builds still show
 frames. The app says in 'IDSH' whether it tells glass times and keeps frames to their times. A
@@ -819,10 +824,17 @@ A `set_bytes` copy read as a 64-bit integer exposed a separate compiler issue on
 Adreno 840. See [splitting a 64-bit integer on Adreno 840](../docs/gpu/adreno-integer-words.md)
 for the two Vulkan operations that separate the words without losing bits.
 
-On Linux and Android the completion thread can wait on a submission's
-`SYNC_FD` and a host wakeup `eventfd`. This avoids busy polling in some
-drivers' timeline waits. The thread uses the timeline wait when it needs to
-watch event semaphores or the device cannot export a fence for that submission.
+The runtime's completion thread waits for the oldest submission on one progress
+semaphore. Waiting for any of several semaphores can spin in the driver. A second
+thread handles work that becomes ready on the host during that wait, including
+shared event notifications and command buffer handlers.
+
+On Adreno 840 (Qualcomm 512.842.3), the GPU check's two 32-lane SIMD groups in
+one 64-lane subgroup left all 128 matrix result words untouched. Using
+`OpBitFieldUExtract` for the low five bits of the subgroup lane in both matrix
+loads and stores produced the expected words. The emulated 32-thread case already
+passed. The subgroup lane cannot be inferred from `LocalInvocationIndex`, even
+when the pipeline requires full subgroups.
 
 ## What does not work yet
 

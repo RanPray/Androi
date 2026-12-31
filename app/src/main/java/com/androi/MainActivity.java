@@ -95,6 +95,17 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> { android.app.Activity a = top(); a.setShowWhenLocked(over); a.getWindow().setFlags(how.startsWith("on") ? stay : 0, stay); });
     }
 
+    /** iOS's brightness slider for iOS's window, 0 to 1; never so dark that nothing can be seen. After iDroid's WindowBrightness (GPL-3.0). */
+    public void brightness(String level) {
+        runOnUiThread(() -> {
+            IosActivity i = IosActivity.now;
+            if (i == null) return;
+            android.view.WindowManager.LayoutParams p = i.getWindow().getAttributes();
+            p.screenBrightness = Math.max(0.04f, Float.parseFloat(level));
+            i.getWindow().setAttributes(p);
+        });
+    }
+
     /** The height of Android's own swipe up at the bottom, in pixels: 16 to 32 dp, whatever a maker says. Null while not known. */
     public String gestureBar() {
         WindowInsets i = Build.VERSION.SDK_INT >= 30 ? getWindow().getDecorView().getRootWindowInsets() : null;

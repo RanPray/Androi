@@ -42,7 +42,7 @@ itself reads the CPU features from `AT_HWCAP`, so an unknown chip is still check
 | GPU | Chips | Driver |
 | --- | --- | --- |
 | Adreno | Snapdragon | The phone's own or Turnip. The best tested |
-| Mali | MediaTek Helio G and Dimensity, Exynos, Google Tensor | The phone's own where it can do enough, else PanVK. Tested on the Helio G99 (Mali-G57); others little or not at all |
+| Mali | MediaTek Helio G and Dimensity, Exynos, Google Tensor | The phone's own where it can do enough, else PanVK. Tested on the Helio G99 (Mali-G57); others little or not at all. On a Mali-G52 (Helio G70 to G92) neither was enough in the one test so far: the CPU draws iOS there |
 | PowerVR | some MediaTek Dimensity, such as the Moto G54's | None yet: the CPU draws iOS, without Safari's pages and the camera. Planned for 0.5 |
 
 **Settings › Driver** picks one by hand; **Auto** tries them in order.

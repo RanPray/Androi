@@ -42,12 +42,29 @@ Thanh điều hướng Android
 Luôn hiện, để vuốt lên luôn tới được iOS
 Nâng thanh Home
 iOS kết thúc cao hơn một chút, tránh cử chỉ vuốt lên của Android
+Điều hướng
+Như trên iPhone
+Phía trên cử chỉ của Android
+Quay lại về Màn hình chính
+Cử chỉ quay lại của Android là nút Home của iOS
 Hình trong hình
 Cửa sổ iOS nhỏ khi bạn rời ứng dụng
 Camera
 iOS dùng ống kính của máy. Tắt để tiết kiệm bộ nhớ
 Tốc độ khung hình và driver GPU
 Một dòng nhỏ trên iOS, như 60 FPS · Turnip
+Tạo khung hình
+Thử nghiệm, chỉ Adreno. Các cạnh chuyển động có thể nhấp nháy
+Không có tiện ích
+iOS nhẹ việc hơn. Tiện ích sẽ trống
+Giảm độ trong suốt
+Ít làm mờ hơn trong iOS, GPU nhẹ việc hơn
+Giảm chuyển động
+iOS mờ dần thay vì thu phóng
+Chữ đậm
+Chữ dày hơn trong iOS
+Chế độ tối
+iOS với nền tối
 Bật chèn tweak
 Tweak từ Sileo được nạp ở lần khởi động iOS sau
 Mọi nhân CPU cho iOS
@@ -275,3 +292,7 @@ iOS không nhận hình nền này
 Hình nền này bị hỏng
 Hình nền này quá lớn
 Nhập tendies
+Xóa iOS
+iOS {} sẽ bị xóa cùng ứng dụng, ảnh và cài đặt. Để dùng lại, hãy chuẩn bị lại.
+Đã xóa iOS
+Không thể xóa iOS

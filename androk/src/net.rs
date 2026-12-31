@@ -132,13 +132,23 @@ pub fn closed(fd: i32) {
     g.remove(&fd);
     KNOWN.store(g.len(), Relaxed);
 }
-pub fn idle(fd: i32) -> bool { known(fd, |m| m.idle).unwrap_or(false) }
+pub fn idle(fd: i32) -> bool {
+    if !known(fd, |m| m.idle).unwrap_or(false) { return false; }
+    // Connected through another descriptor of the same socket, or by another process. After iDroid's kevent.cpp (still_waiting_for_connect).
+    let (mut a, mut n) = ([0u8; 128], 128);
+    let has_peer = unsafe { libc::getpeername(fd, a.as_mut_ptr() as _, &mut n) } == 0;
+    if has_peer { started(fd); }
+    !has_peer
+}
 /// connect or listen: from now on the socket has events.
 pub fn started(fd: i32) { known(fd, |m| m.idle = false); }
 /// A PF_SYSTEM socket.
 pub fn is_system(fd: i32) -> bool { known(fd, |m| m.events.is_some()).unwrap_or(false) }
 pub fn is_route(fd: i32) -> bool { known(fd, |m| m.route).unwrap_or(false) }
 
+/// How many SYNs Linux may send again so that a connect ends no sooner than after `limit` seconds: the first goes after 1 s, each
+/// next after twice the time, at most 120 s. After iDroid's bsd_net.cpp (GPL-3.0).
+fn syn_retries(limit: i32) -> i32 { (1..127).find(|&r| if r <= 6 { (2 << r) - 1 } else { 127 + (r - 6) * 120 } >= limit).unwrap_or(127) }
 fn int_option(fd: i32, level: i32, opt: i32) -> Option<i32> {
     let (mut v, mut n) = (0i32, 4u32);
     (unsafe { libc::getsockopt(fd, level, opt, &mut v as *mut i32 as _, &mut n) } == 0).then_some(v)
@@ -233,8 +243,7 @@ pub fn to_guest(a: &mut [u8]) {
     if port != 0 && a.len() >= 8 && a[..2] == [2, 0] && a[2..4] == port.to_be_bytes() && a[4..8] == [127, 0, 0, 1] { a[2..4].copy_from_slice(&[0, 53]); }
 }
 /// QUIC is refused to Safari's network process, so its HTTPS goes over TCP: without NECP's flows WebKit moves a
-/// QUIC connection to another path again and again (iDroid's finding). Apps keep QUIC: YouTube asked again and
-/// again for five minutes and never played. `a`: a Linux sockaddr.
+/// QUIC connection to another path again and again (iDroid's finding). Other apps keep it. `a`: a Linux sockaddr.
 pub fn refused(fd: i32, a: &[u8], exe: &str) -> bool {
     exe.ends_with("/com.apple.WebKit.Networking") && a.len() >= 4 && matches!(a[0], 2 | 10) && a[1] == 0 && a[2..4] == [1, 187] && !is_stream(fd)
 }
@@ -723,15 +732,15 @@ fn how(level: i32, opt: i32) -> Option<How> {
         (0, 7) => Got(0, libc::IP_PKTINFO, GOT_DSTADDR, 7),
         (0, 20) => Got(0, libc::IP_PKTINFO, GOT_IF, 7),
         (0, 26) => Got(0, libc::IP_PKTINFO, GOT_PKTINFO, 7),
-        (0, 2 | 23 | 25 | 28 | 69) => Accept, // HDRINCL, STRIPHDR, BOUND_IF (there is one interface), DONTFRAG, NO_IFT_CELLULAR
+        (0, 2 | 23 | 25 | 69) => Accept, // HDRINCL, STRIPHDR, BOUND_IF (there is one interface), NO_IFT_CELLULAR
         (6, 1) => Host(6, libc::TCP_NODELAY),
         (6, 2) => Host(6, libc::TCP_MAXSEG),
         (6, 0x10) => Host(6, libc::TCP_KEEPIDLE),
         (6, 0x101) => Host(6, libc::TCP_KEEPINTVL),
         (6, 0x102) => Host(6, libc::TCP_KEEPCNT),
         (6, 0x201) => Host(6, 25), // TCP_NOTSENT_LOWAT
-        // NOPUSH, NOOPT, CONNECTIONTIMEOUT, RXT_CONNDROPTIME, RXT_FINDROP, KEEPALIVE_OFFLOAD, SENDMOREACKS, ENABLE_ECN, FASTOPEN, ..
-        (6, 0x4 | 0x8 | 0x20 | 0x80 | 0x81 | 0x100 | 0x103 | 0x104 | 0x105 | 0x108 | 0x202 | 0x203) => Accept,
+        // NOPUSH, NOOPT, RXT_CONNDROPTIME, RXT_FINDROP, KEEPALIVE_OFFLOAD, SENDMOREACKS, ENABLE_ECN, FASTOPEN, ..
+        (6, 0x4 | 0x8 | 0x80 | 0x81 | 0x100 | 0x103 | 0x104 | 0x105 | 0x108 | 0x202 | 0x203) => Accept,
         (41, 4) => Host(41, libc::IPV6_UNICAST_HOPS),
         (41, 10) => Host(41, libc::IPV6_MULTICAST_HOPS),
         (41, 11) => Host(41, libc::IPV6_MULTICAST_LOOP),
@@ -746,7 +755,8 @@ fn how(level: i32, opt: i32) -> Option<How> {
         (41, 19) => Got(41, libc::IPV6_RECVPKTINFO, GOT_PKTINFO6_OLD, 24),
         (41, 37) => Got(41, 51, GOT_HOPS, 96), // IPV6_RECVHOPLIMIT
         (41, 20) => Got(41, 51, GOT_HOPS_OLD, 96),
-        (41, 42 | 62 | 63 | 76 | 125) => Accept, // USE_MIN_MTU, DONTFRAG, PREFER_TEMPADDR, UNICAST_IF, BOUND_IF
+        (41, 62) => Host(41, libc::IPV6_DONTFRAG),
+        (41, 42 | 63 | 76 | 125) => Accept, // USE_MIN_MTU, PREFER_TEMPADDR, UNICAST_IF, BOUND_IF
         _ => return None,
     })
 }
@@ -809,6 +819,16 @@ pub fn option(fd: i32, level: i32, opt: i32, val: u64, len: u64, get: bool) -> R
             unsafe { libc::ioctl(fd, if opt == 0x1020 { libc::FIONREAD } else { libc::TIOCOUTQ } as _, &mut n) };
             return int(n);
         }
+        (0, 28, _) => { // IP_DONTFRAG: a datagram larger than the path takes is EMSGSIZE, never cut into fragments
+            if get {
+                let (mut v, mut n) = (0i32, 4u32);
+                done(unsafe { libc::getsockopt(fd, 0, libc::IP_MTU_DISCOVER, &mut v as *mut i32 as _, &mut n) })?;
+                return int((v == libc::IP_PMTUDISC_DO) as i32);
+            }
+            if room < 4 { return Err(EINVAL); }
+            let how = if given()[..4] == [0; 4] { libc::IP_PMTUDISC_WANT } else { libc::IP_PMTUDISC_DO };
+            return set(0, libc::IP_MTU_DISCOVER, &how.to_le_bytes());
+        }
         (0xffff, 0x1022, _) => return if get { int(1) } else { Ok(0) }, // SO_NOSIGPIPE: always so
         (0xffff, 0x80 | 0x1080, _) => { // SO_LINGER in ticks of 10 ms, SO_LINGER_SEC
             let unit = if opt == 0x80 { 100 } else { 1 };
@@ -823,6 +843,10 @@ pub fn option(fd: i32, level: i32, opt: i32, val: u64, len: u64, get: bool) -> R
         }
         (0, 0x25e0, true) => return int(if name_of(fd, true).is_ok() { EN0 as i32 } else { 0 }), // IP_OUT_IF: ties a socket to its path
         (6, 0x106 | 0x200, true) => return answer(&tcp_info(fd, opt == 0x106)?),
+        // TCP_CONNECTIONTIMEOUT, which an app's own time limit becomes: without it a server that is not there took two minutes.
+        // shortcut: reads 0, and 0 leaves the limit as it is; keep the seconds when an app asks for them back
+        (6, 0x20, true) => return int(0),
+        (6, 0x20, false) => return match word()? { ..=0 => Ok(0), s => set(6, libc::TCP_SYNCNT, &syn_retries(s).to_le_bytes()) },
         _ => {}
     }
     match how(level, opt) {
@@ -1114,6 +1138,20 @@ pub fn control_to_guest(fd: i32, h: &libc::msghdr, room: usize) -> (Vec<u8>, boo
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_socket_connected_through_another_descriptor_has_events() {
+        use std::os::fd::FromRawFd;
+        let to = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fd = socket(2, 1, 0).unwrap() as i32;
+        assert!(idle(fd));
+        let other = unsafe { std::net::TcpStream::from_raw_fd(libc::dup(fd)) };
+        let std::net::SocketAddr::V4(at) = to.local_addr().unwrap() else { panic!() };
+        let a = libc::sockaddr_in { sin_family: libc::AF_INET as _, sin_port: at.port().to_be(), sin_addr: libc::in_addr { s_addr: u32::from(*at.ip()).to_be() }, sin_zero: [0; 8] };
+        assert_eq!(unsafe { libc::connect(std::os::fd::AsRawFd::as_raw_fd(&other), &a as *const _ as _, 16) }, 0);
+        assert!(!idle(fd));
+        closed(fd);
+        unsafe { libc::close(fd) };
+    }
+    #[test]
     fn a_question_for_a_video_is_known() {
         let q = |n: &[u8]| [&[0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], n, &[0, 1, 0, 1]].concat();
         assert!(super::asks_for_video(&q(b"\x02r3\x0bgooglevideo\x03com\0")));
@@ -1199,6 +1237,14 @@ mod tests {
     }
 
     #[test]
+    fn a_connect_ends_no_sooner_than_its_limit() {
+        assert_eq!([1, 3, 4, 30, 60, 75, 127, 128, i32::MAX].map(super::syn_retries), [1, 1, 2, 4, 5, 6, 6, 7, 127]);
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap(); // no TCP: an error, no panic
+        let v = 10i32;
+        assert!(super::option(std::os::fd::AsRawFd::as_raw_fd(&s), 6, 0x20, &v as *const i32 as u64, 4, false).is_err());
+    }
+
+    #[test]
     fn options_and_names_are_translated() {
         let fd = socket(2, libc::SOCK_STREAM, 0).unwrap() as i32;
         assert!(idle(fd));
@@ -1211,6 +1257,17 @@ mod tests {
         assert_eq!((v, n), (1, 4));
         read(0xffff, 0x1008, &mut v, &mut n).unwrap();
         assert_eq!(v, libc::SOCK_STREAM);
+        for (level, opt) in [(0, 28), (41, 62)] { // never in fragments
+            let fd = socket(if level == 0 { 2 } else { 30 }, libc::SOCK_DGRAM, 0);
+            if level == 41 && fd.is_err() { continue; } // a machine without IPv6
+            let fd = fd.unwrap() as i32;
+            let mut ask = || { option(fd, level, opt, &mut v as *mut i32 as u64, &mut n as *mut u32 as u64, true).unwrap(); v };
+            assert_eq!(ask(), 0);
+            assert_eq!(option(fd, level, opt, at, len, false), Ok(0));
+            assert_eq!(ask(), 1);
+            closed(fd);
+            unsafe { libc::close(fd) };
+        }
         assert_eq!(read(0xffff, 0x7777, &mut v, &mut n), Err(ENOPROTOOPT));
         // Nobody listens there: XNU's number for it.
         let sa: libc::sockaddr_in = unsafe { let mut s: libc::sockaddr_in = std::mem::zeroed(); s.sin_family = 2; s.sin_port = 1u16.to_be(); s.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]); s };
@@ -1242,6 +1299,7 @@ mod tests {
         assert_eq!(a[2..4], [0, 53]);
         let web = "/System/Library/ExtensionKit/Extensions/NetworkingExtension.appex/com.apple.WebKit.Networking";
         assert!(refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1], web) && !refused(fd, &[2, 0, 0, 80, 1, 1, 1, 1], web));
+        assert!(!refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1], "/var/containers/Bundle/Application/X/Chrome.app/Chrome"));
         assert!(!refused(fd, &[2, 0, 1, 187, 1, 1, 1, 1], "/var/containers/Bundle/Application/X/YouTube.app/YouTube"));
     }
 

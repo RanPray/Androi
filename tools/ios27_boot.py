@@ -11,7 +11,7 @@ import time
 os.environ.setdefault("ANDROI_SCREEN", "804x1748@2 island")  # this round: two pixels a point
 os.environ.setdefault("ANDROI_HZ", "120")  # as a phone that can
 os.environ.setdefault("ANDROK_DUMP_FOR", "SpringBoard.app:120,backboardd:120,PosterBoard.app:120")
-os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,Sileo,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
+os.environ.setdefault("ANDROK_OSLOG_FOR", "SpringBoard.app/SpringBoard,Sileo,PosterBoard.app,MercuryPosterExtension,CollectionsPoster,Preferences.app,MobileSafari.app/MobileSafari,audiomxd,Camera.app/Camera,+cameracaptured,mobileassetd,MobileAssetBrain,cryptexd,STExtractionService,Photos.app,AppStore.app,MobileNotes.app")
 os.environ.setdefault("ANDROK_TRACE_FOR", "")
 import subprocess
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "av"])  # the test cameras
@@ -44,10 +44,14 @@ if os.path.exists(posters):
     except Exception as e: print("wallpaper:", repr(e), flush=True)
 chosen("before")
 
+# What Settings plays (tools/testtweak): how loud iOS makes it at each volume.
+subprocess.run([os.path.dirname(os.path.abspath(__file__)) + "/webtest/movies.sh", sys.argv[2] + "/private/var/mobile", "tones"], check=True)
+
 host, gpu = ui.gpu_host(1)
 screen, t0, seen = ui.Screen(), time.monotonic(), 0
 lenses = ui.Lenses()
 p = ui.boot(1, gpu)
+speaker = ui.Speaker(p)
 def watch(until):
     global seen
     while time.monotonic() - t0 < until and p.poll() is None:
@@ -106,7 +110,14 @@ if p.poll() is None:
     screen.tilt()  # the wallpaper follows it, as far as it can
     screen.shot("tilted")
     ui.step(screen, p, "unlock", 207, 892, 207, 300, quiet=10, limit=40)
+    # Control Center's brightness slider: "androk: brightness" in the log tells what came of it. Where it stands is a guess.
+    ui.step(screen, p, "control-center", 390, 4, 390, 450, quiet=8, limit=40)
+    ui.step(screen, p, "brightness", 250, 400, 250, 250, 0.6, quiet=8, limit=30)
+    ui.step(screen, p, "home", 207, 892, 207, 400, quiet=5, limit=20)
+    ui.step(screen, p, "first-page", 0, 0, quiet=8, limit=30, key=0x40)  # iOS can show its second page after the unlock
     ui.step(screen, p, "settings", 350, 640, quiet=10, limit=60)
+    speaker.heard("settings")
+    for v in (1, 0.75, 0.5, 0.25, 0.1, 1): speaker.tones("tones", v)
     ui.step(screen, p, "general", 101, 577, quiet=8, limit=40)
     # Where the row "About" stands is a guess: the second tap is for a page whose first one missed.
     ui.step(screen, p, "about", 120, 440, quiet=8, limit=40)
@@ -160,11 +171,16 @@ with open(sys.argv[3] + "/late.txt", "w") as f:
 with open(sys.argv[3] + "/camera-code.txt", "w") as f:
     subprocess.run(FUNC + ["9000", "_csp_configureMultiStreamCameraNode", "BWMultiStreamCameraSourceNode _updateOutputsStorage",
                     "FigCaptureCameraSourcePipeline _buildMultiStreamCameraSourcePipeline"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+# Camera starts at 2x: who multiplies by the ultra wide lens's factor.
+with open(sys.argv[3] + "/zoom-code.txt", "w") as f:
+    subprocess.run(FUNC + ["3000", "CAMCaptureCapabilities superWideToWideZoomFactorForDevicePosition:", "CAMCaptureCapabilities initWithHostProcess",
+                    "CAMZoomControlUtilities shouldEmulateWideDualCameraZoomForMode"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+print("Camera's own list of lenses:", glob.glob(root + "/private/var/mobile/Media/DCIM/.MISC/CAMFallback*"))
 # What the camera profile switches on: only the plain values, for all lenses and for the back camera.
 plain = lambda d: {k: v for k, v in d.items() if not isinstance(v, (dict, list))}
 for f in glob.glob(root + "/System/Library/PrivateFrameworks/CMCapture.framework/V63/AVCaptureSession*.plist"):
     d = plistlib.load(open(f, "rb"))
-    print("profile", os.path.basename(f), plain(d.get("AVCaptureDeviceCommonSettings", {})), [plain(x) for x in d["AVCaptureDevices"] if x.get("uniqueName") == "Back Camera"], flush=True)
+    print("profile", os.path.basename(f), plain(d.get("AVCaptureDeviceCommonSettings", {})), [plain(x) for x in d["AVCaptureDevices"] if x.get("uniqueName") in ("Back Camera", "Back Ultra Wide Camera")], flush=True)
 for f in sorted(glob.glob(root + "/System/Library/FeatureFlags/**/*.plist", recursive=True)):
     try:
         for name, v in plistlib.load(open(f, "rb")).items():

@@ -2,8 +2,9 @@
 # Runs when tools/ios27.sh changes; build.yml leaves such a push out.
 name: iOS 27
 on:
+  workflow_dispatch:
   push:
-    branches: [androk-dev]
+    branches: [androk-dev, andarium]
     paths: [tools/ios27.sh, .github/workflows/ios27.yml]
 
 concurrency:
@@ -12,6 +13,11 @@ concurrency:
 
 jobs:
   start:
+    # Three, as a screen that stands still for good did so in one run of three
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 200
     steps:
@@ -25,11 +31,12 @@ jobs:
           (cd androk && cargo build --release) & a=$!
           (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa) && wait $a
           sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers > /dev/null
-      # build.yml makes it.
+      # build.yml makes it, under the same key. Without it iOS starts with no GPU, and the test says nothing of the app.
       - uses: actions/cache/restore@v4
         with:
           path: tools/gpu-linux/out
-          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*.rs', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          fail-on-cache-miss: true
       # Not kept between runs: the cache's 10 GB are for iOS 18's files.
       - name: iOS 27 from Apple
         run: |
@@ -57,7 +64,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios27-logs
+          name: ios27-logs${{ matrix.run }}
           path: logs27
       # Getting iOS takes ten minutes, androk's change one: the next commits are tried here too. It ends when none comes.
       - name: Next commit 1
@@ -66,7 +73,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r1.outputs.again == '1'
         with:
-          name: ios27-logs-1
+          name: ios27-logs-1${{ matrix.run }}
           path: logs27
       - name: Next commit 2
         id: r2
@@ -75,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r2.outputs.again == '1'
         with:
-          name: ios27-logs-2
+          name: ios27-logs-2${{ matrix.run }}
           path: logs27
       - name: Next commit 3
         id: r3
@@ -84,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r3.outputs.again == '1'
         with:
-          name: ios27-logs-3
+          name: ios27-logs-3${{ matrix.run }}
           path: logs27
       - name: Next commit 4
         id: r4
@@ -93,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r4.outputs.again == '1'
         with:
-          name: ios27-logs-4
+          name: ios27-logs-4${{ matrix.run }}
           path: logs27
       - name: Next commit 5
         id: r5
@@ -102,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r5.outputs.again == '1'
         with:
-          name: ios27-logs-5
+          name: ios27-logs-5${{ matrix.run }}
           path: logs27
       - name: Next commit 6
         id: r6
@@ -111,7 +118,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r6.outputs.again == '1'
         with:
-          name: ios27-logs-6
+          name: ios27-logs-6${{ matrix.run }}
           path: logs27
       - name: Next commit 7
         id: r7
@@ -120,5 +127,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.r7.outputs.again == '1'
         with:
-          name: ios27-logs-7
+          name: ios27-logs-7${{ matrix.run }}
           path: logs27

@@ -7,7 +7,7 @@
 
 use crate::iokit::V;
 use crate::shm;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering::*};
 
 pub const BAD_ARGUMENT: i32 = 0xe00002c2u32 as i32;
 pub const NO_MEMORY: i32 = 0xe00002bdu32 as i32;
@@ -49,14 +49,19 @@ pub struct Props { pub w: u64, pub h: u64, pub bpr: u64, pub alloc: u64, pub off
 
 /// Its id names its slot (slot_of). Without an id the slot is free (`len`: the arena block it still
 /// has for a surface of that size); with one and no references, its pages wait for the GPU to let go.
-/// `ports`: the references that are its Mach ports'.
+/// `ports`: the references that are its Mach ports'. `event`: the host's name of the shared Metal event it stands for, `named` once
+/// the host took it (after iDroid's iosurface.cpp).
 #[repr(C)]
-struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu: bool, ports: i32, p: Props }
+struct Surf { id: u32, refs: i32, at: u64, len: u64, kv: u64, uses: u32, on_gpu: bool, ports: i32, event: u64, named: bool, p: Props }
 
 /// `held`: the references of each task, which go with it. `top`: the slots ever used. `dying`: how
-/// many slots wait for the GPU, looked at from `cursor` on.
+/// many slots wait for the GPU, looked at from `cursor` on. `gone_events`: the events of surfaces that are gone, for the host.
 #[repr(C)]
-pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX] }
+pub struct Table { lock: shm::Lock, top: u32, dying: u32, cursor: u32, gone_events: [u64; 256], s: [Surf; MAX], held: [[u16; crate::ipc::MAXT]; MAX],
+    /// How many of a surface's uses (ST_USE) each task added: they go with its last reference.
+    used: [[AtomicU16; crate::ipc::MAXT]; MAX],
+    /// Uses of killed tasks that are still to be taken off a surface's count (settle).
+    owed: [u32; MAX] }
 
 fn table() -> &'static mut Table { crate::ipc::surfaces() }
 
@@ -98,11 +103,39 @@ fn rows(w: u64, h: u64, ew: u64, eh: u64, bytes: u64, known: bool, by: u64, lead
     (lead <= *size && min <= *size - lead).then_some(extent)
 }
 
+/// Apple's losslessly compressed formats as their linear ones, for nothing here compresses: every reader and writer then
+/// agrees on the linear surface. The sizes that came with them are those of compressed tiles, so they go. Another '&'
+/// format stays, and is refused. From iDroid's kernel/iosurface.cpp (compress_normalize).
+fn linear(p: &mut Props) {
+    let one = |w: u64, h: u64, bpe: u16| Plane { w, h, bpe, ew: 1, eh: 1, ..Plane::default() };
+    let (fmt, bpe) = match p.fmt {
+        0x2642_4741 => (0x4247_5241, 4), // &BGA -> BGRA
+        0x2652_6841 => (0x5247_6841, 8), // &RhA -> RGhA
+        0x2677_3372 => (0x7733_3072, 4), // &w3r -> w30r
+        0x2632_3068 => (0x3243_3068, 4), // &20h -> 2C0h
+        0x2662_3338 => (0x6233_6138, 0), // &b38 -> b3a8: colours, then alpha
+        _ => return,
+    };
+    if p.nplanes > 0 {
+        if p.w == 0 { p.w = p.planes[0].w; }
+        if p.h == 0 { p.h = p.planes[0].h; }
+    }
+    p.planes = Default::default();
+    p.nplanes = 0;
+    if bpe == 0 {
+        p.nplanes = 2;
+        p.planes[0] = one(p.w, p.h, 4);
+        p.planes[1] = one(p.w, p.h, 1);
+    }
+    (p.fmt, p.bpe, p.ew, p.eh, p.offset, p.bpr, p.alloc) = (fmt, bpe, 1, 1, 0, 0, 0);
+}
+
 /// Works out strides, plane offsets and the size the creator left out, with rows as the GPU host's
 /// linear images want them where the creator's numbers allow it. False for a layout that does not
-/// hold. shortcut: no compressed ('&') formats; CoreVideo is not told of a host alignment over 64
+/// hold. shortcut: CoreVideo is not told of a host alignment over 64
 /// (iDroid's corevideo_minimum_alignment), so such a host copies its buffers.
 pub fn layout(p: &mut Props) -> bool {
+    linear(p);
     let mut wide = *p;
     let host = crate::gpu::row_alignment();
     if host > 64 && layout_by(&mut wide, host) { *p = wide; return true; }
@@ -234,6 +267,7 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     collect();
     let _g = table().lock.lock();
     let t = table();
+    settle(t, ram.is_some());
     let used = &t.s[..t.top as usize];
     let room = ram.and_then(|size| ram_room(t, len, size));
     // Without room there, an arena block: a freed one of the same size first; shortcut: other sizes are never given back to the arena.
@@ -250,6 +284,8 @@ pub fn create(p: Props) -> Result<Vec<u8>, i32> {
     s.uses = s.uses.wrapping_add(1) % (1 << 19); // ids stay under 2^31
     (s.id, s.refs, s.kv, s.on_gpu, s.ports, s.p) = (s.uses * MAX as u32 + slot as u32 + 1, 1, 0, false, 0, p);
     t.held[slot] = [0; crate::ipc::MAXT];
+    t.used[slot] = [const { AtomicU16::new(0) }; crate::ipc::MAXT];
+    t.owed[slot] = 0;
     *mine(t, slot) = 1;
     let s = &t.s[slot];
     unsafe { *((s.at + ST_REGISTRY_ID) as *mut u64) = 0x1_0000_1000 + s.id as u64; *((s.at + ST_DISPLAYABLE) as *mut u8) = 1; }
@@ -297,17 +333,55 @@ fn drop_refs(t: &mut Table, id: u32, n: i32) -> bool {
     s.refs -= n;
     if s.refs > 0 { return true; }
     if s.kv != 0 { shm::free(s.kv as *mut u8); s.kv = 0; }
+    let event = std::mem::take(&mut s.event);
+    s.named = false;
     if s.at >= RAM { t.dying += 1; } else { s.id = 0; }
+    // shortcut: past 256 names the host keeps the events until it ends
+    if let (true, Some(e)) = (event != 0, t.gone_events.iter_mut().find(|e| **e == 0)) { *e = event; }
     true
 }
+/// The shared events whose surfaces are gone, once: the host is yet to hear of them.
+pub fn gone_events() -> Vec<u64> { let _g = table().lock.lock(); table().gone_events.iter_mut().map(std::mem::take).filter(|&e| e != 0).collect() }
+
+/// The shared Metal event a surface stands for, once the host has taken its name.
+pub fn event_name(id: u32) -> Option<u64> { let _g = table().lock.lock(); find(table(), id).filter(|s| s.named).map(|s| s.event) }
+
+/// Keeps `name` for the event that surface `id` is to stand for. False where it has one or is gone.
+pub fn reserve_event(id: u32, name: u64) -> bool {
+    let _g = table().lock.lock();
+    match find(table(), id) { Some(s) if s.event == 0 => { s.event = name; true } _ => false }
+}
+
+/// What the host said of the name kept for surface `id`.
+pub fn event_named(id: u32, taken: bool) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { s.named = taken; if !taken { s.event = 0; } } }
+
 pub fn release(id: u32) -> bool { let _g = table().lock.lock(); drop_refs(table(), id, 1) }
+
+/// Takes back the uses of a task that has no reference left: one that was killed ends none itself, and a buffer pool made a new
+/// buffer each time for one that looked used for ever. After iDroid's iosurface.cpp (GPL-3.0).
+fn end_uses(t: &mut Table, slot: usize, task: usize) {
+    let n = t.used[slot][task].swap(0, AcqRel) as u64;
+    if n != 0 && t.s[slot].id != 0 { less(&t.s[slot], n); }
+}
+fn less(s: &Surf, n: u64) { let _ = uses(s).fetch_update(AcqRel, Acquire, |v| Some(v.saturating_sub(n))); }
+
+/// Takes the uses of killed tasks off the counts. Not where they end (task_gone): that is launchd, which has no surface RAM
+/// and died of the write. A process that makes a surface has it, and is the one whose pool looks at the counts.
+fn settle(t: &mut Table, ram: bool) {
+    for slot in 0..t.top as usize {
+        if t.owed[slot] == 0 || (t.s[slot].at >= RAM && !ram) { continue; }
+        let n = std::mem::take(&mut t.owed[slot]) as u64;
+        if t.s[slot].id != 0 && t.s[slot].refs > 0 { less(&t.s[slot], n); }
+    }
+}
+fn uses(s: &Surf) -> &'static AtomicU64 { unsafe { &*((s.at + ST_USE) as *const AtomicU64) } }
 
 /// The references a task that ended still had.
 pub fn task_gone(task: usize) {
     let _g = table().lock.lock();
     for slot in 0..table().top as usize {
         let n = std::mem::take(&mut table().held[slot][task]);
-        if n != 0 { let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
+        if n != 0 { let t = table(); t.owed[slot] += t.used[slot][task].swap(0, AcqRel) as u32; let id = table().s[slot].id; drop_refs(table(), id, n as i32); }
     }
 }
 
@@ -354,9 +428,12 @@ pub fn gpu_pages(id: u32, base: u64, length: u64) -> Option<(u64, u64)> {
     if s.at < RAM || base != s.at + STATE || length > s.len - STATE { return None; }
     s.refs += 1;
     s.on_gpu = true;
-    word(s, ST_ON_GPU).store(1, Release);
+    word(s, ST_ON_GPU).store(1, SeqCst);
     Some((s.at + STATE - RAM, s.len - STATE))
 }
+
+/// Whether the GPU works on it in place, and is to hear of what a CPU does.
+fn on_gpu(s: &Surf) -> bool { word(s, ST_ON_GPU).load(SeqCst) != 0 }
 
 /// Its layout and pixels' address, for the display (None: no such surface), holding what the GPU drew.
 pub fn pixels(id: u32) -> Option<(Props, u64)> {
@@ -367,12 +444,16 @@ pub fn pixels(id: u32) -> Option<(Props, u64)> {
 
 /// As `pixels`, to write to them: `written` once that is done.
 pub fn pixels_mut(id: u32) -> Option<(Props, u64)> {
-    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, s.on_gpu) };
+    let (p, at, on_gpu) = { let _g = table().lock.lock(); let s = find(table(), id)?; (s.p, s.at + STATE, on_gpu(s)) };
     if on_gpu { crate::gpu::surface_lock(id, false); }
     Some((p, at))
 }
-/// Whoever keeps a copy by the seed takes a new one.
-pub fn written(id: u32) { let _g = table().lock.lock(); if let Some(s) = find(table(), id) { word(s, ST_SEED).fetch_add(1, AcqRel); } }
+/// Whoever keeps a copy by the seed takes a new one. The GPU hears of a write as it begins and as it ends: one without the phone's
+/// memory (Mali) copies the pages, and where it did so in the middle a photo and a video's first picture stayed green.
+pub fn written(id: u32) {
+    let tell = { let _g = table().lock.lock(); find(table(), id).is_some_and(|s| { word(s, ST_SEED).fetch_add(1, AcqRel); on_gpu(s) }) };
+    if tell { crate::gpu::surface_lock(id, false); }
+}
 
 /// The surface's values: a dictionary in one arena block (u32 length, then OSSerializeBinary).
 fn values(s: &Surf) -> Vec<(String, V)> {
@@ -482,6 +563,9 @@ pub fn method(sel: u32, scalars: &[u64], inb: &[u8], oscal: &mut [u64]) -> Resul
             if long(at) > size as u64 { return Err(BAD_ARGUMENT); }
             change_bulk(id_in(&inb[at + 0x10..]), Some(inb), long(at) as usize, long(at + 8))
         }
+        // iOS 27's IOSurfaceClientQueryTransactionList (surface, records, room, two more): none waits, three zeros. After iDroid
+        // (GPL-3.0). backboardd asks for each surface of a frame.
+        58 => held(*scalars.first().ok_or(BAD_ARGUMENT)? as u32).map(|_| vec![]).ok_or(BAD_ARGUMENT),
         5 | 12 | 17..=22 | 24 | 31 | 33 | 43 | 44 | 50 | 52 | 54 => Ok(vec![]),
         _ => Err(UNSUPPORTED),
     }
@@ -493,15 +577,22 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
     match index {
         0 | 1 => { // the global use count up or down
             let Some(s) = held(id) else { return NOT_FOUND };
-            let n = unsafe { &*((s.at + ST_USE) as *const AtomicU64) };
-            if index == 0 { n.fetch_add(1, AcqRel); } else { let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); }
+            let (n, own) = (uses(s), &table().used[slot_of(id)][crate::ipc::task().max(0) as usize]);
+            if index == 0 {
+                n.fetch_add(1, AcqRel);
+                let _ = own.fetch_update(AcqRel, Acquire, |v| v.checked_add(1));
+            } else {
+                let _ = own.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1)); // it may end another's use
+                let _ = n.fetch_update(AcqRel, Acquire, |v| v.checked_sub(1));
+            }
             0
         }
         2 | 3 => { // lock / unlock (id, options, seed*): a writer's unlock changes the seed
             let Some(s) = held(id) else { return NOT_FOUND };
             let read_only = p[1] & 1 != 0;
             // What the GPU drew is in the pixels once the lock is given, and it reads what is written under one.
-            if index == 2 && word(s, ST_ON_GPU).load(Acquire) != 0 { crate::gpu::surface_lock(id, read_only); }
+            // A write's end tells it too (written).
+            if (index == 2 || !read_only) && on_gpu(s) { crate::gpu::surface_lock(id, read_only); }
             let w = word(s, ST_SEED);
             let seed = if index == 3 && !read_only { w.fetch_add(1, AcqRel) + 1 } else { w.load(Acquire) };
             if p[2] != 0 { unsafe { *(p[2] as *mut u32) = seed }; }
@@ -512,13 +603,16 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
             {
                 let _g = table().lock.lock();
                 let t = table();
+                if *mine(t, slot_of(id)) == 1 { end_uses(t, slot_of(id), crate::ipc::task().max(0) as usize); }
                 if *mine(t, slot_of(id)) == 0 || !drop_refs(t, id, 1) { return NOT_FOUND; }
                 *mine(t, slot_of(id)) -= 1;
             }
             collect();
             0
         }
-        8 => 0, // remove bridged values
+        // Remove bridged values: the matrix, primaries and transfer function. After iDroid (GPL-3.0): with a stale one in a
+        // surface used again, CoreVideo does not write the new picture's, and WebKit's video fails with -12743.
+        8 => change_bulk(id, None, bulk_place().1, 0xe0).err().unwrap_or(0),
         9 => change_bulk(id, None, bulk_place().1, p[1]).err().unwrap_or(0), // remove bulk attachments
         _ => UNSUPPORTED,
     }
@@ -527,6 +621,21 @@ pub fn trap(index: u32, p: &[u64]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What YouTube asks for before an HDR picture: compressed tiles of 16x16, served as linear rows.
+    #[test]
+    fn a_compressed_surface_is_a_linear_one() {
+        let mut p = Props { w: 1088, h: 1152, fmt: 0x2652_6841, alloc: 1_976_384, bpr: 17408, nplanes: 1, ..Props::default() };
+        p.planes[0] = Plane { w: 1088, h: 1152, bpe: 2048, ew: 16, eh: 16, bpr: 139_264, ..Plane::default() };
+        assert!(layout(&mut p));
+        assert_eq!((p.fmt, p.nplanes, p.bpe, p.bpr), (0x5247_6841, 0, 8, 1088 * 8));
+        assert!(p.alloc >= 1088 * 8 * 1152);
+        let mut two = Props { w: 64, h: 32, fmt: 0x2662_3338, ..Props::default() };
+        assert!(layout(&mut two));
+        assert_eq!((two.fmt, two.nplanes, two.planes[0].bpr, two.planes[1].bpr), (0x6233_6138, 2, 256, 64));
+        assert!(two.planes[1].offset >= 256 * 32);
+        assert!(!layout(&mut Props { w: 64, h: 32, fmt: 0x2634_3230, ..Props::default() }));
+    }
 
     #[test]
     fn bgra_layout() {
@@ -538,6 +647,55 @@ mod tests {
         assert!(layout(&mut y));
         assert_eq!(y.nplanes, 2);
         assert_eq!(y.planes[1].offset, align(128 * 50, 64));
+    }
+
+    #[test]
+    fn a_surface_stands_for_one_event_until_it_is_gone() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        gone_events();
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        assert!(reserve_event(id, 91) && !reserve_event(id, 92));
+        assert_eq!(event_name(id), None); // not before the host took it
+        event_named(id, false);
+        assert!(reserve_event(id, 93));
+        event_named(id, true);
+        assert_eq!(event_name(id), Some(93));
+        assert!(retain(id));
+        while event_name(id).is_some() { release(id); }
+        assert_eq!((gone_events(), gone_events()), (vec![93], vec![]));
+        assert!(!reserve_event(id, 94));
+    }
+
+    #[test]
+    fn a_killed_tasks_uses_end_with_it() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let mut p = Props { w: 16, h: 16, ..Props::default() };
+        assert!(layout(&mut p));
+        let id = u32::from_le_bytes(create(p).unwrap()[0x18..0x1c].try_into().unwrap());
+        assert!(retain(id)); // another holds it too
+        let count = || uses(find(table(), id).unwrap()).load(Acquire);
+        for i in [0, 0, 0, 1] { assert_eq!(trap(i, &[id as u64, 0, 0]), 0); }
+        uses(find(table(), id).unwrap()).fetch_add(1, AcqRel); // the other's use
+        assert_eq!(count(), 3);
+        assert_eq!(trap(5, &[id as u64, 0, 0]), 0); // this task's last reference
+        assert_eq!(count(), 1);
+        // Killed, with the surface in memory that the process that sees to it has not mapped: only told to those that have.
+        let (slot, task) = (slot_of(id), crate::ipc::task().max(0) as usize);
+        lookup(id).unwrap();
+        assert_eq!(trap(0, &[id as u64, 0, 0]), 0);
+        let at = std::mem::replace(&mut table().s[slot].at, RAM + 0x4000);
+        task_gone(task);
+        settle(table(), false);
+        assert_eq!(table().owed[slot], 1);
+        table().s[slot].at = at;
+        assert_eq!(count(), 2);
+        settle(table(), true);
+        assert_eq!((count(), table().owed[slot]), (1, 0));
+        assert!(release(id));
     }
 
     /// The call as iOS 27.3's IOSurfaceClientSetBulkAttachments makes it (0xa0 bytes).
@@ -590,6 +748,7 @@ mod tests {
             method(27, &[], &arg, &mut []).unwrap();
             assert_eq!(at(MATRIX), kept);
         }
+        assert_eq!((trap(8, &[id as u64, 0, 0]), at(MATRIX), at(101)), (0, 0, 7));
         assert_eq!((trap(5, &[id as u64, 0, 0]), trap(5, &[id as u64, 0, 0])), (0, NOT_FOUND));
     }
 

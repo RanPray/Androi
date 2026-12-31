@@ -13,7 +13,9 @@ each other, not with a phone. PERF=<perf> also tells which code ran while the pa
 steps.txt has the frame rates and crashes from androk's log.
 """
 import array
+import atexit
 import collections
+import cmath
 import glob
 import gzip
 import json
@@ -197,11 +199,12 @@ def gpu_host(n):
     # GPU_HIDE: extensions lavapipe is to be without, so that the host takes the way it takes on PanVK.
     if icd and os.environ.get("GPU_HIDE"):
         shim, lib = os.path.abspath(os.path.join(OUT, "shim.json")), json.load(open(icd[0]))["ICD"]["library_path"]
-        so = os.path.join(os.path.dirname(os.path.abspath(exe)), "libno_feedback_loop_icd.so")
+        # "incoherent": lavapipe with a Mali's memory instead, where a missed flush shows (gpu-linux/incoherent_icd.rs).
+        so = os.path.join(os.path.dirname(os.path.abspath(exe)), "libcached_types_incoherent_icd.so" if os.environ["GPU_HIDE"] == "incoherent" else "libno_feedback_loop_icd.so")
         json.dump({"file_format_version": "1.0.1", "ICD": {"library_path": so, "api_version": "1.3.0"}}, open(shim, "w"))
         vk = dict(VK_DRIVER_FILES=shim, M2V_SHIM_DRIVER=lib, M2V_SHIM_HIDE=os.environ["GPU_HIDE"], M2V_SMALL_FLOOR="1")
     # A phone's GPU works beside its CPU: here iOS's threads must not take the software GPU's turn.
-    p = subprocess.Popen(["nice", "-n", "-6", exe, "-v", "--no-pool", sock], env=dict(os.environ, **vk), stdout=f, stderr=f)
+    p = subprocess.Popen(["nice", "-n", "-6", exe, "-v", sock], env=dict(os.environ, **vk), stdout=f, stderr=f)
     for _ in range(300):
         if b"listening on " in open(log, "rb").read()[began:]:
             return p, sock
@@ -225,6 +228,8 @@ def boot(n, gpu):
     env = dict(os.environ, ANDROI_PANEL=PANEL, ANDROI_AUDIO=AUDIO, ANDROI_GPU=gpu, ANDROI_GPU_ONLY=app_const("GPU_ONLY") if gpu and os.environ.get("NO_GPU") == "apps" else "", ANDROK_TRACE_FOR=os.environ.get("ANDROK_TRACE_FOR", ""), ANDROK_LOW_STACKS="1", ANDROK_SELINUX="1", ANDROI_CAMERA=CAMERA, ANDROI_MIC=MIC, ANDROI_HAPTIC=HAPTIC, ANDROI_SYSTEM_ENV=(gpu_env if gpu else "") + ";CG_CONTEXT_SHOW_BACKTRACE=1;" + os.environ.get("ANDROI_SYSTEM_ENV", ""), ANDROI_BATTERY="80 3 0 1 300 3900 -400 3000 10",
                ANDROK_OSLOG_FOR=os.environ.get("ANDROK_OSLOG_FOR") or "SpringBoard.app,PosterBoard.app,Preferences.app/Preferences,Support/chronod,WidgetRenderer,Support/assetsd,TextInput/kbd,InputUI,MobileNotes.app/MobileNotes,Spotlight.app/Spotlight,Camera.app/Camera,cameracaptured,audiomxd,mediaremoted",
                ANDROK_DUMP_FOR=os.environ.get("ANDROK_DUMP_FOR") or "kbd:15,InputUI:15,Spotlight.app:25,MobileNotes.app:25")
+    if "backboardd" in env["ANDROK_OSLOG_FOR"]:  # asked for by hand: the brightness slider, off on iOS 18 (iokit.rs)
+        env["ANDROK_BACKLIGHT"] = "1"
     out = open(os.path.join(OUT, f"boot{n}.out"), "wb")
     return subprocess.Popen([ANDROK, "--root", ROOT, "--log", os.path.join(OUT, f"boot{n}.log"), "/sbin/launchd"],
                             env=env, stdout=out, stderr=out, start_new_session=True)
@@ -409,11 +414,15 @@ def wait_ui(scr, p, t0):
     return False
 
 
+TONES = 100, 200, 400, 800, 1600, 3200, 6400, 12800  # as tools/webtest/movies.sh makes them
+
+
 class Speaker:
     """The app's end of iOS's sound (rust/src/sound.rs): how much came, how loud, and iOS's volumes."""
 
     def __init__(self, p):
         self.p, self.sock, self.frames, self.peak, self.volumes = p, None, 0, 0, []
+        self.last = array.array("f")  # the last second
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -427,9 +436,10 @@ class Speaker:
                     if len(b) == 8 and b[:4] == b"IDVL":
                         self.volumes.append(round(struct.unpack("<f", b[4:])[0], 3))
                     elif b[:4] != b"IDAU":
-                        x = array.array("h", b[:len(b) // 2 * 2])
+                        x = array.array("f", (v / 2**31 for v in array.array("i", b)))
                         self.frames += len(x) // 2
-                        self.peak = max(self.peak, max(x), -min(x))
+                        self.peak = max(self.peak, round(max(max(x), -min(x)) * 32767))
+                        self.last = (self.last + x)[-96000:]
             except OSError:
                 pass
             time.sleep(0.5)
@@ -440,6 +450,18 @@ class Speaker:
             self.sock.sendall(b"IDVL" + struct.pack("<f", v))
         except OSError as e:
             say(f"volume {v}: not sent ({e})")
+
+    def tones(self, name, v):
+        """How loud each tone of tones.wav comes at iOS's volume `v`, in dB below its level in the file."""
+        self.volume(v)
+        time.sleep(4)
+        both, out = self.last, []
+        for side, hz in ((side, hz) for side in (0, 1) for hz in TONES):
+            x = both[side::2]
+            w = [cmath.exp(-1j * math.tau * hz * i / 48000) for i in range(480)]  # each fits 480 samples
+            a = abs(sum(sum(x[k::480]) * w[k] for k in range(480))) * 2 / max(len(x), 1) / 0.1
+            out.append(f"{20 * math.log10(max(a, 1e-6)):.1f}")
+        say(f"{name}: volume {v}, dB from 100 to 12800 Hz: left {' '.join(out[:8])}, right {' '.join(out[8:])}; peak {round(max(map(abs, both), default=0) * 32767)}")
 
     def heard(self, name):
         say(f"{name}: {self.frames / 48000:.1f} s of sound, peak {self.peak} of 32767, volumes from iOS {self.volumes}")
@@ -775,7 +797,7 @@ def tweaks(scr, p, n):
 def ipas(scr, p, n, only=""):
     """Imports the apps of ipas/ one by one while iOS runs, and opens each: none may crash. They follow each other on
     the second page, from its fifth row on."""
-    spot = 16
+    spot = 17  # after Androi Store
     for f in sorted(glob.glob(f"ipas/*{only}*.ipa")):
         name, t = os.path.basename(f)[2:-4].lower(), time.monotonic()
         r = subprocess.run(["rust/target/release/androi-ipa", f, ROOT], capture_output=True, text=True)
@@ -813,6 +835,9 @@ def do(scr, p, n, steps, speaker):
     for name, way, *more in (s.split() for s in steps.split(";") if s.strip()):
         if name == "import":  # of the ui-ipa job: "import RetroArch"
             ipas(scr, p, n, way)
+            continue
+        if name == "volume":  # "volume 0.5", while hi.com's tones play
+            speaker.tones(f"b{n}", float(way))
             continue
         if found and name[0] == "?" or [m for m in more if m.startswith("boot=") and m != f"boot={n}"]:
             continue
@@ -904,9 +929,20 @@ def memory(n):
             print(f"{at:x} {times}", file=f)
 
 
+def assistive_touch():
+    """AssistiveTouch on, as its switch in Settings leaves it."""
+    import plistlib
+    at = f"{ROOT}/private/var/mobile/Library/Preferences/com.apple.Accessibility.plist"
+    prefs = plistlib.load(open(at, "rb")) if os.path.exists(at) else {}
+    prefs.update(AssistiveTouchEnabled=True, AssistiveTouchEnabledByiTunesPreference=True)
+    plistlib.dump(prefs, open(at, "wb"))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    store = subprocess.Popen(["rust/target/release/androi-ipa", "serve", ROOT])  # what the app does for Androi Store
+    atexit.register(store.kill)
     for n in range(1, int(os.environ.get("BOOTS", "1")) + 1):
         say(f"== boot {n}")
         if n > 1:  # as the app does before every boot
@@ -914,6 +950,8 @@ def main():
             if os.environ.get("UI_TEST") == "ui-wallpaper":
                 wallpaper()
         time_zone("Asia/Jakarta")
+        if "assist" in os.environ.get("DO", ""):
+            assistive_touch()
         global HOST
         HOST, gpu = gpu_host(n)
         if HOST:
@@ -938,6 +976,9 @@ def main():
             step(scr, p, f"b{n}-unlock", 207, 890, 207, 300, quiet=6)
             if len(scr.changes) - before < 5:  # the Lock Screen had just come back and missed it
                 step(scr, p, f"b{n}-unlock-again", 207, 890, 207, 300, quiet=6)
+            if os.environ.get("DO"):  # iOS's display may have gone off: one swipe lights it, the next opens. On the Home Screen they do nothing.
+                for _ in range(4):
+                    step(scr, p, f"b{n}-unlock-more", 207, 890, 207, 300, quiet=1.5, limit=4)
             speaker.heard(f"b{n}-unlock")
             if os.environ.get("DO"):
                 do(scr, p, n, os.environ["DO"], speaker)

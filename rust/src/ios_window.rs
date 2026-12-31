@@ -73,12 +73,12 @@ extern "system" fn Java_com_androi_IosActivity_front(_: *mut c_void, _: *mut c_v
     crate::ios::follow_screen();
     // Behind the phone's dark screen it is still in front: iOS wakes with the phone.
     if on == 0 && !crate::android::screen_off() { crate::ios::IN_FRONT.store(false, Relaxed); }
-    if on != 0 { SHOWN.store(true, Relaxed); crate::android::front_anew(); }
+    if on != 0 { SHOWN.store(true, Relaxed); crate::android::front_anew(); crate::ios::show_brightness(); }
 }
 #[no_mangle]
 extern "system" fn Java_com_androi_IosActivity_volume(_: *mut c_void, _: *mut c_void, up: u8, down: u8) -> u8 { crate::ios::volume_key(up != 0, down != 0) as u8 }
 #[no_mangle]
-extern "system" fn Java_com_androi_IosActivity_home(_: *mut c_void, _: *mut c_void) { crate::ios::home(); }
+extern "system" fn Java_com_androi_IosActivity_home(_: *mut c_void, _: *mut c_void) { if crate::ios::setting("back_home", true) { crate::ios::home(); } }
 #[no_mangle]
 extern "system" fn Java_com_androi_IosActivity_closed(_: *mut c_void, _: *mut c_void) {
     log::info!("iOS's window was closed");

@@ -15,6 +15,7 @@ on:
       language: {type: string, default: ''} # what the phone would say, as "ja JP"
       trace: {type: string, default: ''}
       dump: {type: string, default: ''}
+      ipa: {type: string, default: ''} # the address of the one app that ui-ipa takes: "import App"; "store" for the first apps of the branch androi-store
 
 jobs:
   cargo-checks:
@@ -241,7 +242,7 @@ jobs:
   # Nothing waits for it.
   ui:
     runs-on: ubuntu-24.04-arm
-    if: github.ref == 'refs/heads/androk-dev'
+    if: github.ref == 'refs/heads/androk-dev' || github.ref == 'refs/heads/andarium' && inputs.do != ''
     continue-on-error: true
     # The two rates iOS can be told in Settings that a phone uses most.
     strategy:
@@ -263,6 +264,7 @@ jobs:
       ANDROK_NOPAC: ${{ matrix.nopac }}
       ANDROI_CPU_ICONS: ${{ matrix.icons }}
       ANDROI_SYSTEM_ENV: ${{ matrix.env }}
+      ANDROK_CROWDED: ${{ matrix.crowded }}
       GPU_HIDE: ${{ matrix.hide }}
       NO_GPU: ${{ matrix.cpu }}
       ANDROK_DUMP_FOR: ${{ inputs.dump }}
@@ -284,7 +286,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: tools/gpu-linux/out
-          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*.rs', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
       - name: GPU host for Linux
         if: steps.gpu.outputs.cache-hit != 'true'
         run: |
@@ -352,10 +354,17 @@ jobs:
           key: ${{ steps.apps.outputs.cache-primary-key }}
 
       - name: Open source apps
-        if: matrix.name == 'ui-ipa'
-        run: tools/fetch-ipas.sh ipas
+        if: matrix.name == 'ui-ipa' && (!inputs.ipa || inputs.ipa == 'store')
+        run: tools/fetch-ipas.sh ipas ${{ inputs.ipa == 'store' && 'store' || '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+
+      # Only on this machine: no artifact has it, and the log does not tell the address.
+      - name: The app to try
+        if: matrix.name == 'ui-ipa' && inputs.ipa && inputs.ipa != 'store'
+        run: |
+          u=$(jq -r .inputs.ipa "$GITHUB_EVENT_PATH"); echo "::add-mask::$u"
+          mkdir -p ipas && curl -fsSL --retry 3 -m 600 -A Mozilla/5.0 -o ipas/0-App.ipa "$u" && stat -c '%s bytes' ipas/0-App.ipa
 
       - name: Boot, touch, look
         if: steps.fw.outputs.cache-matched-key != '' || steps.fw2.outputs.cache-matched-key != ''

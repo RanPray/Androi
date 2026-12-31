@@ -7,6 +7,7 @@
 <button onclick="play('movie.mp4')">MP4</button>
 <button onclick="source('v.mp4','video/mp4; codecs=&quot;avc1.42C01E&quot;','a.mp4','audio/mp4; codecs=&quot;mp4a.40.2&quot;')">H.264 + AAC</button>
 <button onclick="source('v9.mp4','video/mp4; codecs=&quot;vp09.00.30.08&quot;','opus.mp4','audio/mp4; codecs=&quot;opus&quot;')">VP9 + Opus</button>
+<button onclick="v.loop = true; play('tones.wav')">Tones</button>
 <pre id="o"></pre>
 <script>
 const v = document.getElementById('v'), Source = self.ManagedMediaSource || self.MediaSource;

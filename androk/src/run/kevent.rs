@@ -66,6 +66,7 @@ struct Knote {
     period: Option<Duration>,
     exe: Option<String>, // EVFILT_PROC: the program when last seen, for NOTE_EXEC
     pidfd: Option<std::os::fd::OwnedFd>, // EVFILT_PROC: readable once the process has exited
+    edge: Option<std::os::fd::OwnedFd>, // READ and WRITE with EV_CLEAR: readable once something new came (edge)
     revents: i16, // what poll last said of its descriptor (refresh)
     sock: (u32, u32), // EVFILT_SOCK: what the socket has come to, and what of it was told
     file: Option<File>, // EVFILT_VNODE
@@ -256,8 +257,9 @@ fn wait_on<'a>(lists: impl Iterator<Item = &'a Vec<Knote>>, managed: bool, quiet
             TIMER => if let Some(d) = k.deadline { most = most.min(d.saturating_duration_since(now)); },
             // The owner leaves dq_state without telling us.
             WORKLOOP if k.triggered && k.ev.fflags & REQUEST != 0 => most = most.min(Duration::from_millis(5)),
-            // A changed program, or an exit no pidfd tells.
-            PROC if k.pidfd.is_none() || k.ev.fflags & NOTE_EXEC != 0 => most = most.min(Duration::from_millis(50)),
+            // An exit no pidfd tells. A changed program does (ipc::set_task).
+            PROC if k.pidfd.is_none() => most = most.min(Duration::from_millis(50)),
+            PROC if k.ev.fflags & NOTE_EXEC != 0 => most = most.min(LONGEST), // for one who is not told
             _ => {}
         }
     }
@@ -286,8 +288,28 @@ fn sleep(seen: u32, (mut fds, most): Wait) {
     if fds.last().is_some_and(|p| p.revents & libc::POLLNVAL == 0) { SPARE.lock().unwrap().push(me); }
 }
 
+/// EV_CLEAR on a descriptor tells of each thing that comes to it once, whether it was read or not, which poll cannot: an
+/// epoll of its own does. Andarium's Linux asks until nothing is left, and never got to an end. None: epoll takes no files.
+fn edge(e: &Ev) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let ep = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if ep < 0 { return None; }
+    // Out of the way of the guest's own numbers.
+    let (ep, up) = unsafe { (OwnedFd::from_raw_fd(ep), libc::fcntl(ep, libc::F_DUPFD_CLOEXEC, 4096)) };
+    let ep = if up < 0 { ep } else { unsafe { OwnedFd::from_raw_fd(up) } };
+    let events = if e.filter == READ { libc::EPOLLIN | libc::EPOLLRDHUP } else { libc::EPOLLOUT } | libc::EPOLLET;
+    let mut ev = libc::epoll_event { events: events as u32, u64: 0 };
+    (unsafe { libc::epoll_ctl(ep.as_raw_fd(), libc::EPOLL_CTL_ADD, e.ident as i32, &mut ev) } == 0).then_some(ep)
+}
+
 /// The descriptor a knote waits for.
 fn pollfd(k: &Knote) -> Option<libc::pollfd> {
+    use std::os::fd::AsRawFd;
+    let p = source(k)?;
+    Some(k.edge.as_ref().map_or(p, |e| libc::pollfd { fd: e.as_raw_fd(), events: libc::POLLIN, revents: 0 }))
+}
+/// The one it is about.
+fn source(k: &Knote) -> Option<libc::pollfd> {
     use std::os::fd::AsRawFd;
     let (fd, events) = match k.ev.filter {
         // Linux calls a stream socket that never connected nor listened writable and hung up.
@@ -295,7 +317,8 @@ fn pollfd(k: &Knote) -> Option<libc::pollfd> {
         READ => (k.ev.ident as i32, libc::POLLIN | libc::POLLRDHUP),
         WRITE => (k.ev.ident as i32, libc::POLLOUT),
         // Only for what is still to come, or poll would answer at once for ever.
-        SOCK if k.sock.0 & DISCONNECTED != 0 => return None,
+        // A datagram socket has nothing more to come, and an error it holds would answer for ever too: only the program takes that off.
+        SOCK if k.sock.0 & DISCONNECTED != 0 || k.sock.0 & CONNECTED != 0 && datagram(k.ev.ident as i32) => return None,
         SOCK => (k.ev.ident as i32, if k.sock.0 & CONNECTED == 0 { libc::POLLOUT } else { 0 } | if k.sock.0 & READ_CLOSED == 0 && k.ev.fflags & READ_CLOSED != 0 { libc::POLLRDHUP } else { 0 }),
         PROC if k.ev.fflags & NOTE_EXIT != 0 => (k.pidfd.as_ref()?.as_raw_fd(), libc::POLLIN),
         VNODE if k.file.is_some() => (INOTIFY.load(Acquire), libc::POLLIN),
@@ -367,15 +390,32 @@ fn refresh(s: &mut State, kqs: &[i64]) {
     let mut told = false;
     for ((kq, i), p) in at.into_iter().zip(fds) {
         let Some(k) = s.kqs.get_mut(&kq).map(|l| &mut l[i]) else { continue };
-        k.revents = p.revents;
-        if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents); }
+        k.revents = match &k.edge {
+            None => p.revents,
+            Some(e) => {
+                use std::os::fd::AsRawFd;
+                let mut ev = libc::epoll_event { events: 0, u64: 0 };
+                let new = p.revents != 0 && unsafe { libc::epoll_wait(e.as_raw_fd(), &mut ev, 1, 0) } > 0;
+                // Something new, or not told yet; and still there.
+                match source(k).filter(|_| new || k.revents != 0) {
+                    Some(mut p) => { unsafe { libc::poll(&mut p, 1, 0) }; p.revents }
+                    None => 0,
+                }
+            }
+        };
+        if k.ev.filter == SOCK { k.sock.0 |= come_to(p.revents, p.revents & libc::POLLERR != 0 && datagram(k.ev.ident as i32)); }
         told |= k.ev.filter == VNODE && p.revents != 0;
     }
     if told { news(s); }
 }
-/// A socket's state from what poll says of it.
-fn come_to(r: i16) -> u32 {
-    if r & (libc::POLLHUP | libc::POLLERR) != 0 { return DISCONNECTED | READ_CLOSED | WRITE_CLOSED; }
+fn datagram(fd: i32) -> bool {
+    let (mut kind, mut len) = (0i32, 4u32);
+    unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, &mut kind as *mut i32 as _, &mut len) == 0 && kind == libc::SOCK_DGRAM }
+}
+/// A socket's state from what poll says of it. An error is no end for a datagram socket: a closed port is told once and the next
+/// datagram comes as ever. Taken for the end, Network.framework gave up the connection (QUIC) for good. After iDroid (GPL-3.0).
+fn come_to(r: i16, datagram: bool) -> u32 {
+    if r & if datagram { libc::POLLHUP } else { libc::POLLHUP | libc::POLLERR } != 0 { return DISCONNECTED | READ_CLOSED | WRITE_CLOSED; }
     (if r & libc::POLLOUT != 0 { CONNECTED } else { 0 }) | if r & libc::POLLRDHUP != 0 { READ_CLOSED } else { 0 }
 }
 /// Whether the process a PROC knote watches has exited (refresh asked its pidfd).
@@ -572,7 +612,7 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
         Some(i) => i,
         None => {
             s.next += 1;
-            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
+            list.push(Knote { ev: *e, id: s.next, enabled: false, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
     };
@@ -592,6 +632,8 @@ fn workloop(s: &mut State, kq: i64, e: &mut Ev) -> Result<i32, u64> {
 
 /// Applies one change; the error code (0 for none).
 fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
+    // libevent asks for descriptor -1 when it starts and waits, with no end, for the error: YouTube's video loader hung there.
+    if matches!(e.filter, READ | WRITE | SOCK | VNODE) && e.flags & EV_ADD != 0 && unsafe { libc::fcntl(e.ident as i32, libc::F_GETFD) } < 0 { return 9; } // EBADF
     if e.filter == READ && e.flags & EV_ADD != 0 && e.ident as i64 != kq { nest(s, e.ident as i64); }
     if e.flags & EV_ADD != 0 && matches!(e.filter, READ | WRITE | SOCK | PROC) { s.files += 1; }
     let file = if e.filter == VNODE && e.flags & EV_ADD != 0 { watch(s, e.ident as i32, e.fflags) } else { None };
@@ -612,7 +654,7 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
             // Only the stored flags lose the control bits: NOTE_TRIGGER in the adding change fires below.
             let ev = if e.filter == USER { Ev { fflags: e.fflags & 0x00ff_ffff, ..e } } else { e };
             s.next += 1;
-            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None });
+            list.push(Knote { ev, id: s.next, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None });
             list.len() - 1
         }
         (None, false) => return 2, // ENOENT
@@ -646,6 +688,8 @@ fn change(s: &mut State, kq: i64, e: Ev) -> i32 {
         }
     }
     if k.file.is_none() { k.file = file; }
+    // Made anew by each EV_ADD, which tells again of what is there.
+    if matches!(e.filter, READ | WRITE) && e.flags & EV_ADD != 0 { k.edge = if e.flags & EV_CLEAR != 0 { edge(&e) } else { None }; k.revents = 0; }
     if ![READ, WRITE, TIMER, MACHPORT, USER, WORKLOOP, PROC, SOCK, VNODE].contains(&e.filter) && at.is_none() && unsafe { super::TRACE } {
         log(&format!("androk: kevent filter {} on {:#x}: kept, never fires", e.filter, e.ident));
     }
@@ -763,6 +807,7 @@ fn delivered(list: &mut Vec<Knote>, i: usize, now: Instant, workq: bool) -> bool
     if k.ev.filter == TIMER { k.deadline = k.period.map(|p| now + p); }
     if f & EV_CLEAR != 0 || k.ev.filter == USER || k.ev.filter == WORKLOOP { k.triggered = false; }
     if let (true, Some(f)) = (f & EV_CLEAR != 0, &mut k.file) { f.news = 0; }
+    if k.edge.is_some() { k.revents = 0; }
     false
 }
 
@@ -956,12 +1001,13 @@ fn poller() {
     let (mut quiet, mut untold) = (0, false);
     let mut fds: Option<std::sync::Arc<Fds>> = None; // most programs' queues have no descriptor
     // The set given to `fds` and State::files then; whether to ask the descriptors: they told, or nothing did for long.
-    let (mut set, mut files, mut ask) = (Vec::new(), 0, true);
+    let (mut set, mut files, mut ask, mut asked) = (Vec::new(), 0, true, Instant::now());
     loop {
         let seen = crate::ipc::events().load(Acquire);
         let told = fds.as_ref().is_some_and(|f| f.fired.swap(false, Acquire));
         let mut g = state();
         let s = g.as_mut().unwrap();
+        if ask || told { asked = Instant::now(); }
         let kqs = look(s, ask || told);
         if told { set.clear(); files = u64::MAX; } // it waits for none until it is given them again
         // Every queue with something ready gets its turn: one whose events vanish before they are
@@ -1016,7 +1062,8 @@ fn poller() {
         let whole = Instant::now();
         crate::shm::wait(crate::ipc::events(), seen, Some(most));
         let same = crate::ipc::events().load(Acquire) == seen;
-        ask = same;
+        // Not after each short wait, a workloop's for its owner: launchd asked its hundred programs' descriptors 200 times a second.
+        ask = same && asked.elapsed() >= LONGEST;
         untold = same && most == longest(quiet) && whole.elapsed() >= most;
         quiet = if same { quiet + 1 } else { 0 };
     }
@@ -1083,6 +1130,21 @@ pub fn returned(changes: u64, n: u64) {
 
 #[cfg(test)]
 mod proc_tests {
+    /// As libevent's kq_init: one EV_ADD of descriptor -1, room for events, no timeout.
+    #[test]
+    fn a_descriptor_that_is_not_open_comes_back_as_an_error() {
+        use super::*;
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ipc::init(None);
+        let (kq, mut out) = (queue(), [0u64; 8]);
+        let ask = [u64::MAX, READ as u16 as u64 | (EV_ADD as u64) << 16, 0, 0];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send((kevent(363, [kq as u64, ask.as_ptr() as u64, 1, out.as_mut_ptr() as u64, 2, 0, 0, 0]), out)));
+        let (n, out) = rx.recv_timeout(Duration::from_secs(5)).expect("it waits");
+        assert_eq!((n, out[0], out[2]), (Ok(1), u64::MAX, 9));
+        assert_ne!(out[1] as u32 >> 16 & EV_ERROR as u32, 0);
+    }
+
     #[test]
     fn proc_gone_sees_live_and_exited() {
         assert!(!super::proc_gone(std::process::id() as i32));
@@ -1212,6 +1274,50 @@ mod workloop_tests {
 
     /// Network.framework's knote on a TCP socket: nothing before the connect, then each state once.
     #[test]
+    fn a_descriptor_with_ev_clear_tells_each_arrival_once() {
+        use std::{io::{Read, Write}, os::fd::AsRawFd};
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut s = State::default();
+        let add = |s: &mut State, filter| assert_eq!(change(s, 9, Ev { ident: a.as_raw_fd() as u64, filter, flags: EV_ADD | EV_CLEAR, ..Ev::default() }), 0);
+        add(&mut s, READ);
+        add(&mut s, WRITE);
+        let got = |s: &mut State| collect(s, 9, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.filter, if e.filter == READ { e.data } else { 0 })).collect::<Vec<_>>();
+        assert_eq!(got(&mut s), [(WRITE, 0)]);
+        assert!(got(&mut s).is_empty()); // still writable, and told
+        b.write_all(b"four").unwrap();
+        assert_eq!(got(&mut s), [(READ, 4)]);
+        assert!(got(&mut s).is_empty()); // not read, and told
+        b.write_all(b"two").unwrap();
+        assert_eq!(got(&mut s), [(READ, 7)]);
+        b.write_all(b"x").unwrap();
+        (&a).read_exact(&mut [0; 8]).unwrap();
+        assert!(got(&mut s).is_empty()); // came, and is gone
+        b.write_all(b"y").unwrap();
+        got(&mut s);
+        add(&mut s, READ);
+        assert_eq!(got(&mut s), [(READ, 1)]); // added again: told again
+        drop(b);
+        assert_eq!(got(&mut s), [(READ, 1), (WRITE, 0)]);
+        a.flush().unwrap();
+    }
+
+    #[test]
+    fn a_closed_port_does_not_end_a_datagram_socket() {
+        let to = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed again
+        let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        a.connect(to).unwrap();
+        a.send(b"x").unwrap();
+        use std::os::fd::AsRawFd;
+        let mut p = libc::pollfd { fd: a.as_raw_fd(), events: libc::POLLIN | libc::POLLOUT, revents: 0 };
+        for _ in 0..100 { unsafe { libc::poll(&mut p, 1, 0) }; if p.revents & libc::POLLERR != 0 { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(p.revents & libc::POLLERR != 0 && datagram(p.fd));
+        assert_eq!((come_to(p.revents, true), come_to(p.revents, false)), (CONNECTED, DISCONNECTED | READ_CLOSED | WRITE_CLOSED));
+        // Once that is told nobody asks poll again: the error is still there, and it would answer for ever.
+        let knote = |told| Knote { ev: Ev { ident: p.fd as u64, filter: SOCK, fflags: READ_CLOSED, ..Default::default() }, id: 1, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (told, 0), file: None };
+        assert_eq!((source(&knote(0)).is_some(), source(&knote(CONNECTED)).is_some()), (true, false));
+    }
+
+    #[test]
     fn a_socket_tells_each_state_once() {
         use std::io::Write;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1251,32 +1357,32 @@ mod workloop_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a"), b"one").unwrap();
         let (file, folder) = (std::fs::File::open(dir.join("a")).unwrap(), std::fs::File::open(&dir).unwrap());
-        let mut s = State::default();
-        for (kq, f) in [(8, &file), (9, &file), (9, &folder)] {
+        let mut s = State::default(); // its queues' numbers are no file's here: drop_fd would drop the queue too
+        for (kq, f) in [(8008, &file), (9009, &file), (9009, &folder)] {
             assert_eq!(change(&mut s, kq, Ev { ident: f.as_raw_fd() as u64, filter: VNODE, flags: EV_ADD | EV_CLEAR, fflags: 0x3f, ..Ev::default() }), 0);
         }
         let mut told = |kq: i64| collect(&mut s, kq, 8, &mut 0, &mut 0, false).iter().map(|(e, _)| (e.ident as i32, e.fflags)).collect::<Vec<_>>();
         let (a, d) = (file.as_raw_fd(), folder.as_raw_fd());
-        assert!(told(9).is_empty());
+        assert!(told(9009).is_empty());
         std::fs::write(dir.join("a"), b"longer").unwrap(); // cut to nothing, then written: nothing to the folder
-        assert_eq!(told(9), [(a, WRITTEN | EXTENDED)]);
-        assert!(told(9).is_empty());
-        assert_eq!(told(8), [(a, WRITTEN | EXTENDED)]); // the other queue's knote, of the same watch
+        assert_eq!(told(9009), [(a, WRITTEN | EXTENDED)]);
+        assert!(told(9009).is_empty());
+        assert_eq!(told(8008), [(a, WRITTEN | EXTENDED)]); // the other queue's knote, of the same watch
         std::fs::create_dir(dir.join("b")).unwrap();
-        assert_eq!(told(9), [(d, WRITTEN | LINK)]);
+        assert_eq!(told(9009), [(d, WRITTEN | LINK)]);
         std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
-        assert_eq!(told(9), [(a, RENAMED), (d, WRITTEN)]);
+        assert_eq!(told(9009), [(a, RENAMED), (d, WRITTEN)]);
         std::fs::remove_file(dir.join("c")).unwrap();
-        assert_eq!(told(9), [(a, DELETED | LINK), (d, WRITTEN)]);
+        assert_eq!(told(9009), [(a, DELETED | LINK), (d, WRITTEN)]);
         drop_fd(&mut s, a);
-        assert_eq!((s.kqs[&8].len(), s.kqs[&9].len()), (0, 1));
+        assert_eq!((s.kqs[&8008].len(), s.kqs[&9009].len()), (0, 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn close_drops_the_descriptors_knotes_only() {
         let mut s = State::default();
-        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, revents: 0, sock: (0, 0), file: None };
+        let k = |ident, filter| Knote { ev: Ev { ident, filter, ..Ev::default() }, id: 0, enabled: true, inflight: false, triggered: false, deadline: None, period: None, exe: None, pidfd: None, edge: None, revents: 0, sock: (0, 0), file: None };
         s.kqs.insert(9, vec![k(5, READ), k(5, WRITE), k(6, READ), k(5, TIMER)]);
         drop_fd(&mut s, 5);
         assert_eq!(s.kqs[&9].iter().map(|k| (k.ev.ident, k.ev.filter)).collect::<Vec<_>>(), [(6, READ), (5, TIMER)]);

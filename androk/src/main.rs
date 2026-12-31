@@ -36,6 +36,9 @@ mod isa;
 mod rewrite;
 #[cfg(target_arch = "aarch64")]
 mod run;
+#[cfg(target_arch = "aarch64")]
+#[global_allocator]
+static MEMORY: run::Counted = run::Counted;
 
 /// A static arm64 Mach-O that writes `msg` and exits 7 (for --selftest and the tests).
 pub fn hello(msg: &[u8]) -> Vec<u8> {

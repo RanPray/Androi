@@ -42,12 +42,29 @@ Bar navigasi Android
 Kekal dipaparkan, supaya leretan ke atas sampai ke iOS
 Naikkan bar utama
 iOS tamat sedikit lebih tinggi, jauh daripada leretan ke atas Android
+Navigasi
+Seperti pada iPhone
+Di atas gerak isyarat Android
+Kembali ke Skrin Utama
+Gerak isyarat kembali Android menjadi butang utama iOS
 Gambar dalam gambar
 Tetingkap iOS kecil apabila anda keluar dari app
 Kamera
 iOS menggunakan lensa telefon. Mati menjimatkan memori
 Kadar bingkai dan pemacu GPU
 Baris kecil di atas iOS, seperti 60 FPS · Turnip
+Penjanaan bingkai
+Percubaan, Adreno sahaja. Tepi yang bergerak mungkin berkelip
+Tanpa widget
+Kurang kerja untuk iOS. Widget kekal kosong
+Kurangkan ketelusan
+Kurang kabur dalam iOS, kerja GPU lebih ringan
+Kurangkan gerakan
+iOS memudar, bukan mengezum
+Teks tebal
+Huruf lebih tebal dalam iOS
+Mod gelap
+iOS dengan latar belakang gelap
 Dayakan suntikan tweak
 Tweak daripada Sileo dimuatkan pada permulaan iOS seterusnya
 Semua teras CPU untuk iOS
@@ -275,3 +292,7 @@ iOS tidak menerima kertas dinding ini
 Kertas dinding ini rosak
 Kertas dinding ini terlalu besar
 Import tendies
+Padam iOS
+iOS {} akan dipadam bersama aplikasi, foto dan tetapannya. Untuk menggunakannya lagi, sediakannya semula.
+iOS dipadam
+iOS tidak dapat dipadam

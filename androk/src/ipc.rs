@@ -16,6 +16,8 @@ pub static mut MAP: fn(u64) -> Option<u64> = |size| {
     (p != libc::MAP_FAILED).then_some(p as u64)
 };
 /// Where guest memory of an address, size, alignment and VM_FLAGS goes (androk's allocator); None: no space.
+/// Reservations without access that the program made in a range: empty where nobody asks for them.
+pub static mut VM_HELD: fn(u64, u64) -> Vec<(u64, u64)> = |_, _| Vec::new();
 pub static mut VM_PLACE: fn(u64, u64, u64, u32) -> Option<u64> = |_, _, _, _| None;
 /// Gives a guest range back (androk's allocator), for mach_vm_deallocate.
 pub static mut VM_FREE: fn(u64, u64) = |_, _| {};
@@ -208,7 +210,7 @@ fn sweep_ports() -> u32 {
         let may = match p.kobj {
             Kobj::None | Kobj::Set => p.recv_task == DEAD,
             Kobj::Semaphore => p.count == 0, // no waiter
-            Kobj::Host | Kobj::HostPriv | Kobj::Clock | Kobj::IoMain => false,
+            Kobj::Host | Kobj::HostPriv | Kobj::Clock => false,
             _ => true,
         };
         if !may || held[id] { p.idle = 0; }
@@ -225,7 +227,47 @@ fn sweep_ports() -> u32 {
         }
     }
     log(&format!("androk: ports: {used} in use, {freed} freed, {wrong} miscounted"));
+    if used > 24_000 { log(&census()); }
     wrong
+}
+
+/// Who keeps the ports. The table filled in 4.8 hours on a phone (Snapdragon 720G), and all of iOS ended. The lock is held.
+fn census() -> String {
+    let k = k();
+    let name = |t: usize| { let e = &k.tasks[t].exe; let e = &e[..e.iter().position(|&c| c == 0).unwrap_or(0)]; format!("{} {}", String::from_utf8_lossy(e.rsplit(|&c| c == b'/').next().unwrap_or(e)), k.tasks[t].pid) };
+    let (mut kinds, mut names, mut lost) = (std::collections::HashMap::<String, u32>::new(), vec![], 0);
+    let mut named = vec![false; MAXP];
+    for (t, task) in k.tasks.iter().enumerate().filter(|(_, t)| t.used != 0) {
+        let (mut n, mut dead) = (0, 0);
+        for &id in task.names.iter().filter(|&&id| id != 0) {
+            let p = &k.ports[id as usize];
+            n += 1;
+            dead += matches!(p.kobj, Kobj::None | Kobj::Set) as u32 * (p.recv_task == DEAD) as u32;
+            if p.recv_task == t as i32 || p.recv_task < 0 { named[id as usize] = true; }
+        }
+        names.push((n, dead, name(t)));
+    }
+    let mut queues = vec![];
+    for (id, p) in k.ports.iter().enumerate().filter(|(_, p)| p.used != 0) {
+        let state = match p.recv_task { DEAD => "dead", IN_TRANSIT => match &k.ports[p.carrier as usize] {
+            c if c.used == 0 => "on its way to a freed port",
+            _ if p.carrier == id as u32 => "on its way to itself",
+            c => match c.recv_task { DEAD => "on its way to a dead port", IN_TRANSIT => "on its way to one on its way", _ => "on its way" },
+        }, t if t >= 0 => "live", _ => "" };
+        // A receive right that its task has no name for, or an object that no task has.
+        let kept = if named[id] { "" } else { " unnamed" };
+        lost += (p.recv_task >= 0 && !named[id]) as u32;
+        *kinds.entry(format!("{:?} {state}{kept}", p.kobj)).or_default() += 1;
+        if p.kobj != Kobj::Set && p.count > 20 { queues.push((p.count, id as u32)); }
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+    names.sort_by_key(|n| std::cmp::Reverse(n.0));
+    queues.sort_by_key(|q| std::cmp::Reverse(q.0));
+    let list = |v: Vec<String>| v.join(", ");
+    format!("androk: ports by kind: {}; {lost} live ones without a name; names (dead ones): {}; longest queues: {}",
+        list(kinds.iter().take(12).map(|(k, n)| format!("{k} {n}")).collect()), list(names.iter().take(10).map(|(n, d, who)| format!("{who} {n} ({d})")).collect()),
+        list(queues.iter().take(5).map(|&(_, id)| holder(id)).collect()))
 }
 
 /// The sweep now, for its surfaces' ports, but not again within 2 s: a port goes at the second one.
@@ -535,6 +577,9 @@ pub fn set_task(t: i32, pid: i32, p: &str) {
     let n = p.len().min(255);
     task.exe[..n].copy_from_slice(&p.as_bytes()[..n]);
     task.exe[n] = 0;
+    // Who waits for this (NOTE_EXEC): launchd and the program that started it. It looked for it twenty times a second.
+    let parent = unsafe { libc::getppid() };
+    for (t, _) in k().tasks.iter().enumerate().filter(|(i, t)| t.used != 0 && (*i == 0 || t.pid == parent)) { raise(t as i32); }
     task.springboard_boot_until = if p == SPRINGBOARD_EXE { monotonic_seconds() + SPRINGBOARD_BOOT_SECS } else { 0 };
 }
 
@@ -581,16 +626,23 @@ pub fn suspend(pid: i32, on: bool) -> bool {
     t.suspended = if on { monotonic_seconds().max(1) } else { 0 };
     t.held.store(on as u32, SeqCst);
     if !on { shm::wake_all(&t.held); }
+    if let Some(exe) = exe(t) { crate::jetsam::tell_android(pid, &exe, on); }
     if on { log(&format!("androk: suspended pid {pid} (band {}): {}", t.band, exe(t).unwrap_or_default())); }
     true
 }
 
+/// The seconds a suspended program still runs. Its own threads tell the render server that its last picture is done; iOS 27's
+/// wallpaper, stopped between the picture and the telling, left the screen waiting for that for good.
+const GRACE: u64 = 3;
 /// Before this thread goes back to guest code: waits while the process is suspended. Widgets and wallpapers that iOS 27 had
 /// suspended drew on and took the CPU from the screen. Nowhere else, so that none stands still with a lock of the kernel's
 /// (after iDroid's wait_task_hold, GPL-3.0).
 pub fn stand_still() {
-    let Some(held) = k().tasks.get(me()).map(|t| &t.held) else { return };
-    while held.load(SeqCst) != 0 { shm::wait(held, 1, None); }
+    let Some(t) = k().tasks.get(me()) else { return };
+    while t.held.load(SeqCst) != 0 {
+        if monotonic_seconds() < t.suspended + GRACE { return; }
+        shm::wait(&t.held, 1, None);
+    }
 }
 
 /// proc_info's dirty control (bsd/kern/kern_memorystatus.c): a daemon that tracks says when it has work, so the
@@ -599,6 +651,8 @@ const TRACKED: u32 = 1;
 const MAY_EXIT: u32 = 2;
 const DIRTY: u32 = 4;
 const TERMINATED: u32 = 0x100;
+/// It asked for longer before it ends (PROC_DIRTY_DEFER, PROC_DIRTY_DEFER_ALWAYS); proc_get_dirty does not tell.
+const DEFERS: u32 = 0x200;
 pub fn dirty_control(pid: i32, flavor: u64, arg: u64) -> Result<u64, i32> {
     let _g = lock();
     let mine = pid == k().tasks[me()].pid;
@@ -608,7 +662,7 @@ pub fn dirty_control(pid: i32, flavor: u64, arg: u64) -> Result<u64, i32> {
         4 => return Ok(0), // DEFER and LAUNCH_IN_PROGRESS: neither kept
         _ if !mine => return Err(1), // EPERM. shortcut: nobody else marks a process (proc_set_dirty of another, for a shutdown)
         _ if t.dirty & TERMINATED != 0 && !(flavor == 2 && arg != 0 && t.dirty & DIRTY != 0) => return Err(16), // EBUSY: it exits then
-        1 => t.dirty |= TRACKED | if arg & 2 != 0 { MAY_EXIT } else { 0 },
+        1 => t.dirty |= TRACKED | if arg & 2 != 0 { MAY_EXIT } else { 0 } | if arg & 0x14 != 0 { DEFERS } else { 0 },
         _ => t.dirty = t.dirty & !DIRTY | if arg != 0 { DIRTY } else { 0 },
     }
     t.clean = monotonic_seconds().max(1);
@@ -624,7 +678,7 @@ pub fn terminate(pid: i32) -> Result<i32, i32> {
 
 /// A program that nothing needs now, and since when: suspended by runningboardd, or a daemon without work.
 #[derive(Clone, Debug)]
-pub struct Idle { pub pid: i32, pub since: u64, pub exe: String, pub suspended: bool }
+pub struct Idle { pub pid: i32, pub since: u64, pub exe: String, pub suspended: bool, pub defers: bool }
 fn idle_since(t: &TaskS) -> Option<(u64, bool)> {
     if t.suspended != 0 { return Some((t.suspended, true)); }
     (t.dirty & (TRACKED | MAY_EXIT | DIRTY) == TRACKED | MAY_EXIT).then_some((t.clean, false))
@@ -633,7 +687,7 @@ pub fn idle() -> Vec<Idle> {
     let _g = lock();
     k().tasks.iter().filter(|t| t.used != 0 && t.pid > 0).filter_map(|t| {
         let (since, suspended) = idle_since(t)?;
-        Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended })
+        Some(Idle { pid: t.pid, since, exe: exe(t).unwrap_or_default(), suspended, defers: t.dirty & DEFERS != 0 })
     }).collect()
 }
 /// Ends it if it is still idle; a daemon that has a message to read is not, unless `force`.
@@ -658,6 +712,8 @@ pub fn available_memory() -> u64 {
     ((m.total << 19).saturating_sub(mine)).min(m.free << 20)
 }
 
+/// The jetsam band of an iOS program (100: on the screen), -1 where runningboardd gave none; None for a program of Androi's own.
+pub fn band(pid: i32) -> Option<i32> { let _g = lock(); k().tasks.iter().find(|t| t.used != 0 && t.pid == pid).map(|t| t.band) }
 /// Every live task: host pid, user, group, guest executable path.
 pub fn tasks() -> Vec<(i32, u32, u32, String)> {
     let k = k();
@@ -862,7 +918,10 @@ pub fn surface_port(id: u32) -> u32 { kernel_port_with(Kobj::IoSurface, id as u6
 /// The surface a port of this task stands for. The caller holds the lock (serve).
 pub fn surface_of_port(name: u32) -> Option<u32> { match kobject(me(), name) { Some((Kobj::IoSurface, id)) => Some(id as u32), _ => None } }
 /// The shared event a port of this task stands for (gpu.rs). The caller holds the lock (serve).
-pub fn event_of_port(name: u32) -> Option<u64> { match kobject(me(), name) { Some((Kobj::IoEvent, e)) => Some(e as u64), _ => None } }
+/// A surface can stand for one too (iosurface.rs, event_name).
+pub fn event_of_port(name: u32) -> Option<u64> {
+    match kobject(me(), name) { Some((Kobj::IoEvent, e)) => Some(e as u64), Some((Kobj::IoSurface, id)) => crate::iosurface::event_name(id as u32), _ => None }
+}
 /// The shared events whose ports nobody holds any more, once: the host is yet to hear of them.
 pub fn gone_events() -> Vec<u64> { let _g = lock(); k().gone_events.iter_mut().map(std::mem::take).filter(|&e| e != 0).collect() }
 /// The registry node and type of a user client's port (iokit_user_client_trap).
@@ -1016,12 +1075,19 @@ fn destroy_receive_id(id: u32) {
         shm::wake_all(&p.seq);
         return;
     }
-    let mut at = p.head;
-    (p.head, p.tail, p.count, p.recv_task) = (0, 0, 0, DEAD);
+    p.recv_task = DEAD;
     // Wake a receiver blocked on the destroyed right so it leaves mach_msg (PORT_CHANGED).
     p.seq.fetch_add(1, Release);
     shm::wake_all(&p.seq);
     tell_dead(id);
+    discard_queue(id);
+}
+
+/// The messages on dead port `id` go, with the rights in them.
+fn discard_queue(id: u32) {
+    let p = &mut k().ports[id as usize];
+    let mut at = p.head;
+    (p.head, p.tail, p.count) = (0, 0, 0);
     while at != 0 {
         let m = unsafe { &*(at as *const MsgS) };
         let next = m.next;
@@ -1914,6 +1980,9 @@ fn enqueue_from(id: u32, mut msg: Vec<u8>, sender: i32) -> bool {
     let mut at = p.links;
     while let Some(l) = link(at) { signal(l.set); at = l.next; }
     trace_message(trace, "queued", id, &msg);
+    // Nobody reads a dead port: a receive right sent there (the notification of a destroyed port, when a
+    // program ends and the port to tell went first) stayed on its way for good, and hours of them filled the table.
+    if k().ports[id as usize].recv_task == DEAD { discard_queue(id); }
     true
 }
 
@@ -2004,21 +2073,47 @@ fn receive(m: &Msg, id: u32) -> u64 {
     }
     let out = unsafe { std::slice::from_raw_parts_mut(m.buf as *mut u8, (len + tsize) as usize) };
     out[..msg.len()].copy_from_slice(&msg);
-    // Trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
-    // launchd finds the sender's job by the audit token's pid.
+    let tr = trailer(sender, tsize, k().ports[id as usize].ctx);
+    out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
+    0
+}
+
+/// A message's trailer: type 0, size, seqno, sender token (uid, gid), audit token, context.
+/// launchd finds the sender's job by the audit token's pid.
+fn trailer(sender: i32, size: u32, ctx: u64) -> [u32; 17] {
     let (pid, uid, gid) = match sender {
         s if s >= 0 && (s as usize) < MAXT => { let t = &k().tasks[s as usize]; (if t.pid == k().init_pid { 1 } else { t.pid as u32 }, t.uid, t.gid) }
         _ => (0, 0, 0),
     };
     let mut tr = [0u32; 17];
-    tr[1] = tsize;
+    tr[1] = size;
     // audit_token_t: auid, euid, egid, ruid, rgid, pid, asid, pidversion. The kernel's is all zeroes.
     if sender >= 0 { tr[5..13].copy_from_slice(&[uid, uid, gid, uid, gid, pid, 100000, 1]); }
-    let ctx = k().ports[id as usize].ctx;
-    tr[13] = ctx as u32;
-    tr[14] = (ctx >> 32) as u32;
-    out[msg.len()..].copy_from_slice(&bytemuck(&tr)[..tsize as usize]);
-    0
+    (tr[13], tr[14]) = (ctx as u32, (ctx >> 32) as u32);
+    tr
+}
+
+/// mach_port_peek: what a receive on `name` would get, left in the queue: seqno, size, id, the trailer's
+/// size and the trailer; or the kern_return_t XNU gives. Chromium's WaitableEvent asks its port this
+/// way whether it is signalled, and ends the program at any answer but these. After iDroid's port_peek.
+/// shortcut: ports count no sequence numbers here, so only the first message (0) can be asked for.
+fn peek_message_locked(name: u32, trailer_type: u32, seqno: u32, room: u32) -> Result<Vec<u32>, i32> {
+    const FAILURE: i32 = 5; const INVALID_NAME: i32 = 15; const INVALID_RIGHT: i32 = 17; const INVALID_VALUE: i32 = 18;
+    if name == 0 || name == !0 { return Err(INVALID_RIGHT); }
+    // Up to the audit trailer, and only into a buffer that holds it.
+    let tsize = [8u32, 12, 20, 52].get((trailer_type >> 24 & 15) as usize).copied().filter(|&t| t <= room).ok_or(INVALID_VALUE)?;
+    let id = id_of(me(), name);
+    let p = &k().ports[id as usize];
+    if id == 0 || p.recv_task == DEAD { return Err(INVALID_NAME); }
+    if p.kobj != Kobj::None || p.recv_task != me() as i32 { return Err(INVALID_RIGHT); }
+    if seqno != 0 || p.head == 0 { return Err(FAILURE); }
+    let m = unsafe { &*(p.head as *const MsgS) };
+    let mut msg = unsafe { std::slice::from_raw_parts((p.head as *const u8).add(MSG_HEADER), m.len as usize) }.to_vec();
+    // The kernel's size: its header is 8 bytes longer, and each port descriptor 4.
+    let size = m.len + 8 + 4 * port_descs(&mut msg).len() as u32;
+    let mut v = vec![0, size, u32_at(&msg, 20), tsize];
+    v.extend_from_slice(&trailer(m.sender, 8, 0)[..tsize as usize / 4]);
+    Ok(v)
 }
 
 /// Whether a message waits on this receive right (for kevent).
@@ -2109,7 +2204,9 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             let w = match flavor {
                 1 => vec![ncpu, ncpu, mm, 0x0100_000c, crate::identity::cpu_subtype(), 0, ncpu, ncpu, ncpu, ncpu, mem as u32, (mem >> 32) as u32],
                 3 => vec![1, 1],
-                5 => vec![31, 47, 31, 0, 4, 63, 80, 127],
+                // kernel, system, server, user, depress, idle, min, max. After iDroid (GPL-3.0): with a user priority of 0,
+                // sched_get_priority_min is negative, and threads made with it are refused.
+                5 => vec![80, 80, 64, 31, 0, 0, 0, 79],
                 11 => vec![0],
                 12 => vec![0x0100_000c, crate::identity::cpu_subtype()],
                 _ => { log(&format!("androk: host_info flavor {flavor} refused")); vec![] }
@@ -2208,6 +2305,10 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
             if kdata == me() && arg(msg, 1) == 1 && arg(msg, 2) >= 1 { set_limit_locked(arg(msg, 0), arg(msg, 3)); }
             Reply::simple(0, &[])
         }
+        (Kobj::Task, 3209) if kdata == me() => match peek_message_locked(arg(msg, 0), arg(msg, 1), arg(msg, 2), arg(msg, 3)) { // mach_port_peek
+            Ok(v) => Reply::simple(0, &u32s(&v)),
+            Err(e) => Reply::simple(e, &[]),
+        },
         // mach_port_request_notification(name, what, sync), the port to tell in a descriptor: no previous
         (Kobj::Task, 3213) if kdata == me() => {
             match request_notification_locked(u32_at(msg, 48), u32_at(msg, 52), u32_at(msg, 56), u32_at(msg, 28), msg.get(38).copied().unwrap_or(0) as u32) {
@@ -2257,7 +2358,7 @@ fn serve(kind: Kobj, kdata: usize, _bits: u32, reply_port: u32, id: u32, msg: &[
         // io_connect_add_client: the GPU bundle asks whether a port it was handed is a shared event's.
         (Kobj::IoConnect, 2820) => Reply::simple(if event_of_port(first_port(msg)).is_some() { 0 } else { crate::iokit::BAD_ARGUMENT }, &[]),
         (Kobj::IoEvent, 2816) => Reply::simple(0, &[]), // io_service_close
-        (Kobj::IoEvent, 2865) => { let o = crate::iokit::event_call(kdata as u64, data_of(msg)); Reply::simple(o.ret, if o.ret == 0 { &o.data } else { &[] }) }
+        (Kobj::IoEvent, 2865) => { crate::jetsam::method(0xffff, 0); let o = crate::iokit::event_call(kdata as u64, data_of(msg)); Reply::simple(o.ret, if o.ret == 0 { &o.data } else { &[] }) }
         (Kobj::IoMain | Kobj::IoIterator | Kobj::IoEntry | Kobj::IoConnect, _) => iokit_reply(kind, kdata, id, msg),
         (Kobj::Task, 4817 | 3825) => make_entry(kdata, msg), // _mach_make_memory_entry, mach_make_memory_entry_64
         // mach_vm_allocate(address, size, flags) -> address; VM_FLAGS_ANYWHERE is 1.
@@ -2663,21 +2764,27 @@ fn prot_at(addr: u64) -> i32 { region_at(addr).filter(|r| r.0 <= addr).map_or(0,
 
 /// Moves after each change to the program's memory: what region_at read before is old then.
 pub static MEMORY: AtomicU32 = AtomicU32::new(0);
+/// The lines of /proc/self/maps, read as they are asked for: a big app has thousands, and most callers stop early.
+pub fn maps() -> impl Iterator<Item = String> {
+    use std::io::BufRead;
+    std::fs::File::open("/proc/self/maps").into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok))
+}
 /// The first host mapping that ends after addr, from /proc/self/maps: start, end, protection.
-/// PROT_NONE is a reservation, not a mapping.
+/// PROT_NONE is a reservation, not a mapping, but for VM_HELD.
 /// Who goes from region to region over all of memory (TikTok's watchdog, thousands of them) is answered from one
 /// reading for 50 ms, as long as nothing changed: each reading takes over a millisecond in a big app.
 fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     struct Walk { next: u64, steps: u32, at: Option<(std::time::Instant, u32)>, maps: Vec<(u64, u64, i32)> }
     static WALK: std::sync::Mutex<Walk> = std::sync::Mutex::new(Walk { next: 0, steps: 0, at: None, maps: Vec::new() });
     let changes = MEMORY.load(SeqCst); // before the reading: a change during it makes it old
-    let read = || -> Vec<(u64, u64, i32)> {
-        std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines().filter_map(|l| {
+    let regions = || {
+        maps().filter_map(|l| {
             let mut f = l.split_whitespace();
             let ((lo, hi), b) = (f.next()?.split_once('-')?, f.next()?.as_bytes());
+            let (lo, hi) = (u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?);
             let prot = (b[0] == b'r') as i32 | ((b[1] == b'w') as i32) << 1 | ((b[2] == b'x') as i32) << 2;
-            (prot != 0).then_some((u64::from_str_radix(lo, 16).ok()?, u64::from_str_radix(hi, 16).ok()?, prot))
-        }).collect()
+            Some(if prot != 0 { vec![(lo, hi, prot)] } else { (unsafe { VM_HELD })(lo, hi).into_iter().map(|(a, b)| (a, b, 0)).collect() })
+        }).flatten()
     };
     let find = |maps: &[(u64, u64, i32)]| maps.get(maps.partition_point(|r| r.1 <= addr)).copied();
     // Mapped since the reading: the reading has a hole here, and memory can be read.
@@ -2688,10 +2795,9 @@ fn region_at(addr: u64) -> Option<(u64, u64, i32)> {
     w.steps = if addr != 0 && addr == w.next { w.steps + 1 } else { 0 };
     let kept = if w.steps > 4 && w.at.is_some_and(|(t, n)| n == changes && t.elapsed().as_millis() < 50) { Some(find(&w.maps)).filter(|r| !new(*r)) } else { None };
     let found = kept.unwrap_or_else(|| {
-        let maps = read();
-        let r = find(&maps);
-        if w.steps >= 4 { (w.at, w.maps) = (Some((std::time::Instant::now(), changes)), maps); } else { (w.at, w.maps) = (None, Vec::new()); }
-        r
+        if w.steps < 4 { (w.at, w.maps) = (None, Vec::new()); return regions().find(|r| r.1 > addr); }
+        (w.at, w.maps) = (Some((std::time::Instant::now(), changes)), regions().collect());
+        find(&w.maps)
     });
     w.next = found.map_or(0, |r| r.1);
     found
@@ -2745,14 +2851,19 @@ fn vm_remap(task: usize, msg: &[u8]) -> Reply {
     let d = data_of(msg);
     let (addr, size, flags, src, copy) = (get64(d, 0), (get64(d, 8) + 0x3fff) & !0x3fff, get32(d, 24), get64(d, 28), get32(d, 36) != 0);
     if task != me() || size == 0 { log(&format!("androk: vm_remap size {size:#x} into task {task} from {}: unsupported", me())); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
-    let cur = prot_at(src);
-    if cur == 0 { log(&format!("androk: vm_remap of unmapped {src:#x}")); return Reply::simple(KERN_INVALID_ARGUMENT, &[]); }
     let Some(at) = (unsafe { VM_PLACE(addr, size, 0, flags) }) else { return Reply::simple(3, &[]) };
     #[cfg(target_arch = "aarch64")]
-    let shared = !copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at) && crate::run::vm::share(src, size, at);
+    let shared = (!copy && src & 0x3fff == 0 && (at + size <= src || src + size <= at)).then(|| crate::run::vm::share(src, size, at)).flatten();
     #[cfg(not(target_arch = "aarch64"))]
-    let shared = false; // no guest runs here
-    if !shared {
+    let shared = None; // no guest runs here
+    let cur = shared.unwrap_or_else(|| prot_at(src));
+    if cur == 0 {
+        log(&format!("androk: vm_remap of unmapped {src:#x}"));
+        #[cfg(target_arch = "aarch64")]
+        if flags & 1 != 0 { crate::run::vm::release(at, size); }
+        return Reply::simple(KERN_INVALID_ARGUMENT, &[]);
+    }
+    if shared.is_none() {
         if !copy { log(&format!("androk: vm_remap {src:#x}+{size:#x} asked to share, copied")); }
         let p = unsafe { libc::mmap(at as _, size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED, -1, 0) };
         if p == libc::MAP_FAILED { return Reply::simple(3, &[]); }
@@ -2786,6 +2897,8 @@ pub(crate) mod tests {
         k().tasks[task].pid = pid;
         stand_still(); // not suspended: at once
         assert!(suspend(pid, true) && suspend(pid, true));
+        stand_still(); // not yet: it tells of its last picture
+        k().tasks[task].suspended = monotonic_seconds().saturating_sub(GRACE);
         let start = Instant::now();
         let t = std::thread::spawn(move || { stand_still(); start.elapsed() });
         std::thread::sleep(Duration::from_millis(30));
@@ -2817,6 +2930,34 @@ pub(crate) mod tests {
         let m = k().ports[w as usize].head as *const u8;
         let msg = unsafe { std::slice::from_raw_parts(m.add(MSG_HEADER), 124) };
         assert_eq!((u32_at(msg, 4), u32_at(msg, 20), u32_at(msg, 44), get64(msg, 48), u32_at(msg, 112)), (124, 53, 160, 0x1_0000_1234, 0xe002_4100));
+    }
+
+    #[test]
+    fn a_peek_tells_of_a_message_and_leaves_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (port, set, reply) = (new_port(), new_set(), new_port());
+        // mach_port_peek(name, MACH_RCV_TRAILER_NULL, 0, &trailer) as Chromium sends it.
+        let peek = |name: u32, elements: u32, seqno: u32, room: u32| {
+            let mut buf = [0u32; 64];
+            buf[..12].copy_from_slice(&[0x1513, 48, k().tasks[me()].special[1], reply, 0, 3209, 0, 1, name, elements << 24, seqno, room]);
+            let _g = lock();
+            serve(Kobj::Task, me(), 0, reply, 3209, bytemuck(&buf[..12])).chunks(4).skip(8).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(peek(port, 0, 0, 8), [5]); // KERN_FAILURE: not signalled
+        let mut m = [19u32, 28, port, 0, 0, 77, 0xabcd];
+        assert_eq!(mach_msg([m.as_mut_ptr() as u64, 1, 28, 0, 0, 0, 0, 0]), 0);
+        for _ in 0..2 { assert_eq!(peek(port, 0, 0, 8), [0, 0, 36, 77, 8, 0, 8]); }
+        let audit = peek(port, 3, 0, 68);
+        assert_eq!((audit.len(), audit[4]), (5 + 13, 52));
+        assert_eq!(peek(port, 3, 0, 51), [18]);
+        assert_eq!(peek(port, 7, 0, 68), [18]);
+        assert_eq!(peek(port, 0, 1, 8), [5]);
+        assert_eq!((peek(0, 0, 0, 8), peek(set, 0, 0, 8)), (vec![17], vec![17]));
+        let mut out = [0u32; 32];
+        assert_eq!(mach_msg([out.as_mut_ptr() as u64, 2, 0, 128, port as u64, 0, 0, 0]), 0);
+        assert_eq!((out[5], out[6]), (77, 0xabcd));
+        assert_eq!(peek(port, 0, 0, 8), [5]);
     }
 
     #[test]
@@ -3211,6 +3352,34 @@ pub(crate) mod tests {
         assert_eq!(out[5], 91);
     }
 
+    #[test]
+    fn the_census_tells_kinds_and_names() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let before = census();
+        let n = new_port();
+        assert!(before.contains("None live") && census().contains("names (dead ones)"), "{before}");
+        destroy_receive(n);
+    }
+    #[test]
+    fn a_right_sent_to_a_dead_port_dies() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let (service, tell, inner) = (new_port(), new_port(), new_port());
+        let _g = lock();
+        let id = |n| id_of(me(), n);
+        let (service, tell, inner) = (id(service), id(tell), id(inner));
+        k().ports[service as usize].pd = tell;
+        // A message with a receive right waits on the service port, as an XPC client's first one.
+        k().ports[inner as usize].recv_task = IN_TRANSIT;
+        enqueue_from(service, bytemuck(&[COMPLEX, 40, 0, service, 0, 1, 1, inner, 0, 16 << 16]).to_vec(), -1);
+        destroy_receive_id(tell);
+        destroy_receive_id(service);
+        for p in [service, tell, inner] {
+            let p = &k().ports[p as usize];
+            assert_eq!((p.recv_task, p.head, p.count), (DEAD, 0, 0));
+        }
+    }
     #[test]
     fn sweep_frees_only_ports_nothing_holds() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

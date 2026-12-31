@@ -50,6 +50,10 @@ const SEL_DOORBELL: u32 = 0;
 const SEL_FEATURES: u32 = 3;
 const SEL_SUBMIT_BATCH: u32 = 5;
 const SEL_SURFACE_RETIRE: u32 = 9;
+const SEL_POOL_TAKE: u32 = 16;
+const SEL_POOL_GIVE: u32 = 17;
+const SEL_EVENT_EXPORT: u32 = 28;
+const SEL_EVENT_IMPORT: u32 = 29;
 const SEL_SUBMIT: u32 = 0x105;
 const SEL_OPEN_CONTEXT: u32 = 0x100;
 const SEL_FREE: u32 = 0x102;
@@ -62,6 +66,9 @@ const BAD_ARGUMENT: i32 = 0xE00002C2u32 as i32;
 const NO_MEMORY: i32 = 0xE00002BDu32 as i32;
 const NOT_OPEN: i32 = 0xE00002CDu32 as i32;
 const NOT_READY: i32 = 0xE00002D8u32 as i32;
+const NOT_FOUND: i32 = 0xE00002F0u32 as i32;
+const NO_RESOURCES: i32 = 0xE00002BEu32 as i32;
+const EXCLUSIVE: i32 = 0xE00002C5u32 as i32;
 const ABORTED: i32 = 0xE00002EBu32 as i32;
 
 /// The guest range for the window: set by run (the guest's address space), none in tests.
@@ -197,8 +204,8 @@ pub fn row_alignment() -> u64 { device().map_or(64, |d| d.row_alignment) }
 
 /// This process's client at the host and its window.
 #[derive(Default)]
-struct Client { client: u64, key: u64, region: Option<RawFd>, idle: Vec<RawFd>, plain: Vec<RawFd>, generation: u32, window: u64, blocks: BTreeMap<u64, u64>, opens: u32, pid: u32 }
-static C: Mutex<Client> = Mutex::new(Client { client: 0, key: 0, region: None, idle: Vec::new(), plain: Vec::new(), generation: 0, window: 0, blocks: BTreeMap::new(), opens: 0, pid: 0 });
+struct Client { client: u64, key: u64, region: Option<RawFd>, idle: Vec<RawFd>, plain: Vec<RawFd>, generation: u32, window: u64, blocks: BTreeMap<u64, u64>, pool: BTreeMap<u64, (u64, u64)>, opens: u32, pid: u32 }
+static C: Mutex<Client> = Mutex::new(Client { client: 0, key: 0, region: None, idle: Vec::new(), plain: Vec::new(), generation: 0, window: 0, blocks: BTreeMap::new(), pool: BTreeMap::new(), opens: 0, pid: 0 });
 
 /// The client's state here, forgotten in a fork's child (the parent's is the parent's).
 fn me() -> std::sync::MutexGuard<'static, Client> {
@@ -274,8 +281,8 @@ fn calls(d: &Device) -> Result<std::sync::MutexGuard<'static, Calls>, i32> {
 /// one may wait for that; such a frame can wait for the display's signal, which waits behind the ring: iOS stood still for good.
 fn is_quick(sel: u32, struct_in: &[u8]) -> bool {
     matches!(sel, SEL_DOORBELL | SEL_FEATURES | SEL_SUBMIT_BATCH | SEL_SURFACE_RETIRE | SEL_SURFACE_WRITES)
-        // All but the commands that make libraries and pipelines.
-        || sel == SEL_SUBMIT && !struct_in.first_chunk().is_some_and(|b| matches!(u32::from_le_bytes(*b), 524..=526 | 530 | 531 | 558 | 569))
+        // All but the commands that make libraries and pipelines, and a surface's texture, which waits for who draws into it (iDroid cbbd031).
+        || sel == SEL_SUBMIT && !struct_in.first_chunk().is_some_and(|b| matches!(u32::from_le_bytes(*b), 521 | 524..=526 | 530 | 531 | 558 | 569))
 }
 
 /// A call through the ring. Ok(None): there is no ring.
@@ -357,7 +364,7 @@ pub fn present_surface(id: u32, since: u64, period: u64, swap: u32, not_before: 
 
 /// A new shared event's port: the host's name for it, None where the device makes none.
 pub fn event_open() -> Option<u64> {
-    for gone in crate::ipc::gone_events() { plain(EVENT_UNNAME, &[gone], 0); }
+    for gone in crate::ipc::gone_events().into_iter().chain(crate::iosurface::gone_events()) { plain(EVENT_UNNAME, &[gone], 0); }
     plain(EVENT_PORT, &[], 1).filter(|(rp, _)| rp.result == 0 && rp.out[0] != 0).map(|(rp, _)| rp.out[0])
 }
 
@@ -374,6 +381,27 @@ pub fn event_method(name: u64, sel: u32, inp: &[u64], out: &mut [u64]) -> i32 {
     let Some((rp, _)) = r else { return ABORTED };
     out.copy_from_slice(&rp.out[..n]);
     rp.result
+}
+
+/// A shared event whose name is a surface of the caller's (selectors 28 and 29: the context, the event's id, its listen queue's, the
+/// surface). After iDroid's iosurface.cpp (event_token).
+fn event_token(export: bool, inp: &[u64], out: &mut [u64]) -> i32 {
+    let (id, inp) = (inp[3] as u32, &inp[..3]);
+    // The surface stays while the host answers.
+    if !crate::iosurface::retain(id) { return NOT_FOUND; }
+    let r = if !export {
+        crate::iosurface::event_name(id).map_or(NOT_READY, |name| event_method(name, 11, inp, out))
+    } else if let Some(name) = event_open() {
+        if crate::iosurface::reserve_event(id, name) {
+            let r = event_method(name, 10, inp, out);
+            let taken = r == 0 && out[0] == 0;
+            crate::iosurface::event_named(id, taken);
+            if !taken { plain(EVENT_UNNAME, &[name], 0); }
+            r
+        } else { plain(EVENT_UNNAME, &[name], 0); EXCLUSIVE }
+    } else { NO_RESOURCES };
+    crate::iosurface::release(id);
+    r
 }
 
 /// The display's part in a swap: waits up to `ms` until the event is at least `value`, or sets it to `value`.
@@ -426,6 +454,39 @@ pub fn open(t: u32) -> i32 {
     if t & 0xffff == IOGPU_DEVICE || t & 0xffff == 5 { 0 } else { UNSUPPORTED }
 }
 
+/// A block of the Shared pool, memory of the GPU's own that the processor writes too (iDroid's kernel/gpu.cpp): mapped here.
+/// A Mali driver takes no pages of the region in place, so without the pool every shared buffer is copied there and back.
+/// shortcut: writes to it are not watched, so the host copies a linear texture over it whole (iDroid's ShmRpcWatch tells pages).
+fn pool_block(rp: &Reply, memory: Option<RawFd>, generation: u32, out: &mut [u64]) -> Result<(), i32> {
+    let fd = memory.ok_or(NO_MEMORY)?;
+    let mut c = me();
+    let r = if generation != c.generation { Err(NOT_OPEN) }
+        else if rp.map_size == 0 || out.len() < 3 || rp.out[2] != rp.map_size { Err(NO_MEMORY) }
+        else { unsafe { WINDOW(rp.map_size) }.ok_or(NO_MEMORY).and_then(|va| {
+            let at = unsafe { libc::mmap(va as _, rp.map_size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED | libc::MAP_FIXED, fd, rp.map_offset as i64) };
+            if at == libc::MAP_FAILED {
+                log(&format!("androk: no mapping of the GPU pool's block at {:#x} ({} bytes): {}", rp.out[1], rp.map_size, std::io::Error::last_os_error()));
+                unsafe { crate::ipc::VM_FREE(va, rp.map_size) };
+                return Err(NO_MEMORY);
+            }
+            Ok(va)
+        }) };
+    unsafe { libc::close(fd) };
+    let va = r?;
+    c.pool.insert(rp.out[1], (va, rp.map_size));
+    for (i, o) in out.iter_mut().enumerate() { *o = rp.out[i]; }
+    out[0] = va;
+    Ok(())
+}
+
+/// The host has a pool block back that could not be mapped here.
+fn pool_give(d: &Device, offset: u64) -> Option<()> {
+    let (fd, generation) = take(d)?;
+    let r = exchange(fd, &request(METHOD, 0, 0, SEL_POOL_GIVE, 1, 0, 0, 0, &[offset]), &[]);
+    give(fd, generation, r.is_some());
+    Some(())
+}
+
 /// A user-client method on a connection of type `t`: an IOReturn, the scalars out in `out`
 /// (as many as asked for), the struct out returned.
 pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u64, out: &mut [u64]) -> Result<Vec<u8>, i32> {
@@ -442,12 +503,18 @@ pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u
     }
     if inp.len() > SCALARS || out.len() > SCALARS || struct_in.len() > STRUCT_MAX { return Err(BAD_ARGUMENT); }
     if me().opens == 0 { return Err(NOT_OPEN); }
+    if matches!(sel, SEL_EVENT_EXPORT | SEL_EVENT_IMPORT) {
+        let export = sel == SEL_EVENT_EXPORT;
+        if inp.len() != 4 || out.len() != if export { 1 } else { 2 } || !struct_in.is_empty() || struct_out_max != 0 { return Err(BAD_ARGUMENT); }
+        return match event_token(export, inp, out) { 0 => Ok(Vec::new()), r => Err(r) };
+    }
     // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host hears
     // where the pixels lie in its surface RAM. One that lies elsewhere is copied by the bundle.
+    // Cacheable goes on as 1: the host takes the bundle's 2 (it knows the pages in use) for iDroid's leave to map them late.
     if sel == SEL_SURFACE_BLOCK && inp.len() == 6 {
         let id = inp[4] as u32;
         let (at, length) = crate::iosurface::gpu_pages(id, inp[0], inp[1]).ok_or(UNSUPPORTED)?;
-        let r = method(t, sel, &[inp, &[at, length]].concat(), struct_in, struct_out_max, out);
+        let r = method(t, sel, &[&inp[..5], &[(inp[5] != 0) as u64, at, length]].concat(), struct_in, struct_out_max, out);
         // shortcut: after a call cut off halfway the host may still name the pages, so the surface
         // stays for good; ask for the client's end (kSurfaceClientGone) if that ever fills the RAM.
         if !matches!(r, Err(ABORTED)) { crate::iosurface::release(id); }
@@ -460,6 +527,11 @@ pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u
             if c.window != 0 { unsafe { libc::mmap((c.window + inp[0]) as _, size as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) }; }
         }
     }
+    if sel == SEL_POOL_GIVE && inp.len() == 1 {
+        let mut c = me();
+        let (va, size) = c.pool.remove(&inp[0]).ok_or(NOT_FOUND)?;
+        unsafe { crate::ipc::VM_FREE(va, size) };
+    }
     #[cfg(target_arch = "aarch64")]
     if sel == SEL_WAIT_COMPLETIONS { crate::run::thread::hears_the_gpu(); }
     let (rp, generation) = match if is_quick(sel, struct_in) { through_ring(d, sel, inp, struct_in, struct_out_max, out.len())? } else { None } {
@@ -471,6 +543,11 @@ pub fn method(t: u32, sel: u32, inp: &[u64], struct_in: &[u8], struct_out_max: u
             let r = exchange(fd, &rq, struct_in);
             give(fd, generation, r.is_some());
             let Some((rp, extra)) = r else { return Err(if sel == SEL_WAIT_COMPLETIONS { NOT_OPEN } else { ABORTED }) };
+            if sel == SEL_POOL_TAKE && rp.result == 0 {
+                let r = pool_block(&rp, extra, generation, out);
+                if r == Err(NO_MEMORY) { let _ = pool_give(d, rp.out[1]); }
+                return r.map(|_| Vec::new());
+            }
             if let Some(f) = extra { unsafe { libc::close(f) }; }
             (rp, generation)
         }
@@ -513,9 +590,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_block_is_mapped_where_the_bundle_is_told() {
+        let _serial = crate::ipc::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { super::WINDOW = |size| Some(libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) as u64) };
+        let fd = unsafe { libc::memfd_create(c"pool".as_ptr(), 0) };
+        assert_eq!(unsafe { libc::ftruncate(fd, 0x20000) }, 0);
+        assert_eq!(unsafe { libc::pwrite(fd, b"x".as_ptr() as _, 1, 0x10000) }, 1);
+        let mut rp = super::Reply { map_offset: 0x10000, map_size: 0x10000, ..Default::default() };
+        rp.out[..4].copy_from_slice(&[0, 0x40000, 0x10000, 77]);
+        let generation = super::me().generation;
+        let mut out = [0; 4];
+        assert_eq!(super::pool_block(&rp, Some(unsafe { libc::dup(fd) }), generation, &mut out), Ok(()));
+        assert_eq!((unsafe { *(out[0] as *const u8) }, &out[1..]), (b'x', &[0x40000, 0x10000, 77][..]));
+        assert_eq!(super::me().pool.remove(&0x40000), Some((out[0], 0x10000)));
+        rp.out[2] = 1; // the host's words do not fit each other
+        assert_eq!(super::pool_block(&rp, Some(fd), generation, &mut out), Err(super::NO_MEMORY));
+    }
+
+    #[test]
     fn a_call_that_waits_for_the_gpu_stays_off_the_ring() {
         for sel in [super::SEL_FREE, 0x101 /* alloc */, super::SEL_WAIT_COMPLETIONS, super::SEL_SURFACE_BLOCK] { assert!(!super::is_quick(sel, &[])); }
-        assert!(!super::is_quick(super::SEL_SUBMIT, &525u32.to_le_bytes())); // makes a pipeline
+        for cmd in [521u32 /* a surface's texture */, 525 /* a pipeline */] { assert!(!super::is_quick(super::SEL_SUBMIT, &cmd.to_le_bytes())); }
         assert!(super::is_quick(super::SEL_SUBMIT, &514u32.to_le_bytes()) && super::is_quick(super::SEL_DOORBELL, &[]));
     }
 

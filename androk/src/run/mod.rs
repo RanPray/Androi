@@ -31,11 +31,13 @@ pub static mut OSLOG: bool = false;
 static mut OSLOG_DEBUG: bool = false;
 /// Of the debug lines only those that tell why nothing is loaded or played.
 static mut OSLOG_TOLD: bool = false;
+/// This is Andarium: what it prints goes into the log too (sys.rs `printed`), and it needs a few things of its own.
+pub static mut ANDARIUM: bool = false;
 /// Whether a line of os_log goes into the log.
 pub fn told(line: &str) -> bool {
     static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(4000);
-    const WORDS: [&str; 18] = ["<<<<", "SampleBuffer", "rror", "ailed", "Task <", "status", "timed out", "denied", "refused", "unsatisfied", "No route", "offline", "AVAudioSession",
-        "AudioQueue", "AVPlayer", "FigPlayer", "VTDecompression", "trust"];
+    const WORDS: [&str; 22] = ["<<<<", "SampleBuffer", "rror", "ailed", "Task <", "status", "timed out", "denied", "refused", "unsatisfied", "No route", "offline", "AVAudioSession",
+        "AudioQueue", "AVPlayer", "FigPlayer", "VTDecompression", "trust", "Guard", "eychain", "ttest", "could not"];
     if !unsafe { OSLOG_TOLD } { return true; }
     WORDS.iter().any(|w| line.contains(w)) && LEFT.fetch_update(std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
 }
@@ -106,7 +108,7 @@ const X1_ROOM: u64 = 1 << 20;
 
 /// The code of a library for the A20 that dyld has mapped: the longer pieces go where memory is free, which is near.
 pub fn x1_library(code: &[(u64, u64)]) -> Result<(), String> {
-    let at = vm::alloc(X1_ROOM, vm::PAGE).ok_or("no room for the A20's instructions")?;
+    let at = vm::alloc_near(X1_ROOM, code.first().map_or(0, |c| c.0)).ok_or("no room for the A20's instructions")?;
     let end = x1_rewrite(code, at);
     let from = *end.as_ref().unwrap_or(&at);
     vm::release(from, at + X1_ROOM - from);
@@ -257,7 +259,8 @@ pub fn frames(mut fp: u64) -> String {
     let mut s = String::from("\nframes:");
     for _ in 0..24 {
         if fp & 7 != 0 || !vm::inside(fp, 16) { break; }
-        let (next, lr) = unsafe { (*(fp as *const u64), *((fp + 8) as *const u64)) };
+        // A thread that ended meanwhile takes its stack along: SpringBoard ended here once (iOS 27.3, a report of threads that wait).
+        let (Some(next), Some(lr)) = (peek(fp), peek(fp + 8)) else { break };
         if lr == 0 { break; }
         s += &format!(" {:#x}", lr & 0xff_ffff_ffff);
         if next <= fp { break; }
@@ -346,6 +349,8 @@ extern "C" fn on_fault(sig: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_v
     crate::ipc::stay_if_ending(); // exit() has begun: this thread lives on without its ports
     let mut s = format!("androk: guest crashed: signal {sig} at pc {:#x} (fault address {addr:#x}) lr {:#x} sp {:#x}", m.pc, m.regs[30], m.sp);
     s += &state(&m.regs, m.pc);
+    // libmalloc keeps the block it complains of in x8.
+    if sig == libc::SIGTRAP && vm::inside(m.regs[8], vm::PAGE) { s += &vm::page_of(m.regs[8], peek); }
     s += &sys::latest();
     log(&s);
     crate::ipc::task_end();
@@ -385,11 +390,50 @@ pub fn free_altstack() {
     }
 }
 
+/// The system's allocator, which knows when this thread is in it: a thread dump that allocates there waits for a lock its own
+/// thread holds, for good. So backboardd's drawing thread, and the screen with it, ended at a dump (iOS 27.3).
+pub struct Counted;
+thread_local! { static ALLOCATING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+fn counted<T>(f: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{compiler_fence, Ordering::SeqCst};
+    ALLOCATING.with(|c| c.set(c.get() + 1));
+    compiler_fence(SeqCst);
+    let r = f();
+    compiler_fence(SeqCst);
+    ALLOCATING.with(|c| c.set(c.get() - 1));
+    r
+}
+unsafe impl std::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 { counted(|| unsafe { std::alloc::System.alloc(l) }) }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 { counted(|| unsafe { std::alloc::System.alloc_zeroed(l) }) }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 { counted(|| unsafe { std::alloc::System.realloc(p, l, n) }) }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) { counted(|| unsafe { std::alloc::System.dealloc(p, l) }) }
+}
+
 /// Signal 38 (the CI's timeout sends it) makes every thread log where its guest is: 39 to the others.
 extern "C" fn on_dump(sig: i32, _: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    tell_where(sig, ctx);
+    #[cfg(target_os = "android")]
+    let at = unsafe { libc::__errno() };
+    #[cfg(not(target_os = "android"))]
+    let at = unsafe { libc::__errno_location() };
+    unsafe { *at = errno }; // the call this came into has yet to read its own
+}
+
+fn tell_where(sig: i32, ctx: *mut libc::c_void) {
     let uc = unsafe { &*(ctx as *const libc::ucontext_t) };
     let m = &uc.uc_mcontext;
     let tid = unsafe { libc::gettid() };
+    if sig == 39 && ALLOCATING.with(|c| c.get()) != 0 {
+        use std::io::Write;
+        let mut line = [0u8; 80];
+        let mut left = &mut line[..];
+        let _ = writeln!(left, "[{}] androk: thread {tid} allocates memory", unsafe { libc::getpid() });
+        let n = 80 - left.len();
+        unsafe { libc::write(LOG_FD, line.as_ptr().cast(), n) };
+        return;
+    }
     let port = thread::port();
     // Host-only helpers also see the default port in TLS. Only the guest main thread owns it.
     let port = if port == crate::ipc::THREAD && tid != unsafe { libc::getpid() } { 0 } else { port };
@@ -502,6 +546,8 @@ pub fn run(o: Options) -> Result<(), String> {
         let logged = std::env::var("ANDROK_OSLOG_FOR").unwrap_or_default();
         let named = |x: &str| !x.is_empty() && o.argv.first().is_some_and(|p| p.contains(x));
         OSLOG = t || logged.split(',').any(|x| named(x.trim_start_matches(['+', '~'])));
+        ANDARIUM = named("/Andarium.app/");
+        if ANDARIUM { crate::ipc::VM_HELD = vm::held; }
         OSLOG_TOLD = !t && logged.split(',').filter_map(|x| x.strip_prefix('~')).any(named);
         OSLOG_DEBUG = OSLOG_TOLD || logged.split(',').filter_map(|x| x.strip_prefix('+')).any(named);
         // No GPU for cameracaptured (iDroid's --gpu-not) unless the camera is on:
@@ -600,6 +646,7 @@ pub fn run(o: Options) -> Result<(), String> {
         env.push("CA_DISABLE_ASYNCHRONOUS=1".into());
     }
     if o.argv[0] == "/sbin/launchd" { std::thread::spawn(crate::jetsam::run); }
+    crate::jetsam::tell_android(unsafe { libc::getpid() }, &o.argv[0], false);
     if o.argv[0] == "/usr/libexec/configd" { std::thread::spawn(crate::config::publish); }
     let sp = stack(&exe, &o.argv, o.argv0.as_ref(), &env)?;
     handlers();

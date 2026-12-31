@@ -38,6 +38,27 @@ impl Ranges {
         Some(at)
     }
 
+    /// The free range of `size` bytes whose start is nearest to `near`.
+    fn alloc_near(&mut self, size: u64, near: u64) -> Option<u64> {
+        let fits = self.free.iter().filter(|r| r.1 >= size).map(|&(b, l)| (near & !(PAGE - 1)).clamp(b, b + l - size));
+        let at = fits.chain((self.next.checked_add(size)? <= COMMPAGE_RO).then_some(self.next)).min_by_key(|a| a.abs_diff(near))?;
+        self.take(at, size);
+        Some(at)
+    }
+
+    /// What of [lo, hi) is somebody's.
+    fn held(&self, lo: u64, hi: u64) -> Vec<(u64, u64)> {
+        let (mut at, hi) = (lo.max(self.low), hi.min(self.next));
+        let mut v = vec![];
+        let first = self.free.partition_point(|&(b, l)| b + l <= at);
+        for &(b, l) in self.free[first..].iter().chain([&(hi, 0)]) {
+            if at >= hi { break; }
+            if b.min(hi) > at { v.push((at, b.min(hi))); }
+            at = at.max(b + l);
+        }
+        v
+    }
+
     /// Puts a range among the free ones, as one with all it touches or overlaps: munmap may name memory
     /// that is partly free already, and what is there twice would be handed out twice.
     fn put(&mut self, a: u64, len: u64) {
@@ -88,6 +109,25 @@ pub fn reserve() -> Result<(), String> {
 /// A free range of `size` bytes aligned to `align` (at least a page).
 pub fn alloc(size: u64, align: u64) -> Option<u64> { RANGES.lock().unwrap().alloc(round(size), align.clamp(PAGE, HI).next_power_of_two()) }
 
+/// The same near an address: a branch reaches 128 MB.
+pub fn alloc_near(size: u64, near: u64) -> Option<u64> { RANGES.lock().unwrap().alloc_near(round(size), near) }
+
+/// The parts of [lo, hi) that the program holds, for reservations without access: /proc/self/maps shows them as one with
+/// the free rest.
+pub fn held(lo: u64, hi: u64) -> Vec<(u64, u64)> { RANGES.lock().unwrap().held(lo, hi) }
+
+/// Where mmap goes without MAP_FIXED: to the address it names if that is free, as on XNU, or anywhere.
+pub fn at_hint(addr: u64, size: u64) -> Option<u64> {
+    {
+        let mut r = RANGES.lock().unwrap();
+        if addr & (PAGE - 1) == 0 && addr >= r.low && inside(addr, size) && addr + size <= COMMPAGE_RO && r.is_free(addr, size) {
+            r.take(addr, size);
+            return Some(addr);
+        }
+    }
+    alloc(size, PAGE)
+}
+
 /// Moves allocations above `end` (the shared region's end).
 pub fn above(end: u64) {
     let mut r = RANGES.lock().unwrap();
@@ -123,9 +163,36 @@ fn unmapped(a: u64, len: u64) -> bool {
     }))
 }
 
+/// The last changes of what memory holds, for a crash's report: kind and thread, start, length.
+static TOUCHED: [[AtomicU64; 3]; 4096] = [const { [const { AtomicU64::new(0) }; 3] }; 4096];
+static TOUCHES: AtomicU64 = AtomicU64::new(0);
+pub fn touched(kind: u8, at: u64, len: u64) {
+    let n = TOUCHES.fetch_add(1, Ordering::Relaxed);
+    let t = &TOUCHED[n as usize % 4096];
+    for (c, v) in t.iter().zip([(kind as u64) << 32 | unsafe { libc::gettid() } as u64, at, len]) { c.store(v, Ordering::Relaxed); }
+}
+
+/// Of a block that malloc finds broken: which 128 bytes of its page hold more than zeros, and what was done to that memory
+/// last (a: allocated, d: given back, f: advised as free, s: made shared), newest first. None of its contents.
+pub fn page_of(at: u64, peek: impl Fn(u64) -> Option<u64>) -> String {
+    let page = at & !(PAGE - 1);
+    let mut s = format!("\npage {page:#x}: ");
+    for i in 0..PAGE / 128 {
+        let words = (0..16).map(|w| peek(page + i * 128 + w * 8));
+        s.push(words.fold('0', |c, w| match w { None => '?', Some(0) => c, _ => 'x' }));
+    }
+    let now = TOUCHES.load(Ordering::Relaxed);
+    for back in 1..=now.min(4096) {
+        let [who, a, len] = [0, 1, 2].map(|i| TOUCHED[(now - back) as usize % 4096][i].load(Ordering::Relaxed));
+        if a < page + PAGE && a.saturating_add(len) > page { s += &format!("\n  {back} ago: {} by {} {a:#x} {len:#x}", (who >> 32) as u8 as char, who as u32); }
+    }
+    s
+}
+
 /// Gives a range back to the reservation (inaccessible, no memory behind it) and to the free
 /// list, so the next alloc takes it again (merged with its neighbours).
 pub fn release(a: u64, len: u64) -> i32 {
+    touched(b'd', a, len);
     let r = unsafe { libc::mmap(a as _, len as usize, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED, -1, 0) };
     changed();
     if r == libc::MAP_FAILED { return super::host_err(); }
@@ -149,7 +216,10 @@ fn now_ns() -> u64 {
 pub fn write_held(addr: u64) -> bool {
     if addr < HELD[0].load(Ordering::Acquire) || addr >= HELD[1].load(Ordering::Acquire) { return false; }
     while HELD[2].load(Ordering::Acquire) == u64::MAX { unsafe { libc::usleep(50) }; }
-    now_ns() < HELD[2].load(Ordering::Acquire)
+    // A thread has one such fault at most: the next is its own, and went round for two seconds here (after iDroid's vm.cpp).
+    thread_local! { static AGAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    let until = HELD[2].load(Ordering::Acquire);
+    now_ns() < until && AGAIN.replace(until) != until
 }
 
 /// Whether what faulted at `addr` is allowed by now: another thread had the page closed for a moment (`share`, or its own
@@ -183,39 +253,40 @@ pub fn whereabouts(addr: u64) -> String {
 /// mach_vm_remap without copy: the pages of [src, src + len) at dst too, so a write at either
 /// address is read at the other. AttributeGraph grows its table so and goes on using pointers into
 /// the old one: with a copy every SwiftUI program stopped at "attribute failed to set an initial
-/// value". Private anonymous memory first becomes shared memory of this process. False, with dst
+/// value". Private anonymous memory first becomes shared memory of this process. The protection at src; none, with dst
 /// to be filled another way, where part of the range is neither. After iDroid's share_range and
 /// make_shareable (GPL-3.0).
-pub fn share(src: u64, len: u64, dst: u64) -> bool {
+pub fn share(src: u64, len: u64, dst: u64) -> Option<i32> {
     let _one = SHARING.lock().unwrap();
-    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else { return false };
     let mut parts = vec![]; // start, length, protection, shared
     let mut at = src;
-    for l in maps.lines() {
-        if at >= src + len { break; }
+    for l in crate::ipc::maps() {
         let mut f = l.split_whitespace();
-        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return false };
-        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return false };
+        let (Some((lo, hi)), Some(p)) = (f.next().and_then(|r| r.split_once('-')), f.next()) else { return None };
+        let (Ok(lo), Ok(hi)) = (u64::from_str_radix(lo, 16), u64::from_str_radix(hi, 16)) else { return None };
         if hi <= at { continue; }
         let path = f.nth(3).unwrap_or("");
         let shared = p.as_bytes()[3] == b's';
-        if lo > at || !p.starts_with('r') || (!shared && (p.as_bytes()[2] == b'x' || !(path.is_empty() || path.starts_with('[')))) { return false; }
+        if lo > at || !p.starts_with('r') || (!shared && (p.as_bytes()[2] == b'x' || !(path.is_empty() || path.starts_with('[')))) { return None; }
         let prot = libc::PROT_READ | if p.as_bytes()[1] == b'w' { libc::PROT_WRITE } else { 0 } | if p.as_bytes()[2] == b'x' { libc::PROT_EXEC } else { 0 };
         let end = hi.min(src + len);
         parts.push((at, end - at, prot, shared));
         at = end;
+        if at >= src + len { break; }
     }
-    at >= src + len && parts.into_iter().all(|(p, n, prot, shared)| {
+    let prot = parts.first()?.2;
+    (at >= src + len && parts.into_iter().all(|(p, n, prot, shared)| {
         (shared || make_shared(p, n, prot)) && {
             // An old size of 0 maps a shared mapping's pages again and leaves it where it is.
             let r = unsafe { libc::syscall(libc::SYS_mremap, p, 0usize, n as usize, 3, dst + (p - src)) }; // MAYMOVE | FIXED
             r != -1
         }
-    })
+    })).then_some(prot)
 }
 
 /// Private anonymous memory becomes a memfd's, read-only while its bytes move (write_held).
 fn make_shared(addr: u64, len: u64, prot: i32) -> bool {
+    touched(b's', addr, len);
     let fd = unsafe { libc::syscall(libc::SYS_memfd_create, c"androk-twice".as_ptr(), 1) } as i32; // MFD_CLOEXEC
     if fd < 0 { return false; }
     HELD[2].store(u64::MAX, Ordering::Release);
@@ -286,6 +357,28 @@ fn refused(_: u64, _: u64, _: i32) -> bool { false }
 #[cfg(test)]
 mod tests {
     fn ranges() -> super::Ranges { super::Ranges { free: vec![], next: 1000, low: 0 } }
+
+    #[test]
+    fn a_broken_page_tells_what_it_holds_and_who_touched_it() {
+        super::touched(b'f', 0x7_0000_0000, 0x8000);
+        super::touched(b'd', 0x7_0000_8000, 0x4000); // the next page
+        let s = super::page_of(0x7_0000_4010, |at| Some((at == 0x7_0000_4088) as u64));
+        assert!(s.starts_with("\npage 0x700004000: 0x00"), "{s}");
+        assert!(s.contains("f by ") && s.contains("0x700000000 0x8000") && !s.contains("d by "), "{s}");
+    }
+
+    #[test]
+    fn what_is_held_and_what_is_near() {
+        let mut r = super::Ranges { free: vec![], next: 1 << 40, low: 0 };
+        let p = super::PAGE;
+        for (a, len) in [(10 * p, 4 * p), (100 * p, 4 * p)] { r.put(a, len); }
+        assert_eq!(r.held(8 * p, 102 * p), [(8 * p, 10 * p), (14 * p, 100 * p)]);
+        assert_eq!(r.held(11 * p, 13 * p), []);
+        assert_eq!(r.held(20 * p, 30 * p), [(20 * p, 30 * p)]);
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(100 * p));
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(102 * p));
+        assert_eq!(r.alloc_near(2 * p, 90 * p), Some(12 * p));
+    }
 
     #[test]
     fn free_ranges_are_there_once() {
@@ -378,14 +471,14 @@ mod tests {
             if libc::syscall(libc::SYS_mremap, probe, 0usize, N, 3, map(N)) == -1 { return; }
             let (old, new, third) = (map(N), map(2 * N), map(4 * N));
             *old.add(5) = 7;
-            assert!(super::share(old as u64, N as u64, new as u64));
+            assert!(super::share(old as u64, N as u64, new as u64).is_some());
             assert_eq!(*new.add(5), 7);
             *old.add(0x4001) = 8;
             *new.add(6) = 9;
             assert_eq!((*new.add(0x4001), *old.add(6)), (8, 9));
             // Grown again: a shared part and a private one, as AttributeGraph's table is then.
             *new.add(N + 3) = 1;
-            assert!(super::share(new as u64, 2 * N as u64, third as u64));
+            assert!(super::share(new as u64, 2 * N as u64, third as u64).is_some());
             *third.add(5) = 77;
             *third.add(N + 3) = 2;
             assert_eq!((*old.add(5), *new.add(N + 3)), (77, 2));

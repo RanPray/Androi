@@ -42,12 +42,29 @@ Android-Navigationsleiste
 Bleibt sichtbar, damit Wischen nach oben iOS erreicht
 Home-Balken anheben
 iOS endet etwas höher, außerhalb von Androids eigener Wischgeste
+Navigation
+Wie auf einem iPhone
+Über den Gesten von Android
+Zurück führt zum Home-Bildschirm
+Androids Zurück-Geste ist die Home-Taste von iOS
 Bild im Bild
 Ein kleines iOS-Fenster beim Verlassen der App
 Kamera
 iOS nutzt die Kameras des Handys. Aus spart Speicher
 Bildrate und GPU-Treiber
 Eine kleine Zeile über iOS, etwa 60 FPS · Turnip
+Frame-Generierung
+Experimentell, nur Adreno. Bewegte Kanten können flackern
+Ohne Widgets
+Weniger Arbeit für iOS. Widgets bleiben leer
+Transparenz reduzieren
+Weniger Unschärfe in iOS, weniger Arbeit für die GPU
+Bewegung reduzieren
+iOS blendet über, statt zu zoomen
+Fetter Text
+Dickere Buchstaben in iOS
+Dunkelmodus
+iOS mit dunklem Hintergrund
 Tweak-Injektion aktivieren
 Tweaks aus Sileo laden beim nächsten iOS-Start
 Alle CPU-Kerne für iOS
@@ -275,3 +292,7 @@ iOS hat das Hintergrundbild nicht angenommen
 Dieses Hintergrundbild ist beschädigt
 Dieses Hintergrundbild ist zu groß
 Tendies importieren
+iOS entfernen
+iOS {} wird mit seinen Apps, Fotos und Einstellungen gelöscht. Um es wieder zu nutzen, bereite es neu vor.
+iOS entfernt
+iOS konnte nicht entfernt werden

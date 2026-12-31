@@ -75,6 +75,22 @@ pub fn prepare(ipsw: std::fs::File, fetch: fn(&str) -> std::io::Result<Vec<u8>>)
     });
 }
 
+const GONE: &str = "root.gone";
+/// Deletes the prepared iOS of `dir` with what is in it; the .ipsw stays. It is out of the way at once, its files go behind it.
+pub fn remove(dir: &std::path::Path) -> std::io::Result<()> {
+    sweep(dir)?;
+    std::fs::rename(dir.join("root"), dir.join(GONE))?;
+    std::fs::remove_file(dir.join("prepared"))?;
+    let dir = dir.to_owned();
+    std::thread::spawn(move || { let r = sweep(&dir); prep_log(&format!("iOS removed: {r:?}")); });
+    Ok(())
+}
+/// What is left of a removed iOS, also when Androi was ended in the middle.
+fn sweep(dir: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir.join(GONE)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) }
+}
+pub fn sweep_all() { std::thread::spawn(|| for f in &firmware::ALL { if let Err(e) = sweep(&f.dir()) { log::warn!("{}: {e}", f.name()); } }); }
+
 /// What every boot needs in the root first (CI's UI test runs it too, ci.rs). The result is the
 /// timezone link's: tzinit exits 17 on later boots (launchd then reboots), so its links go back as
 /// prep made them, in both places: on some phones /var is a real folder, not iOS's link to private/var.
@@ -89,8 +105,11 @@ pub fn ready(root: &std::path::Path) -> Result<(), String> {
     }
     network_service(root);
     if screen_changed(root, &screen(), QUALITY[quality()].1).is_err() { prep_log("screen: not written"); }
+    if matches!(build(root).as_ref(), "22H124" | "24C69") && plain_speaker(root).is_err() { prep_log("speaker tuning: not written"); }
+    if looks(root, LOOKS.map(|l| setting(l.0, false))).is_err() { prep_log("looks: not written"); }
     if let Err(e) = crate::camera::configure(root, &crate::camera::lenses()) { prep_log(&format!("camera profile: not written ({e})")); }
     stage_system_apps(root);
+    if let Err(e) = crate::ipa::store(root, &version(root)) { prep_log(&format!("Androi Store: not installed ({e})")); }
     reset_timezone(root)
 }
 
@@ -109,7 +128,10 @@ pub fn boot(androk: PathBuf) {
         while ENDING.load(Relaxed) != 0 { std::thread::sleep(std::time::Duration::from_millis(20)); }
         end_all(&["androk", "libandrok.so", "libgpuhost.so"]);
         let log = crate::data_dir().join("androk.log");
-        let _ = std::fs::remove_file(&log);
+        // A run that froze is over when its logs are shared: the next start keeps them.
+        for name in ["androk", "gpu-host"] {
+            let _ = std::fs::rename(crate::data_dir().join(format!("{name}.log")), crate::data_dir().join(format!("{name}.prev.log")));
+        }
         let root = dir().join("root");
         match ready(&root) {
             Ok(()) => line(&format!("timezone: {}", zone(&root))),
@@ -118,7 +140,7 @@ pub fn boot(androk: PathBuf) {
         crate::gallery::settle(&root);
         let audio = crate::data_dir().join("audio.sock");
         let _ = std::fs::remove_file(&audio);
-        std::thread::spawn({ let p = audio.clone(); move || crate::sound::play(p) });
+        std::thread::spawn({ let p = audio.clone(); let undo = match build(&root).as_ref() { "22H124" => Some(crate::sound::undone as fn(f32) -> f32), "24C69" => Some(crate::sound::undone_27 as _), _ => None }; move || crate::sound::play(p, undo) });
         let haptic = crate::data_dir().join("haptic.sock");
         let _ = std::fs::remove_file(&haptic);
         std::thread::spawn({ let p = haptic.clone(); move || crate::haptics::play(p) });
@@ -142,7 +164,6 @@ pub fn boot(androk: PathBuf) {
         let cpu = cpu_chosen();
         if cpu { line("renderer: CPU, chosen in Settings"); }
         let gpu = if root.join("System/Library/Extensions/reims-graphics.bundle").exists() {
-                let _ = std::fs::remove_file(crate::data_dir().join("gpu-host.log"));
                 start_gpu(&androk)
             }
             else { line("no Metal driver for iOS in this build"); None };
@@ -152,7 +173,7 @@ pub fn boot(androk: PathBuf) {
             CPU_NOTICE.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if gpu.is_some() { let androk = androk.clone(); std::thread::spawn(move || keep_gpu(&androk)); }
-        let poor = gpu.is_some() && !cpu && DRIVER.lock().unwrap().starts_with("PanVK");
+        let poor = gpu.is_some() && !cpu && (DRIVER.lock().unwrap().starts_with("PanVK") || GPU_NAME.get().is_some_and(|n| n.contains("Mali")));
         if poor && icons(&root).is_err() { line("icons: not drawn anew"); }
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
@@ -178,13 +199,14 @@ pub fn boot(androk: PathBuf) {
                     });
                 }
             }
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROK_DUMP_FOR", "SpringBoard:300,backboardd:300,/lsd:300,online-auth-agent:300,YouTube.app/YouTube:12").env("ANDROI_HZ", rate().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROI_HZ", rate().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if build(&root) == "22H124" { "" } else { ENV_27 }].join(";"))
                 .env("ANDROI_GPU_ONLY", if cpu && gpu.is_some() { GPU_ONLY } else { "" }).env("ANDROI_CPU_ICONS", if poor { "1" } else { "" }).env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     mine = Some(c.id() as i32);
                     BEFORE.store(FRAMES.load(Relaxed), Relaxed);
                     *CHILD.lock().unwrap() = mine;
+                    if args.iter().any(|a| a == "/sbin/launchd") { let root = root.clone(); std::thread::spawn(move || crate::ipa::serve(&root, &version(&root), running)); }
                     let err = c.stderr.take();
                     let t = std::thread::spawn(move || if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { line(&l); } });
                     if let Some(o) = c.stdout.take() { for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { line(&l); } }
@@ -267,9 +289,11 @@ pub fn remove_passcode() -> bool { std::fs::remove_file(passcode()).is_ok() }
 /// otherwise respawn them every 10 s, holding their services and costing RAM and boot time.
 /// shortcut: labels the system disabled itself are replaced; merge them if one matters.
 /// The build number of the iOS in `root`.
-fn build(root: &std::path::Path) -> String {
-    plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()
-        .and_then(|v| Some(v.as_dictionary()?.get("ProductBuildVersion")?.as_string()?.to_owned())).unwrap_or_else(|| "22H124".into())
+fn build(root: &std::path::Path) -> String { system(root, "ProductBuildVersion").unwrap_or_else(|| "22H124".into()) }
+pub fn version(root: &std::path::Path) -> String { system(root, "ProductVersion").unwrap_or_else(|| "18.7.2".into()) }
+fn system(root: &std::path::Path, key: &str) -> Option<String> {
+    let v = plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()?;
+    Some(v.as_dictionary()?.get(key)?.as_string()?.to_owned())
 }
 
 /// What a phone looks like after its first-boot setup (after iDroid's fwprep data.go, GPL-3.0):
@@ -312,6 +336,15 @@ fn first_boot_done(root: &std::path::Path) {
     if !d.contains_key("Offline Dictation Status") {
         d.insert("Offline Dictation Status".into(), plist::Value::Dictionary(Default::default()));
         ok &= plist::Value::Dictionary(d).to_file_binary(&siri).is_ok();
+    }
+    // The screen recorder writes HEVC, which nothing here encodes ("Cannot Encode"), unless this switch is off: then H.264.
+    // After iDroid's fwprep data.go.
+    let flags = root.join("private/var/preferences/FeatureFlags/Domain");
+    let replay = flags.join("ReplayKit.plist");
+    let mut d = plist::Value::from_file(&replay).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+    if !d.contains_key("recordingHEVC") {
+        d.insert("recordingHEVC".into(), plist::Value::Dictionary([("Enabled".to_string(), plist::Value::Boolean(false))].into_iter().collect()));
+        ok &= std::fs::create_dir_all(&flags).is_ok() && plist::Value::Dictionary(d).to_file_xml(&replay).is_ok();
     }
     ok &= crate::camera::first_settings(&prefs);
     if !ok { prep_log("first boot settings: not written"); }
@@ -383,7 +416,9 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let lists = [include_str!("disabled-daemons.txt"), include_str!("kept-daemons.txt"), &OFF_27.concat()].concat();
     // FNV-1a
     let sum = lists.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    let pruned = format!("{} {sum:016x}", if ios18 { "8" } else { "27-7" });
+    // Settings' "Without widgets": chronod starts every widget's program, again and again in iOS 27.
+    let bare = setting("no_widgets", false);
+    let pruned = format!("{} {sum:016x}{}", if ios18 { "8" } else { "27-7" }, if bare { " bare" } else { "" });
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
@@ -397,6 +432,7 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let jobs = doc.as_dictionary_mut().and_then(|d| d.get_mut("LaunchDaemons")?.as_dictionary_mut()).ok_or("no LaunchDaemons")?;
     let all = jobs.len();
     let on_demand = prune_jobs(jobs, ios18);
+    if bare { jobs.retain(|_, j| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()) != Some("com.apple.chronod")); }
     let left = jobs.len();
     let tmp = dir.join("launchd.plist.tmp");
     doc.to_file_binary(&tmp).map_err(|e| e.to_string())?;
@@ -407,12 +443,9 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
 }
 
 /// Off in iOS 27 as well (iDroid's list, GPL-3.0), though kept-daemons.txt may name them: PerfPowerServices took a whole CPU on
-/// the Poco F7 all the time; cloudd ends without a volume that has data protection, fileindexerd without
-/// APFS's own calls, each again and again; promotedcontentd, for advertisements, has an instruction that only Apple's CPUs know; the others serve Apple Intelligence, the watch and the cellular network.
-const OFF_27: [&str; 27] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd", "fileindexerd", "OTATaskingAgent", "atc", "biomesyncd", "callintelligenced", "communicationtrustd", "companionappd",
-    "findmy.findmybeaconingd", "fitnessintelligenced", "icloudmailagent", "intelligencecontextd", "intelligenceflowd", "intelligenceplatformd",
-    "intelligencetasksd", "itunescloudd", "pipelined", "powerexperienced", "safetyalertsd", "servicesintelligenced", "sosd", "sportsd",
-    "symptomsd-darwin", "symptomsd-diag", "symptomsd.helper"];
+/// the Poco F7 all the time; cloudd ends without a volume that has data protection, again and again; promotedcontentd, for
+/// advertisements, has an instruction that only Apple's CPUs know.
+const OFF_27: [&str; 3] = ["PerfPowerServices", "ap.promotedcontentd", "cloudd"];
 
 /// How many jobs start on demand now and did not before.
 fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
@@ -476,7 +509,7 @@ const GPU_ONLY: &str = "cameracaptured,com.apple.WebKit.GPU";
 
 /// What iOS's daemons are told with the GPU host, as iDroid's boot tells them: CoreAnimation and
 /// RenderBox leave out what the host's Metal does not carry (precompiled pipelines, compute blurs).
-const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1";
+const GPU_ENV: &str = "CA_DISABLE_PRECOMPILED_PIPELINES=1;CA_DISABLE_COMPRESSED_CG_IMAGES=1;RB_DISABLE_GPU=1;CA_DISABLE_COMPUTE_BLUR=1;CA_DISABLE_BACKDROP_COMPUTE=1;CA_DISABLE_COMPUTE_COPY_BASE_MIP=1;CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1;CA_VIBRANT_CLAMP_LIMIT=1;CA_DISPLAY_EDR_HEADROOM=1.0;CA_DISABLE_HDR_DISPLAY_COMPENSATION=1";
 
 /// iOS 27 as well. CoreAnimation draws what asks for no rate of its own at 60 a second on an iPhone with ProMotion
 /// (CAPrefers60HzAPT), so a frame that is late costs two refreshes; 2 turns that off, as on the iPhone XR that iOS 18 is.
@@ -546,21 +579,31 @@ fn reset_timezone(root: &std::path::Path) -> Result<(), String> {
 pub fn cpu_chosen() -> bool { std::fs::read_to_string(crate::data_dir().join("renderer")).is_ok_and(|s| s.trim() == "cpu") }
 pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("renderer"), if cpu { "cpu" } else { "gpu" }); }
 
-/// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen.
+/// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen. iOS 27 has a choice of its own: at 120 Hz
+/// a Snapdragon 8s Gen 4 that draws iOS 18 in time was late with every picture of iOS 27, and smooth at 60.
 pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), firmware::current().island)) }
 /// The highest rate offered. An Adreno 710 takes 7 to 11 ms for a picture of iOS 27: of 240 at 120 Hz, 187 to 222 came too late.
-pub fn fastest(gpu: &str, ios27: bool) -> u32 { if ios27 && gpu.ends_with(" 710") { 60 } else { 120 } }
-fn chosen_refresh() -> u32 { std::fs::read_to_string(crate::data_dir().join("refresh")).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
+/// The slower ones with it (Snapdragon 720G: 618, 695: 619), which nobody measured.
+pub fn fastest(gpu: &str, ios27: bool) -> u32 {
+    let weak = gpu.strip_prefix("Adreno (TM) ").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n < 640 || (700..=710).contains(&n));
+    if ios27 && weak { 60 } else { 120 }
+}
+fn refresh_file(ios27: bool) -> std::path::PathBuf { crate::data_dir().join(if ios27 { "refresh-27" } else { "refresh" }) }
+fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(firmware::current().island)).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 /// What iOS is told: 60 at most on a GPU that only PanVK's small floor takes. The first, a Mali-G57 with 120 chosen, drew 28 to 47
 /// a second, three of four too late for their refresh. After iDroid's Gpu.java.
 pub fn rate() -> u32 { let hz = refresh(); if *DRIVER.lock().unwrap() == SMALL { hz.min(60) } else { hz } }
 const SMALL: &str = "PanVK (small floor)";
-pub fn set_refresh(hz: u32) { let _ = std::fs::write(crate::data_dir().join("refresh"), hz.to_string()); }
+pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(firmware::current().island), hz.to_string()); }
 pub const REFRESH: [u32; 3] = [30, 60, 120];
 
 /// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.
 pub fn smooth() -> u32 { std::fs::read_to_string(crate::data_dir().join("smooth")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0).min(2) }
 pub fn set_smooth(n: u32) { let _ = std::fs::write(crate::data_dir().join("smooth"), n.to_string()); }
+
+/// Frame generation (ahead.rs): how long after a picture its guess shows: half of the time between the last two, None where the screen has no refresh left
+/// between them or iOS stood still.
+pub fn guess_after(between: i64, refresh: i64) -> Option<i64> { (between * 5 >= refresh * 8 && between <= 100_000_000).then_some(between / 2) }
 
 /// How sharp iOS draws (Settings, file data/quality, a place in this list): pixels a point, and whether without blurs. New ones go last.
 /// 1.5 was tried: parts of iOS take a scale as a whole number, and the interface falls apart.
@@ -600,10 +643,21 @@ pub fn one_ui() -> bool {
     #[cfg(not(target_os = "android"))]
     false
 }
-/// Raise the home bar (Settings): the pixels under iOS's picture in a window this high.
-pub fn home_gap(h: u32) -> u32 { if setting("home_gap", one_ui()) { gap(h, GESTURES.load(Relaxed)) } else { 0 } }
+/// The pixels of a dp, as an f32's bits.
+pub static DENSITY: AtomicU32 = AtomicU32::new(0);
+/// A usual phone's while not known.
+pub fn density() -> f32 { match f32::from_bits(DENSITY.load(Relaxed)) { k if k > 0.0 => k, _ => 3.0 } }
+/// How far iOS's home bar is raised (Settings, Navigation; file data/home_bar): dp, 0 for not at all, 1 for as high as Android's own swipe
+/// up reaches.
+pub fn raised() -> usize { choice("home_bar", setting("home_gap", one_ui()) as usize) } // home_gap: the switch of 0.4
+pub const RAISES: [usize; 7] = [0, 1, 16, 24, 32, 40, 48];
+/// The pixels under iOS's picture in a window this high.
+pub fn home_gap(h: u32) -> u32 { gap_for(raised(), h) }
+pub fn gap_for(raise: usize, h: u32) -> u32 {
+    match raise { 0 => 0, 1 => gap(h, GESTURES.load(Relaxed)), dp => gap(h, (dp as f32 * density()) as u32) }
+}
 /// Not known: a usual phone's. Never more than a small part of the window.
-fn gap(h: u32, gestures: u32) -> u32 { if gestures == 0 { h / 36 } else { gestures.min(h / 16) } }
+fn gap(h: u32, want: u32) -> u32 { if want == 0 { h / 36 } else { want.min(h / 16) } }
 fn fit(quality: usize, points: usize, (w, h): (u32, u32), gap: u32) -> (u32, u32, u32) {
     const XR: f32 = 896.0 / 414.0;
     let scale = QUALITY[quality].0;
@@ -649,11 +703,109 @@ fn screen_changed(root: &std::path::Path, screen: &str, plain: bool) -> std::io:
     std::fs::write(mark, now)
 }
 
+/// iOS shapes its sound for the iPhone's own speakers (made-up bass, a compressor, crosstalk cancellation, equalizers), which is wrong
+/// for the phone's, and turns it down there by its volume, which the phone's media volume does once more. All effects
+/// are bypassed. iOS switches the two that follow its volume on again: the crosstalk filter goes, and the equalizer gets flat settings. What is
+/// left is one even step down for each volume, which sound.rs, `undone` takes back. iOS 27 leaves all of its own bypassed but the volume's.
+fn plain_speaker(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let tunings = root.join("Library/Audio/Tunings");
+    for model in std::fs::read_dir(&tunings)?.flatten() {
+        for f in std::fs::read_dir(model.path().join("VAD")).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let new = name.starts_with("speaker_");
+            if !(new || name.contains("_speaker_")) || !name.ends_with(".austrip") { continue; }
+            let mut v = plist::Value::from_file(f.path())?;
+            let mut changed = false;
+            for strip in v.as_dictionary_mut().and_then(|d| d.get_mut("strips")?.as_array_mut()).into_iter().flatten() {
+                let Some(effects) = strip.as_dictionary_mut().and_then(|d| d.get_mut("effects")?.as_array_mut()) else { continue };
+                let kind = |e: &plist::Value| e.as_dictionary()?.get("aupreset")?.as_dictionary()?.get("subtype")?.as_unsigned_integer().map(|n| (n as u32).to_be_bytes());
+                let all = effects.len();
+                effects.retain(|e| new || kind(e) != Some(*b"axtc"));
+                changed |= effects.len() != all;
+                for effect in effects {
+                    let equalizer = kind(effect) == Some(*b"vrq2");
+                    let Some(e) = effect.as_dictionary_mut() else { continue };
+                    changed |= e.insert("bypass".into(), 1.into()) != Some(1.into());
+                    let Some(preset) = e.get_mut("aupreset").and_then(|p| p.as_dictionary_mut()) else { continue };
+                    if let Some(plist::Value::Data(d)) = preset.get_mut("data").filter(|_| equalizer) { changed |= flat(d); }
+                }
+            }
+            if changed { v.to_file_binary(f.path())?; }
+        }
+    }
+    Ok(())
+}
+
+/// The equalizer that follows the volume, without a gain and with its bands off at every volume. Its settings: scope, element and count,
+/// then as many pairs of a parameter and its f32, all big endian. Element n of scope 4 is the n-th volume.
+fn flat(data: &mut [u8]) -> bool {
+    let word = |d: &[u8], at: usize| d.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()));
+    let (mut at, mut changed) = (0, false);
+    while let (Some(scope), Some(count)) = (word(data, at), word(data, at + 8)) {
+        at += 12;
+        for _ in 0..count {
+            let Some(id) = word(data, at) else { return changed };
+            let to = match id { 0 => 0f32, 1000..=1007 => 1.0, _ => { at += 8; continue } };
+            if let Some(v) = data.get_mut(at + 4..at + 8).filter(|v| scope == 4 && **v != to.to_be_bytes()) { v.copy_from_slice(&to.to_be_bytes()); changed = true; }
+            at += 8;
+        }
+    }
+    changed
+}
+
+#[test]
+fn the_speaker_has_no_tuning() {
+    let root = std::env::temp_dir().join(format!("androi-speaker-{}", std::process::id()));
+    let vad = root.join("Library/Audio/Tunings/N841/VAD");
+    std::fs::create_dir_all(&vad).unwrap();
+    let strip = "<plist version=\"1.0\"><dict><key>strips</key><array><dict><key>effects</key><array><dict><key>bypass</key><integer>0</integer></dict><dict/><dict><key>aupreset</key><dict><key>subtype</key><integer>1635284067</integer></dict></dict></array></dict></array></dict></plist>";
+    for f in ["n841_speaker_general.austrip", "n841_bottom_mic_general.austrip"] { std::fs::write(vad.join(f), strip).unwrap(); }
+    plain_speaker(&root).unwrap();
+    let bypass = |f: &str| {
+        let v = plist::Value::from_file(vad.join(f)).unwrap();
+        let effects = v.as_dictionary().unwrap()["strips"].as_array().unwrap()[0].as_dictionary().unwrap()["effects"].as_array().unwrap().clone();
+        effects.iter().map(|e| e.as_dictionary().unwrap().get("bypass").and_then(plist::Value::as_signed_integer)).collect::<Vec<_>>()
+    };
+    assert_eq!(bypass("n841_speaker_general.austrip"), [Some(1), Some(1)]);
+    assert_eq!(bypass("n841_bottom_mic_general.austrip"), [Some(0), None, None]);
+    let settings = |gain: f32, off: f32| [0u32, 0, 1, 1, 0.5f32.to_bits(), 4, 1, 3, 0, gain.to_bits(), 1000, off.to_bits(), 2000, 7f32.to_bits()].iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+    let mut d = settings(-12.0, 0.0);
+    assert!(flat(&mut d) && d == settings(0.0, 1.0) && !flat(&mut d));
+    flat(&mut d[..21]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Settings' switches (ui::TOGGLES) that are iOS's own: the name here, iOS's file and key, and the values for off and on.
+pub const LOOKS: [(&str, &str, &str, [i64; 2]); 4] = [
+    ("flat", "com.apple.Accessibility", "EnhancedBackgroundContrastEnabled", [0, 1]),
+    ("calm", "com.apple.Accessibility", "ReduceMotionEnabled", [0, 1]),
+    ("bold", "com.apple.Accessibility", "EnhancedTextLegibilityEnabled", [0, 1]),
+    ("dark", "com.apple.uikitservices.userInterfaceStyleMode", "UserInterfaceStyleMode", [1, 2]),
+];
+/// Writes a switch only when it changed since iOS's last start, so what is chosen in iOS's own Settings stays.
+fn looks(root: &std::path::Path, now: [bool; 4]) -> std::io::Result<()> {
+    let mark = root.join("private/var/db/.androi-looks");
+    let line = |l: [bool; 4]| l.map(|on| if on { '1' } else { '0' }).iter().collect::<String>();
+    let last = std::fs::read_to_string(&mark).unwrap_or_else(|_| line([false; 4]));
+    if last == line(now) { return Ok(()); }
+    for (i, (_, file, key, values)) in LOOKS.iter().enumerate() {
+        if last.as_bytes().get(i) == Some(&(b'0' + now[i] as u8)) { continue; }
+        let p = root.join(format!("private/var/mobile/Library/Preferences/{file}.plist"));
+        let mut d = plist::Value::from_file(&p).ok().and_then(plist::Value::into_dictionary).unwrap_or_default();
+        let v = values[now[i] as usize];
+        d.insert((*key).into(), if values[0] == 0 { (v == 1).into() } else { v.into() });
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        plist::Value::Dictionary(d).to_file_binary(&p).map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    std::fs::create_dir_all(mark.parent().unwrap())?;
+    std::fs::write(mark, line(now))
+}
+
 /// iOS draws an icon once and keeps it. With PanVK on a Mali-G57 the first iOS had Settings without icons, start after start; iDroid's
 /// GPU host made such ones too (its IconCache.java). There iOS's icon service draws on the CPU (ANDROI_CPU_ICONS), and what it kept
-/// before goes, once.
+/// before goes, once. Arm's own r44p1 driver lost every kernel's pipeline (Mali-G615), so its icons go too.
 fn icons(root: &std::path::Path) -> std::io::Result<()> {
-    let mark = root.join("private/var/db/.androi-icons");
+    let mark = root.join("private/var/db/.androi-icons-2");
     if mark.exists() { return Ok(()); }
     let kept = root.join("private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache");
     match std::fs::remove_dir_all(kept) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} }
@@ -748,7 +900,7 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
         line(&format!("GPU host with {what}"));
         let from = std::fs::metadata(crate::data_dir().join("gpu-host.log")).map_or(0, |m| m.len()) as usize;
         let mut cmd = std::process::Command::new(&exe);
-        cmd.args(["-v", "--no-pool", "--mode", screen().split('@').next().unwrap()]);
+        cmd.args(["-v", "--mode", screen().split('@').next().unwrap()]);
         let panvk_lib = lib.as_ref().is_some_and(|(_, l)| l == "libvulkan_panfrost.so");
         if let Some((dir, lib)) = &lib { cmd.arg("--driver").arg(dir).env("IDROID_VULKAN_DRIVER_NAME", lib); }
         if panvk_lib {
@@ -788,10 +940,19 @@ fn start_gpu(androk: &std::path::Path) -> Option<String> {
 /// Starts the GPU's host again where it ends while iOS runs. iOS's screen server ends with it and
 /// starts anew, and androk's processes wait for the new one (androk/src/gpu.rs, `device`): the user
 /// sees iOS come back as after a respring. Its socket goes when it is given up: no one waits then.
+/// A host whose device is lost (PanVK on a Mali-G615) lives on and draws nothing more: it is ended here.
 fn keep_gpu(androk: &std::path::Path) {
+    let log = crate::data_dir().join("gpu-host.log");
     for again in 0..=5 {
+        let mut at = std::fs::metadata(&log).map_or(0, |m| m.len());
+        let mut looks = 0u32;
         let ended = loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
+            looks += 1;
+            if looks % 10 == 0 && device_lost(&log, &mut at) {
+                line("the GPU's device was lost: its host starts again");
+                if let Some(c) = GPU.lock().unwrap().as_mut() { let _ = c.kill(); }
+            }
             match GPU.lock().unwrap().as_mut() { None => return, Some(c) => if let Ok(Some(s)) = c.try_wait() { break s } }
         };
         *GPU.lock().unwrap() = None;
@@ -800,6 +961,16 @@ fn keep_gpu(androk: &std::path::Path) {
         if !running() { return stop_gpu(); }
     }
     let _ = std::fs::remove_file(crate::data_dir().join("gpu/gpu.sock"));
+}
+
+/// Whether the host has told of its device's loss since `at`, which moves on past the whole lines read.
+fn device_lost(log: &std::path::Path, at: &mut u64) -> bool {
+    use std::io::{Read, Seek};
+    let mut new = Vec::new();
+    let read = std::fs::File::open(log).and_then(|mut f| { f.seek(std::io::SeekFrom::Start(*at))?; f.read_to_end(&mut new) });
+    let Some(end) = read.ok().and_then(|_| new.iter().rposition(|b| *b == b'\n')) else { return false };
+    *at += end as u64 + 1;
+    new[..end].windows(16).any(|w| w == b"(rt-device-lost)")
 }
 
 /// SIGTERM first: the host takes it as a quiesce and writes its pipeline cache (up to 2.5 s), so
@@ -913,7 +1084,22 @@ pub fn touch(finger: u64, phase: u8, x: f32, y: f32) -> bool {
     let mut b = Vec::with_capacity(20);
     for v in [u32::from_le_bytes(*b"IDTC"), (finger % 5) as u32, phase as u32, x.to_bits(), y.to_bits()] { b.extend(v.to_le_bytes()); }
     if c.write_all(&b).is_err() { *g = None; }
+    TOUCHED.store(true, Relaxed);
     true
+}
+
+/// iOS's brightness slider, 1 to 65537, once the user moved it; 0: the phone keeps its own brightness.
+static BRIGHTNESS: AtomicU32 = AtomicU32::new(0);
+/// Since iOS started, a finger was on its screen: from then on a new position is the user's, before it is what iOS begins with.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+fn brightness(slider: u32) {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    if LAST.swap(slider, Relaxed) != slider && slider != 0 && TOUCHED.load(Relaxed) { BRIGHTNESS.store(slider, Relaxed); show_brightness(); }
+}
+/// For iOS's own window only: Android's setting stays as it is.
+pub fn show_brightness() {
+    #[cfg(target_os = "android")]
+    if let Some(s) = BRIGHTNESS.load(Relaxed).checked_sub(1) { crate::android::brightness(s as f32 / 65536.0); }
 }
 
 /// Sends words on the panel socket; false while backboardd is not there.
@@ -1052,6 +1238,8 @@ pub fn take_frame() -> Option<Screen> { SCREEN.lock().unwrap().take() }
 /// Reads frames from the panel socket while iOS runs, connecting again when backboardd restarts.
 fn watch(path: PathBuf) {
     use std::io::Read;
+    TOUCHED.store(false, Relaxed);
+    BRIGHTNESS.store(0, Relaxed);
     while busy() {
         let Ok(mut c) = std::os::unix::net::UnixStream::connect(&path) else { std::thread::sleep(std::time::Duration::from_millis(250)); continue };
         *TOUCH.lock().unwrap() = c.try_clone().ok();
@@ -1059,7 +1247,7 @@ fn watch(path: PathBuf) {
         while c.read_exact(&mut h).is_ok() {
             let v = |i: usize| u32::from_le_bytes(h[i * 4..i * 4 + 4].try_into().unwrap());
             let (w, hh, seq) = (v(1), v(2), v(3));
-            if v(0) == u32::from_le_bytes(*b"IDSR") { if w == 4 { display_power(hh == 1); } else { crate::motion::want(w, hh); } continue; }
+            if v(0) == u32::from_le_bytes(*b"IDSR") { if w == 4 { display_power(hh == 1); } else if w == 6 { brightness(hh); } else { crate::motion::want(w, hh); } continue; }
             if v(0) != u32::from_le_bytes(*b"IDFB") || w == 0 || hh == 0 || w > 8192 || hh > 8192 { break; }
             let mut px = vec![0u8; (w * hh * 4) as usize];
             if c.read_exact(&mut px).is_err() { break; }
@@ -1072,6 +1260,19 @@ fn watch(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     /// A Mali-G720 stood at 12 black pictures while iOS went on starting.
+    #[test]
+    fn a_removed_ios_leaves_the_rest() {
+        let dir = std::env::temp_dir().join(format!("androi-remove-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("root/private/var")).unwrap();
+        for f in ["prepared", "kept", "root/private/var/x"] { std::fs::write(dir.join(f), b"").unwrap(); }
+        super::remove(&dir).unwrap();
+        assert!(!dir.join("root").exists() && !dir.join("prepared").exists() && dir.join("kept").exists());
+        assert!(super::remove(&dir).is_err()); // nothing there
+        for _ in 0..100 { if !dir.join(super::GONE).exists() { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+        assert!(!dir.join(super::GONE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_boot_logo_is_no_screen() { use super::past; assert!(!past(12, 90) && past(24, 1) && past(12, 240)); }
 
@@ -1114,12 +1315,24 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_device_is_seen_once_and_only_in_whole_lines() {
+        let f = std::env::temp_dir().join(format!("androi-lost-{}", std::process::id()));
+        let mut at = 0;
+        let mut look = |text: &str| { std::fs::write(&f, text).unwrap(); super::device_lost(&f, &mut at) };
+        assert!(!look("up\nwas lost (rt-dev"));
+        assert!(look("up\nwas lost (rt-device-lost)\n"));
+        assert!(!look("up\nwas lost (rt-device-lost)\nlost in flight (rt-device-lost-in-flight)\n"));
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
     fn the_phone_tells_its_network_and_rate() {
         let w = super::network_words("5 1 10.20.30.40/29 10.20.30.41 0 0 0 by.U Telkomsel").unwrap();
         assert_eq!((w.len(), &w[..5], w[9], w[10]), (18, &[u32::from_le_bytes(*b"IDNT"), 5, 1, u32::from_le_bytes([10, 20, 30, 40]), 29][..], 14, u32::from_le_bytes(*b"by.U")));
         assert_eq!(super::network_words("0 0 0.0.0.0/0 0.0.0.0 0 0 0 ").unwrap()[1], 0);
         assert_eq!(super::network_words(""), None);
         assert_eq!((super::fastest("Adreno (TM) 710", true), super::fastest("Adreno (TM) 710", false), super::fastest("Adreno (TM) 825", true)), (60, 120, 120));
+        assert_eq!(["Adreno (TM) 618", "Adreno (TM) 619", "Adreno (TM) 650", "Adreno (TM) 730", "Mali-G615 MC6", ""].map(|g| super::fastest(g, true)), [60, 60, 120, 120, 120, 120]);
         assert_eq!((super::turnip_env("Adreno (TM) 710"), super::turnip_env("Adreno (TM) 825"), super::turnip_env("")), ("TU_DEBUG=sysmem,noubwc", "TU_DEBUG=noubwc", "TU_DEBUG=noubwc"));
         assert_eq!((super::meter_line(60, 1004, "Turnip"), super::meter_line(0, 1000, "")), ("60 FPS · Turnip".into(), "Still · CPU".into()));
         assert_eq!((super::short_name("the phone's driver, Vulkan 1.3 adapter"), super::short_name("driver Turnip v26")), ("System".into(), "Turnip v26".into()));
@@ -1154,8 +1367,10 @@ mod tests {
         for f in ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"] { std::fs::write(prefs.join(f), "x").unwrap(); }
         super::first_boot_done(&root);
         let left = ["com.apple.cameracapture.volatile.plist", "com.apple.camera.plist"].map(|f| prefs.join(f).exists());
+        let flags = plist::Value::from_file(root.join("private/var/preferences/FeatureFlags/Domain/ReplayKit.plist")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(left, [false, true]);
+        assert_eq!(flags.as_dictionary().unwrap()["recordingHEVC"].as_dictionary().unwrap()["Enabled"].as_boolean(), Some(false));
     }
 
     #[test]
@@ -1179,6 +1394,7 @@ mod tests {
         assert_eq!((super::fit(0, 320, (1080, 2400), 0), super::fit(1, 7, (720, 1600), 0)), ((320, 712, 2), (360, 800, 2)));
         assert_eq!(super::fit(3, 0, (1080, 2400), 0), (414, 920, 1));
         assert_eq!((super::gap(2400, 0), super::gap(2400, 72), super::gap(320, 72), super::gap(0, 72)), (66, 72, 20, 0));
+        assert_eq!([0, 1, 32, 48].map(|n| super::gap_for(n, 2400)), [0, 66, 96, 144]);
         assert_eq!((super::fit(2, 0, (1080, 2400), 72), super::fit(1, 0, (1440, 3120), 87)), ((360, 780, 3), (414, 896, 2))); // the S25 Ultra keeps an iPhone's shape
         assert_eq!([(3, true), (3, false), (4, false), (2, false), (9, true)].map(|(q, i)| super::offered(q, i)), [3, 1, 0, 2, 1]);
         let root = std::env::temp_dir().join(format!("androi-screen-{}", std::process::id()));
@@ -1196,6 +1412,29 @@ mod tests {
         std::fs::write(&kept, "").unwrap();
         super::screen_changed(&root, "786x1704@2 island", false).unwrap();
         assert!(kept.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_guess_comes_where_the_screen_has_a_refresh_for_it() {
+        let hz120 = 8_333_333;
+        assert_eq!([8_300_000, 12_000_000, 16_666_666, 25_000_000, 200_000_000, -5].map(|b| super::guess_after(b, hz120)), [None, None, Some(8_333_333), Some(12_500_000), None, None]);
+        assert_eq!(super::guess_after(16_666_666, 16_666_666), None); // 60 pictures on a 60 Hz screen
+    }
+
+    #[test]
+    fn a_look_is_written_once_and_leaves_the_rest() {
+        let root = std::env::temp_dir().join(format!("androi-looks-{}", std::process::id()));
+        let read = |f: &str| plist::Value::from_file(root.join("private/var/mobile/Library/Preferences").join(f)).ok().map(|v| v.into_dictionary().unwrap());
+        let (a, d) = ("com.apple.Accessibility.plist", "com.apple.uikitservices.userInterfaceStyleMode.plist");
+        super::looks(&root, [false; 4]).unwrap(); // nobody touched them
+        assert!(read(a).is_none());
+        super::looks(&root, [false, true, false, true]).unwrap();
+        let t = read(a).unwrap();
+        assert_eq!((t.len(), t["ReduceMotionEnabled"].as_boolean(), read(d).unwrap()["UserInterfaceStyleMode"].as_signed_integer()), (1, Some(true), Some(2)));
+        std::fs::remove_file(root.join("private/var/mobile/Library/Preferences").join(a)).unwrap(); // changed in iOS
+        super::looks(&root, [false, true, false, false]).unwrap();
+        assert!(read(a).is_none() && read(d).unwrap()["UserInterfaceStyleMode"].as_signed_integer() == Some(1));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

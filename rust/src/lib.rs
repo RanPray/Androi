@@ -4,6 +4,8 @@
 pub mod android;
 #[cfg(target_os = "android")]
 pub mod display;
+#[cfg(target_os = "android")]
+mod ahead;
 pub mod atlas;
 pub mod camera;
 mod decoder;
@@ -37,8 +39,8 @@ use winit::window::{Window, WindowId};
 
 /// The commit an APK of GitHub Actions was built from, its first seven digits: all are 0.4 until the owner says so.
 pub fn build() -> &'static str { option_env!("GITHUB_SHA").and_then(|s| s.get(..7)).unwrap_or("local") }
-/// Cargo's 0.4.0 as people read it (as `versionName` in app/build.gradle). "Tested": the testers' builds before 0.4 itself.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+/// Shown to people, the same as `versionName` in app/build.gradle.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -124,6 +126,7 @@ impl App {
             self.ui.top = top as f32 / s;
             self.ui.bottom = bottom as f32 / s;
             self.insets_ok = true;
+            ios::DENSITY.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
             if let Some(n) = android::gesture_bar() { ios::GESTURES.store(n, std::sync::atomic::Ordering::Relaxed); }
         }
     }
@@ -325,6 +328,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android::init(&app);
     log::info!("Android SDK {}", android::sdk());
     update::check(false);
+    ios::sweep_all();
     if let Some(d) = android::native_dir() { sileo::complete(std::path::PathBuf::from(d).join("libandrok.so"), android::fetch_file); }
     // The activity came back in a process that already ran one (closed from Recents while a download
     // went on): winit allows one event loop per process, so start a fresh process.

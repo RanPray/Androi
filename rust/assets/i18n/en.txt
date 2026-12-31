@@ -42,12 +42,29 @@ Android navigation bar
 Keep it shown, so a swipe up always reaches iOS
 Raise the home bar
 iOS ends a little higher, clear of Android's own swipe up
+Navigation
+As on an iPhone
+Above Android's gestures
+Back goes to Home
+Android's back gesture is iOS's home button
 Picture-in-picture
 A small iOS window when you leave the app
 Camera
 iOS uses the phone's lenses. Off saves memory
 Frame rate and GPU driver
 A small line over iOS, such as 60 FPS · Turnip
+Frame generation
+Experimental, Adreno only. Moving edges may flicker
+Without widgets
+Less work for iOS. Widgets stay empty
+Reduce transparency
+Fewer blurs in iOS, less work for the GPU
+Reduce motion
+iOS fades instead of zooming
+Bold text
+Thicker letters in iOS
+Dark mode
+iOS with a dark background
 Enable tweak injection
 Tweaks from Sileo load into iOS at its next start
 All CPU cores for iOS
@@ -275,3 +292,7 @@ iOS did not take the wallpaper
 This wallpaper is damaged
 This wallpaper is too large
 Import tendies
+Remove iOS
+iOS {} is deleted with its apps, photos and settings. To use it again, prepare it again.
+iOS removed
+iOS could not be removed

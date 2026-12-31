@@ -42,12 +42,29 @@ Barra di navigazione Android
 Sempre visibile, così lo scorrimento in su arriva a iOS
 Alza la barra Home
 iOS finisce un po’ più in alto, lontano dal gesto di Android
+Navigazione
+Come su un iPhone
+Sopra i gesti di Android
+Indietro porta alla Home
+Il gesto Indietro di Android è il tasto Home di iOS
 Picture-in-picture
 Una piccola finestra di iOS quando esci dall’app
 Fotocamera
 iOS usa le lenti del telefono. No: risparmia memoria
 Fotogrammi e driver GPU
 Una piccola riga su iOS, come 60 FPS · Turnip
+Generazione di fotogrammi
+Sperimentale, solo Adreno. I bordi in movimento possono sfarfallare
+Senza widget
+Meno lavoro per iOS. I widget restano vuoti
+Riduci trasparenza
+Meno sfocature in iOS, meno lavoro per la GPU
+Riduci movimento
+iOS usa dissolvenze invece dello zoom
+Testo in grassetto
+Lettere più spesse in iOS
+Modalità scura
+iOS con sfondo scuro
 Attiva l’iniezione dei tweak
 I tweak di Sileo si caricano al prossimo avvio di iOS
 Tutti i core della CPU per iOS
@@ -275,3 +292,7 @@ iOS non ha accettato lo sfondo
 Questo sfondo è danneggiato
 Questo sfondo è troppo grande
 Importa tendies
+Rimuovi iOS
+iOS {} viene eliminato con app, foto e impostazioni. Per usarlo di nuovo, preparalo ancora.
+iOS rimosso
+Impossibile rimuovere iOS

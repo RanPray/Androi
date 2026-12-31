@@ -112,6 +112,14 @@ fn interpreter(head: &[u8]) -> Option<Vec<Vec<u8>>> {
     (!words.is_empty()).then_some(words)
 }
 
+/// One more library for dyld to load first.
+fn insert(env: &mut Vec<CString>, lib: &str) {
+    let mut value = b"DYLD_INSERT_LIBRARIES=".to_vec();
+    if let Some(i) = env.iter().position(|e| e.to_bytes().starts_with(&value)) { value = [&env.remove(i).into_bytes()[..], b":"].concat(); }
+    value.extend(lib.bytes());
+    env.push(CString::new(value).unwrap());
+}
+
 /// Tweaks (Settings, "Enable tweak injection"), after iDroid's proc.cpp (GPL-3.0): dyld is told to load the injector that a
 /// package put into /var/jb, in SpringBoard, in apps and in the daemons that a tweak's filter names. It picks the tweaks.
 /// Not where a tweak ended SpringBoard: the hooking library's own guard leaves a file then, or says so in the environment.
@@ -132,10 +140,7 @@ fn inject(path: &str, env: &mut Vec<CString>, root: &std::path::Path) {
         tweaks.iter().filter(|p| p.extension().is_some_and(|x| x == "plist")).any(|p| std::fs::read(p).is_ok_and(|b| has(&b, b"Executables") && has(&b, name)))
     };
     if path == "/sbin/launchd" || !(app || named()) { return; }
-    let mut value = b"DYLD_INSERT_LIBRARIES=".to_vec();
-    if let Some(i) = env.iter().position(|e| e.to_bytes().starts_with(&value)) { value = [&env.remove(i).into_bytes()[..], b":"].concat(); }
-    value.extend(format!("/var/jb/{injector}").bytes());
-    env.push(CString::new(value).unwrap());
+    insert(env, &format!("/var/jb/{injector}"));
     log(&format!("androk: tweaks go into {path}"));
 }
 

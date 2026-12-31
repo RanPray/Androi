@@ -90,7 +90,7 @@ fn serve() {
         std::thread::spawn(move || for s in l.incoming().flatten() {
             let mut c = CLIENTS.lock().unwrap();
             // About 0.1 s of sound: what the app has not read yet is how late it plays.
-            let size = 16384i32;
+            let size = 32768i32;
             unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const size).cast(), 4) };
             if let Some(h) = c.header { if (&s).write_all(&framed(&h)).is_err() { continue; } }
             if let Ok(mut app) = s.try_clone() {

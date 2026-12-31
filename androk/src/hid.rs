@@ -236,10 +236,11 @@ pub fn now_at(name: &str, kind: u64, like: &[u8]) -> Vec<u8> {
 }
 
 /// What iOS's processes share of the motion sensors: locationd asks, and the process with the panel hears it from the app.
-/// `wanted`: the microseconds between samples of each kind (0: none). `latest`: the last device motion, `at` its time
+/// `home`: how often a program's own Home button went down or up; it is down while that is odd (user_home).
+/// `wanted`: the microseconds between samples of each kind (0: none), the display (not used here), and iOS's brightness slider plus one. `latest`: the last device motion, `at` its time
 /// (CLOCK_MONOTONIC ns); `turn` is odd while it is written.
 #[repr(C)]
-pub struct Motion { word: AtomicU32, wanted: [AtomicU32; 5], turn: AtomicU32, at: AtomicU64, latest: [AtomicU32; MOTION / 4] }
+pub struct Motion { word: AtomicU32, wanted: [AtomicU32; 6], turn: AtomicU32, at: AtomicU64, latest: [AtomicU32; MOTION / 4], home: AtomicU32 }
 /// Bytes of a device motion event.
 const MOTION: usize = 116;
 
@@ -251,12 +252,34 @@ pub fn wanted(name: &str) -> Option<u32> {
     Some(crate::ipc::motion().wanted[kind - 1].load(Relaxed)).filter(|&us| us != 0)
 }
 
+/// The Home button, as the consumer page's Menu key.
+const HOME: u32 = 0x0C | 0x40 << 16;
+/// The report descriptor of the HID device that AssistiveTouch makes for its Home button: one bit, the Menu key. After
+/// iDroid's kernel/iokit.cpp (button_method).
+const HOME_DEVICE: [u8; 25] = [0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x09, 0x40, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x75, 0x07,
+    0x95, 0x01, 0x81, 0x01, 0xc0];
+/// The same in the XML that iOS 18 sends.
+const HOME_XML: &[u8] = b"<key>ReportDescriptor</key><data>BQwJAaEBCUAVACUBdQGVAYECdQeVAYEBwA==</data>";
+/// Whether a program's HID device (IOHIDResource), of these properties, is one whose reports `user_home` reads.
+pub fn is_home(descriptor: Option<&[u8]>, raw: &[u8]) -> bool {
+    descriptor.map_or_else(|| raw.windows(HOME_XML.len()).any(|w| w == HOME_XML), |d| d == HOME_DEVICE)
+}
+/// A report of that device: the process with the panel hears of it and tells backboardd's queue.
+pub fn user_home(down: bool) {
+    let m = crate::ipc::motion();
+    if m.home.fetch_update(AcqRel, Acquire, |n| ((n & 1 != 0) != down).then(|| n.wrapping_add(1))).is_err() { return; }
+    m.word.fetch_add(1, Release);
+    crate::shm::wake_all(&m.word);
+}
+
 /// Calls `tell` with each change of what iOS wants of the sensors. Does not return.
 pub fn hear(tell: impl Fn(usize, u32)) {
     let m = crate::ipc::motion();
-    let mut told = [0; 5];
+    let mut told = [0; 6];
+    let mut home = m.home.load(Acquire);
     loop {
         let word = m.word.load(Acquire);
+        while home != m.home.load(Acquire) { home = home.wrapping_add(1); send("buttons", |b| keyboard(b, HOME, home & 1 != 0)); }
         for (i, t) in told.iter_mut().enumerate() {
             let us = m.wanted[i].load(Relaxed);
             if us != *t { *t = us; tell(i + 1, us); }
@@ -325,6 +348,15 @@ pub fn fast_copy() {
     size.store(0, Release);
 }
 
+/// Where iOS's brightness slider is, 0 to 65536: the app is told.
+pub fn brightness(slider: u32) {
+    let m = crate::ipc::motion();
+    if m.wanted[5].swap(slider + 1, Relaxed) == slider + 1 { return; }
+    crate::ipc::log(&format!("androk: brightness {}%", slider * 100 / 65536));
+    m.word.fetch_add(1, Release);
+    crate::shm::wake_all(&m.word);
+}
+
 /// iOS wants a sample of the sensor every `us` microseconds, or none (0): the app is told, which turns the phone's on or off.
 pub fn rate(name: &str, us: u32) {
     let kind = kind_of(name);
@@ -347,6 +379,12 @@ mod tests {
         let w = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         assert_eq!((b.len(), w(24), w(28), w(32), w(44), w(52)), (MOTION, 1, 88, 1, 0x0005_FF0C, 60));
         assert_eq!((b[56], b[58], f32::from_le_bytes(b[68..72].try_into().unwrap()), f32::from_le_bytes(b[104..108].try_into().unwrap())), (3, 1, 1.0, 10.0));
+    }
+
+    #[test]
+    fn assistive_touchs_home_button_is_known() {
+        assert!(is_home(Some(&HOME_DEVICE), b"") && is_home(None, &[b"<dict>", HOME_XML, b"</dict>"].concat()));
+        assert!(!is_home(Some(b"\x05\x0d"), b"") && !is_home(None, b"<dict><key>ReportDescriptor</key><data>BQ0=</data></dict>"));
     }
 
     #[test]

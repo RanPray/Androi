@@ -33,7 +33,7 @@ enum { kSpeaker, kActuator, kInput, kDeviceCount };  // the devices, as the arra
 #define kSampleRate 48000.0
 #define kChannels 2
 #define kMaxSpeakerChannels 4
-#define kBytesPerFrame (kChannels * 2)
+#define kBytesPerFrame (kChannels * 4)
 // The device's clock: a time stamp every kPeriodFrames, counted from when IO started.
 #define kPeriodFrames 4800
 
@@ -57,6 +57,7 @@ static float gVolume = -1;         // what iOS has; -1 until the first reading
 // to stereo in DoIOOperation.
 static UInt32 gSpeakerChannels = kChannels;
 // Only the speaker copy expands to four channels on iPad.
+// 32 bits: iOS turns the samples down by its volume and the app takes that back, for which 16 are too coarse.
 static const AudioStreamBasicDescription kStereoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
@@ -65,7 +66,7 @@ static const AudioStreamBasicDescription kStereoFormat = {
     .mFramesPerPacket = 1,
     .mBytesPerFrame = kBytesPerFrame,
     .mChannelsPerFrame = kChannels,
-    .mBitsPerChannel = 16,
+    .mBitsPerChannel = 32,
 };
 
 static AudioStreamBasicDescription gSpeakerFormat;
@@ -78,8 +79,8 @@ static void init_speaker_format(void) {
   if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0 && strncmp(machine, "iPad", 4) == 0) {
     gSpeakerChannels = 4;
     gSpeakerFormat.mChannelsPerFrame = 4;
-    gSpeakerFormat.mBytesPerFrame = 4 * 2;
-    gSpeakerFormat.mBytesPerPacket = 4 * 2;
+    gSpeakerFormat.mBytesPerFrame = 4 * 4;
+    gSpeakerFormat.mBytesPerPacket = 4 * 4;
   }
 }
 
@@ -537,7 +538,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gHostTicksPerFrame = (1e9 / kSampleRate) * tb.denom / tb.numer;
   signal(SIGPIPE, SIG_IGN);
   gSpeaker = open("/dev/androi-audio", O_WRONLY | O_CLOEXEC);
-  const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
+  const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 32};
   if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
   gVolumeDev = open("/dev/androi-volume", O_RDWR | O_CLOEXEC);
   if (gVolumeDev >= 0) {
@@ -550,7 +551,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
     pthread_t t;
     if (pthread_create(&t, NULL, SIGNED(volume_reader), NULL) == 0) pthread_detach(t);
   }
-  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), 16-bit: %{public}s", kDeviceUID, kSampleRate,
+  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), 32-bit: %{public}s", kDeviceUID, kSampleRate,
          gSpeakerChannels, kChannels, gSpeaker >= 0 ? "ready" : "no /dev/androi-audio, the sound goes nowhere");
   return kAudioHardwareNoError;
 }
@@ -650,10 +651,9 @@ static OSStatus BeginIOOperation(AudioServerPlugInDriverRef driver, AudioObjectI
   return kAudioHardwareNoError;
 }
 
-static int16_t clamp_s16(int32_t v) {
-  if (v > 32767) return 32767;
-  if (v < -32768) return -32768;
-  return (int16_t)v;
+static int32_t sum_s32(int32_t a, int32_t b) {
+  int32_t sum;
+  return __builtin_add_overflow(a, b, &sum) ? (a < 0 ? INT32_MIN : INT32_MAX) : sum;
 }
 
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID device, AudioObjectID stream,
@@ -690,16 +690,16 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
     // On 2-speaker iPads (e.g. iPad mini 6) the DSP graph writes stereo to channels 0/1
     // and zeros to 2/3; summing pairs with saturation preserves full amplitude there and
     // combines woofer/tweeter pairs on 4-speaker iPads without attenuation.
-    const int16_t* src = (const int16_t*)mainBuffer;
-    int16_t stereo[512 * kChannels];
+    const int32_t* src = (const int32_t*)mainBuffer;
+    int32_t stereo[512 * kChannels];
     UInt32 done = 0;
     while (done < frames) {
       UInt32 chunk = frames - done;
       if (chunk > 512) chunk = 512;
-      const int16_t* in = src + (size_t)done * gSpeakerChannels;
+      const int32_t* in = src + (size_t)done * gSpeakerChannels;
       for (UInt32 i = 0; i < chunk; ++i) {
-        stereo[i * 2 + 0] = clamp_s16((int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 2]);
-        stereo[i * 2 + 1] = clamp_s16((int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 3]);
+        stereo[i * 2 + 0] = sum_s32(in[i * 4 + 0], in[i * 4 + 2]);
+        stereo[i * 2 + 1] = sum_s32(in[i * 4 + 1], in[i * 4 + 3]);
       }
       if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
       done += chunk;

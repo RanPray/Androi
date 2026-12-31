@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 09:34:01 +0000
+Subject: [PATCH] Each function the driver fails is named once
+
+Only the first refusal of rt-refused-vulkan named its function, so a log did not
+say which of a driver's failing kernels were left.
+
+Upstream-Status: Pending
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs b/crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs
+index 3cb0b6642e7c5b7cf5e1fc11948b62d5ac94fe5c..52292b599596e852d911d694efbc3465feb540c5 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs
+@@ -552,9 +552,19 @@ pub fn refused_as(sel: &'static str, kind: RtRefusal, why: &dyn std::fmt::Displa
+     count_refusal(kind);
+     if first_of(kind.code().into()) {
+         say(&kind_line(sel, kind, why));
++    } else if kind.code() == "rt-refused-vulkan" {
++        // What the driver itself fails is another fault for each function: each is named once.
++        let named = named();
++        let mut said = SAID_DRIVER.lock();
++        if !named.is_empty() && said.len() < 64 && said.insert(named.clone()) {
++            say(&format!("reims-vgpu: {sel}: the driver failed it too ({why}){named}\n"));
++        }
+     }
+ }
+ 
++/// The functions [`refused_as`] named of the driver's own failures, past the first.
++static SAID_DRIVER: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
++
+ /// The line of the process's first refusal of the kind `kind` ([`refused_as`]): the call `sel`,
+ /// `why`, the kind's code, and the functions its site names ([`named`]).
+ fn kind_line(sel: &str, kind: RtRefusal, why: &dyn std::fmt::Display) -> String {

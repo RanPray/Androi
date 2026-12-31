@@ -280,6 +280,8 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
                 ("PrimaryUsagePage", num(page)), ("PrimaryUsage", num(usage)), ("DisplayIntegrated", V::Bool(page == 0x0D)),
                 ("DeviceUsagePairs", V::Arr(vec![dict(&[("DeviceUsagePage", num(page)), ("DeviceUsage", num(usage))])])), ("ReportInterval", num(8333))]), Some(pf));
     }
+    // Where a program makes a HID device of its own: AssistiveTouch's Home button (hid.rs).
+    b.service("IOHIDResource", "IOHIDResource", &[], pf);
     // What the motion coprocessor makes of the sensors, which iOS 27's wallpapers follow (hid.rs, after iDroid's registry.go).
     if crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed) {
         b.add("devicemotion", "IOHIDEventDriver", &["IOHIDEventDriver", "IOHIDEventService", "IOService", "IORegistryEntry", "OSObject"], 1,
@@ -315,6 +317,24 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
         let dt_root = b.nodes.len();
         if b.devicetree(dt, 0, root).is_none() { b.nodes.truncate(dt_root); b.nodes[root].children.retain(|&c| c < dt_root); }
     }
+    // Without its driver CoreBrightness keeps the brightness slider to itself. After iDroid's registry.go (backlightService, GPL-3.0): the range is
+    // the product's own from the tree, in nits (16.16), and only where the node has its table, without which backboardd ends.
+    // Not on iOS 18: its backboardd aborts once the slider is moved (docs/handoff.md, "Brightness"). ANDROK_BACKLIGHT is for the CI tests that look for why.
+    let slider = phone().ios != "18.7.2" || std::env::var_os("ANDROK_BACKLIGHT").is_some();
+    if let Some(l) = b.nodes.iter().position(|n| slider && n.name == "backlight" && n.planes & 2 != 0 && n.props.get("backlight-marketing-table").is_some()) {
+        let of = |k: &str| match b.nodes[l].props.get(k) { Some(V::Data(d)) if d.len() == 4 => u32::from_le_bytes(d[..].try_into().unwrap()) as u64, _ => 0 };
+        let (most, mid, least, amps, amp) = (of("LmaxProduct"), of("LmidProduct"), of("LminProduct"), of("calibratedMaxCurrent"), of("calibratedMidCurrent"));
+        let level = |min, max, v| dict(&[("min", num(min)), ("max", num(max)), ("value", num(v))]);
+        let milli = |f: u64| f * 1000 >> 16;
+        let props = dict(&[("IOClass", st("AppleARMBacklight")), ("IOProviderClass", st("AppleARMIODevice")), ("backlight-control", V::Bool(true)),
+            ("IODisplayParameters", dict(&[("brightness", level(0, 0x10000, 0x8000)), ("BrightnessMilliNits", level(milli(least), milli(most), milli(mid))),
+                ("BrightnessMicroAmps", level(0, milli(amps), milli(amp)))])),
+            ("backlight-calibration-parameters", dict(&[("lMaxProduct", num(most)), ("lMidProduct", num(mid)), ("lMinProduct", num(least)),
+                ("lMaxPanel", num(most)), ("lMidPanel", num(mid)), ("lMinPanel", num(least)), ("milliAmps2NitsScaleFactor", num(1 << 16)),
+                // iOS 18 asks an LCD for these without a look whether they are there: backboardd ended at each start.
+                ("current-for-max-backlight", num(amps)), ("current-for-mid-backlight", num(amp)), ("hardware-max-current-limit", num(amps))]))]);
+        b.add("AppleARMBacklight", "AppleARMBacklight", &["AppleARMBacklight", "IOService", "IORegistryEntry", "OSObject"], 1, props, Some(l));
+    }
     // The framebuffer service sits on the display pipe, where IOMobileFramebuffer looks for it.
     if let Some(d) = b.nodes.iter().position(|n| n.name == "disp0" && n.planes & 2 != 0) {
         b.add("disp0", "IOMobileFramebufferShim", &["IOMobileFramebufferShim", "IOMobileFramebuffer", "IOService", "IORegistryEntry", "OSObject"], 1,
@@ -337,7 +357,9 @@ pub fn build(dt: &[u8]) -> Vec<Node> {
     let (cls, plugin, class) = ("RgfxAccelerator", "reims-graphics", "RgfxMetalDevice");
     b.add(cls, cls, &[cls, "IOGPU", "IOAcceleratorES", "IOGraphicsAccelerator2", "IOAccelerator", "IOService", "IORegistryEntry", "OSObject"], 1,
         dict(&[("IOClass", st(cls)), ("IOProviderClass", st("IOResources")), ("IOMatchCategory", st("IOAcceleratorES")),
-            ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class))]), res);
+            ("MetalPluginName", st(plugin)), ("MetalPluginClassName", st(class)),
+            // Apple's OpenGL ES over Metal: without these no EAGLContext is made (PPSSPP ended there). As iDroid's.
+            ("IOGLESBundleName", st("AppleMetalGLRenderer")), ("IOGLESMetalBundleName", st("AppleMetalGLRenderer")), ("IOGLESDefaultUseMetal", V::Bool(true))]), res);
     b.nodes
 }
 
@@ -651,7 +673,9 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
         // io_connect_map_memory_into_task(type, ...): a HID service's event queue, or the display's frame info
         2863 => need(&|n| {
             let mem = if reg()[n].cls == "IOMobileFramebufferShim" { if data_of_open(d) == crate::display::INFO_TYPE { crate::display::info_queue() } else { None } }
-                else if conforms(&reg()[n], "IOHIDEventService") { if conn_type == crate::hid::FAST { crate::hid::fast_page() } else { crate::hid::queue(n) } } else { None };
+                else if conforms(&reg()[n], "IOHIDEventService") { if conn_type == crate::hid::FAST { crate::hid::fast_page() } else { crate::hid::queue(n) } }
+                // Where a program's own HID device would hear of reports to it: none come, but its library ends the program without the queue.
+                else if reg()[n].cls == "IOHIDResource" { crate::hid::queue(n) } else { None };
             match mem { Some((at, size)) => Out::ok().u64(at).u64(size), None => Out::err(UNSUPPORTED) }
         }),
         2865 | 2866 => need(&|n| connect_method(n, conn_type, id == 2866, d, log)),
@@ -659,8 +683,13 @@ pub fn serve(kind: u8, node: Option<usize>, conn_type: u32, items: &mut (Vec<usi
     }
 }
 
-/// io_connect_set_properties, io_registry_entry_set_properties: how often iOS wants a motion sensor's samples.
+/// io_connect_set_properties, io_registry_entry_set_properties: how often iOS wants a motion sensor's samples, and where its
+/// brightness slider is (16.16; after iDroid's service_properties).
 pub fn set_properties(n: usize, raw: &[u8]) {
+    if reg()[n].cls == "AppleARMBacklight" {
+        if let Some(&V::Num(v @ 0..=65536, _)) = matching(raw).as_ref().and_then(|p| p.get("DisplayBrightnessSliderPosition")) { crate::hid::brightness(v as u32); }
+        return;
+    }
     if !conforms(&reg()[n], "IOHIDEventService") { return; }
     if let Some(us) = matching(raw).as_ref().and_then(|p| p.get("ReportInterval")) { crate::hid::rate(&reg()[n].name, us.n() as u32); }
 }
@@ -704,6 +733,7 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     let mut rd = Rd { d, p: 0 };
     if async_call { let nref = rd.u32(); for _ in 0..nref.min(8) { rd.u64(); } }
     let sel = rd.u32();
+    crate::jetsam::method(n, sel);
     let scalars = rd.scalars();
     let mut inband = rd.inband();
     let (ool_in, ool_in_size) = (rd.u64(), rd.u64());
@@ -754,10 +784,16 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     }
     if cls == "IOMobileFramebufferShim" && !matches!(sel, 4 | 5 | 6) { log(&format!("androk: IOMFB method {sel} (in {}/{}, out {scalar_out}/{inband_out})", scalars.len(), inband.len())); }
     if cls == "AppleM2ScalerCSCDriver" {
-        // The render server has the GPU. A request with a shared event (a port among its words from 0x70 on) waits for one or
-        // is waited for, which a copy here does neither of: refused, the caller takes the GPU's way too (iDroid's finding).
+        // A request with a shared event (a port among its words from 0x70 on) waits for one or is waited for, which a copy
+        // here does neither of: refused, the caller takes the GPU's way too (iDroid's finding).
         let events = || (0x70..inband.len().saturating_sub(3)).step_by(4).any(|o| crate::ipc::event_of_port(u32::from_le_bytes(inband[o..o + 4].try_into().unwrap())).is_some());
-        if async_call || render_server() && crate::gpu::here() || sel == 1 && (inband.len() != crate::scaler::REQUEST || events()) { return Out::err(UNSUPPORTED); }
+        let no = async_call || sel == 1 && (inband.len() != crate::scaler::REQUEST || events());
+        // The render server copies the screen for a recording with it, and makes no picture of the recording without.
+        if sel == 1 && render_server() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| log(&format!("androk: the render server's first use of the scaler: {} bytes, async {async_call}, events {}, refused {no}", inband.len(), events())));
+        }
+        if no { return Out::err(UNSUPPORTED); }
         // The rest (settings, filters, histograms) changes nothing a copy here does.
         if sel == 1 { if let Err(e) = crate::ipc::unlocked(|| crate::scaler::transfer(&inband, log)) { return Out::err(e); } }
         obytes.resize(inband_out as usize, 0);
@@ -768,6 +804,19 @@ fn connect_method(n: usize, conn_type: u32, async_call: bool, d: &[u8], log: &dy
     match (cls, sel) {
         // IOHIDLib's FastPath: open, close, the latest event into its memory.
         ("IOHIDEventDriver", 0..=2) if conn_type == crate::hid::FAST => if sel == 2 { crate::hid::fast_copy() },
+        // A program's own HID device: create, terminate, a report, register.
+        ("IOHIDResource", 0) => {
+            let device = unserialize(&inband);
+            let descriptor = device.as_ref().and_then(|p| p.get("ReportDescriptor")).map(|d| if let V::Data(d) = d { d.as_slice() } else { &[] });
+            if !crate::hid::is_home(descriptor, &inband) {
+                log(&format!("androk: a HID device not known: {}", device.as_ref().map_or_else(|| String::from_utf8_lossy(&inband).chars().take(600).collect(), describe)));
+                return Out::err(UNSUPPORTED);
+            }
+        }
+        ("IOHIDResource", 1) => crate::hid::user_home(false),
+        ("IOHIDResource", 2) if inband.len() == 1 => crate::hid::user_home(inband[0] & 1 != 0),
+        ("IOHIDResource", 4) => {}
+        ("IOHIDResource", _) => return Out::err(UNSUPPORTED),
         // copyEvent(type, options; an event that names the key): where the ring switch is, or which way up the phone.
         // An error without one, as XNU: backboardd takes an empty answer for the last one it got.
         ("IOHIDEventDriver", 2) => {
