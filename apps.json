@@ -24,27 +24,6 @@
       }
     },
     {
-      "name": "Namida",
-      "bundleIdentifier": "com.msob7y.namida",
-      "developerName": "namidaco",
-      "subtitle": "Music and video player",
-      "localizedDescription": "A music and video player with colours taken from each cover, lyrics, queues and statistics. This is a test version of its maker.\n\nIts source can be read; its own license applies.\nhttps://github.com/namidaco/namida",
-      "iconURL": "https://raw.githubusercontent.com/namidaco/namida/main/assets/namida_icon.png",
-      "versions": [
-        {
-          "version": "9.0.0",
-          "size": 88690653,
-          "downloadURL": "https://github.com/namidaco/namida-snapshots/releases/download/9.0.0-beta%2B261228186/Namida-v9.0.0-beta-ios.ipa",
-          "minOSVersion": "15.0"
-        }
-      ],
-      "translations": {
-        "id": {
-          "subtitle": "Pemutar musik dan video"
-        }
-      }
-    },
-    {
       "name": "DevilutionX",
       "bundleIdentifier": "com.diasurgical.devilutionx",
       "developerName": "diasurgical",
@@ -484,20 +463,6 @@
         "id": {
           "title": "Si kerucut bisa semuanya",
           "caption": "VLC buka hampir semua video dan lagu. Tanpa akun, tanpa iklan."
-        }
-      }
-    },
-    {
-      "title": "Namida",
-      "caption": "Every cover gives the player its colour. Lyrics, queues and statistics come along.",
-      "date": "2026-12-31",
-      "tintColor": "4B3A73",
-      "imageURL": "https://raw.githubusercontent.com/namidaco/namida/main/assets/namida_icon.png",
-      "appID": "com.msob7y.namida",
-      "translations": {
-        "id": {
-          "title": "Namida",
-          "caption": "Warna pemutar ngikutin sampul lagunya. Ada lirik, antrean, dan statistik."
         }
       }
     },
