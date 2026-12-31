@@ -50,12 +50,13 @@ impl Waits {
 /// WebKit's helpers are extensions too, but a browser that lost them shows an error page (Safari did, with
 /// twenty widgets around it and the network process the oldest): they go last, the network's after all others.
 /// The wallpaper's program goes late too: each look at the Lock Screen wants it, and it is slow to start.
+/// What draws the widgets goes last: they are on the Home Screen as long as it lives, suspended or not (iOS 27.3's stayed white).
 fn ending(mut idle: Vec<Idle>, now: u64, short: bool, crowded: bool, waits: &Waits, size: impl Fn(i32) -> u64) -> Vec<Idle> {
     let kept = if short { 4 } else if crowded { 8 } else { 16 };
     let extra = idle.iter().filter(|p| p.suspended).count().saturating_sub(kept);
     idle.retain(|p| now.saturating_sub(p.since) >= 10);
     let (mut out, mut daemons): (Vec<_>, Vec<_>) = idle.into_iter().partition(|p| p.suspended);
-    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") { 3 } else if exe.contains("/com.apple.WebKit.") || exe.ends_with("PosterExtension") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
+    let rank = |exe: &str| if exe.ends_with("/com.apple.WebKit.Networking") || exe.contains("/WidgetRenderer_") { 3 } else if exe.contains("/com.apple.WebKit.") || exe.ends_with("PosterExtension") { 2 } else if exe.contains(".appex/") { 0 } else { 1 };
     out.sort_by_key(|p| (rank(&p.exe), p.since));
     out.truncate(extra);
     if short {
@@ -424,9 +425,9 @@ mod tests {
         assert_eq!(pids(&idle, false, &Waits::default()), [3]);
         assert_eq!(pids(&idle[13..], true, &Waits::default()), Vec::<i32>::new());
         let web = |pid, since, name: &str| p(pid, since, &format!("/System/Library/ExtensionKit/Extensions/{name}Extension.appex/com.apple.WebKit.{name}"), true);
-        let mut idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari", true), p(8, 70, "/W.appex/W", true)];
+        let mut idle = vec![web(5, 1, "Networking"), web(6, 2, "WebContent"), p(7, 60, "/Safari.app/Safari", true), p(8, 70, "/W.appex/W", true), p(9, 3, "/Applications/WidgetRenderer_Default.app/WidgetRenderer_Default", true)];
         idle.extend((0..4).map(|i| p(20 + i, 95, "/N.app/N", true)));
-        assert_eq!(pids(&idle, true, &Waits::default()), [8, 7, 6, 5]);
+        assert_eq!(pids(&idle, true, &Waits::default()), [8, 7, 6, 5, 9]);
     }
 
     #[test]

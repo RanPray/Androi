@@ -698,6 +698,8 @@ smoothly on the same phones. No phone has tried any of this yet.
   ports, which the sweep never freed. The rights: a program ends, its port with a PORT_DESTROYED request goes to a port of its own that died first, and
   stayed on that dead port. `enqueue_from` now discards what reaches a dead port, and IoMain ports go like the others.
   Seen at a8e2d0c, same two runs: none on their way without a reader, and the lowest count after a sweep went from 39 000 and 36 000 to 18 000 and 12 000.
+- iOS 27.3's white widgets (3 of 3 CI runs at a8e2d0c): iOS suspends `WidgetRenderer_Default`, and 10 s later androk's jetsam ended it with 8 GB
+  free, as one suspended program too many. It goes last now. Whether the widgets show then: see the next iOS 27 run.
 - zammm's green pictures: the refused `fragmentTransformYUV` (attachment format 546) is in every machine's log, so it is not the cause. Four HEVC
   sessions of the phone's decoder ended with 0 pictures there; the log now tells how many samples came and how many got no picture.
 
