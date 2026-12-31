@@ -1,6 +1,6 @@
 //! The phone's lenses (the NDK's camera2 and image reader) for iOS's capture plug-in. The plug-in's
 //! side of the socket is in androcam/AndroiCamera.m: a byte for the lens comes first (0 back, 1
-//! front, 5 ultra wide); then go out four u32, the sizes of a preview and of a still picture, and pictures (a byte:
+//! front); then go out four u32, the sizes of a preview and of a still picture, and pictures (a byte:
 //! 0 preview, 1 still; the i64 time in ns; NV12). Every later byte that comes is the shutter.
 //! First byte 2: the LED, on while the connection lasts; every later byte is its level.
 //! After iDroid's CameraLink.java (GPL-3.0).
@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::time::Duration;
 
 type P = *mut c_void;
@@ -48,7 +48,6 @@ unsafe extern "C" {
     fn ACameraOutputTarget_free(t: P);
     fn ACaptureRequest_addTarget(r: P, t: P) -> c_int;
     fn ACaptureRequest_setEntry_u8(r: P, tag: u32, count: u32, data: *const u8) -> c_int;
-    fn ACaptureRequest_setEntry_float(r: P, tag: u32, count: u32, data: *const f32) -> c_int;
     fn ACaptureRequest_free(r: P);
     fn ACameraCaptureSession_setRepeatingRequest(s: P, calls: P, n: c_int, requests: *mut P, sequence: *mut c_int) -> c_int;
     fn ACameraCaptureSession_capture(s: P, calls: P, n: c_int, requests: *mut P, sequence: *mut c_int) -> c_int;
@@ -74,8 +73,6 @@ const FACING: u32 = 8 << 16 | 5;
 const APERTURES: u32 = 9 << 16;
 const FOCAL_LENGTHS: u32 = 9 << 16 | 2;
 const AF_MODES: u32 = 1 << 16 | 23;
-const ZOOM_RANGE: u32 = 1 << 16 | 46;
-const ZOOM: u32 = 1 << 16 | 47;
 const CAPABILITIES: u32 = 12 << 16 | 12;
 const STREAMS: u32 = 13 << 16 | 10;
 const ORIENTATION: u32 = 14 << 16 | 14;
@@ -85,27 +82,22 @@ const YUV: i32 = 0x23;
 
 fn log(s: &str) { log::info!("camera: {s}"); }
 
-/// A lens as Android describes it. `view`: its focal length for each millimetre of its sensor's width, less for a wider picture.
-/// `zoom`: how far out the camera goes, and in the ultra wide lens's own Source what is asked of it.
-#[derive(Clone)]
-struct Source { id: CString, front: bool, view: Option<f32>, zoom: Option<f32>, turns: u32, preview: (u32, u32), still: (u32, u32), lens: Lens }
+/// A lens as Android describes it.
+struct Source { id: CString, front: bool, turns: u32, preview: (u32, u32), still: (u32, u32), lens: Lens }
 
 struct Manager(P);
 impl Drop for Manager { fn drop(&mut self) { unsafe { ACameraManager_delete(self.0) } } }
 
 impl Manager {
-    /// The first lens on each side, the one the phone's own camera app starts with, and the ultra wide one.
+    /// The first lens on each side: the one the phone's own camera app starts with.
     fn sources(&self) -> Vec<Source> {
         let mut list = null_mut();
         if unsafe { ACameraManager_getCameraIdList(self.0, &mut list) } != 0 || list.is_null() { return vec![]; }
         let ids: Vec<CString> = unsafe { (0..(*list).count.max(0) as usize).map(|i| CStr::from_ptr(*(*list).ids.add(i)).to_owned()).collect() };
         unsafe { ACameraManager_deleteCameraIdList(list) };
-        let all: Vec<Source> = ids.into_iter().filter_map(|id| self.source(id)).collect();
-        let first = |front| all.iter().find(|s| s.front == front).cloned();
-        let back = first(false);
-        let wide = back.as_ref().and_then(|b| ultra_wide(b, &all));
-        // Only the ultra wide lens's own Source keeps a zoom.
-        [back, first(true)].into_iter().flatten().map(|s| Source { zoom: None, ..s }).chain(wide).collect()
+        let mut found: Vec<Source> = Vec::new();
+        for s in ids.into_iter().filter_map(|id| self.source(id)) { if !found.iter().any(|f| f.front == s.front) { found.push(s); } }
+        found
     }
 
     fn source(&self, id: CString) -> Option<Source> {
@@ -124,38 +116,19 @@ impl Manager {
             let turns = (orientation as u32 + 270) % 360 / 90;
             let (physical, pixels) = (entry::<f32>(m, PHYSICAL_SIZE), entry::<i32>(m, PIXELS));
             let (width, height) = four_by_three(still.0, still.1);
-            let focal = entry::<f32>(m, FOCAL_LENGTHS).first().copied();
-            let view = focal.map(|f| f / physical[0]).filter(|v| v.is_finite() && *v > 0.0);
-            let zoom = entry::<f32>(m, ZOOM_RANGE).first().copied();
             let lens = Lens {
-                front, wide: false, width, height,
+                front, width, height,
                 pixel: Some(1000.0 * physical.first()? / *pixels.first()? as f32).filter(|p| p.is_finite() && *p > 0.0),
-                focal,
+                focal: entry::<f32>(m, FOCAL_LENGTHS).first().copied(),
                 aperture: entry::<f32>(m, APERTURES).first().copied(),
                 autofocus: entry::<u8>(m, AF_MODES).iter().any(|&a| a != 0),
                 flash: !front && entry::<u8>(m, HAS_FLASH).first() == Some(&1),
             };
-            Some(Source { id, front, view, zoom, turns, preview, still, lens })
+            Some(Source { id, front, turns, preview, still, lens })
         })();
         unsafe { ACameraMetadata_free(m) };
         made
     }
-}
-
-/// iOS's 0.5x: the back camera itself where Android lets it zoom out (to 0.5, 0.6 or what the phone has), else another back lens that
-/// sees much more. A macro lens sees about as much as the first one.
-/// shortcut: a lens that Android neither zooms out to nor lists is not found; physical streams of the first camera if a phone needs them.
-fn ultra_wide(back: &Source, all: &[Source]) -> Option<Source> {
-    let mut s = match back.zoom.filter(|&z| z > 0.0 && z < 0.95) {
-        Some(z) => { let mut s = back.clone(); s.lens.focal = s.lens.focal.map(|f| f * z); s.lens.aperture = None; s }
-        None => {
-            let most = back.view? * 0.75;
-            let s = all.iter().filter(|s| !s.front && s.view.is_some_and(|v| v < most)).min_by(|a, b| a.view.partial_cmp(&b.view).unwrap())?;
-            Source { zoom: None, ..s.clone() }
-        }
-    };
-    s.lens.wide = true;
-    Some(s)
 }
 
 /// A characteristic's values, copied out; empty when the lens has none.
@@ -169,7 +142,7 @@ fn manager() -> Option<Manager> { let m = unsafe { ACameraManager_create() }; (!
 
 pub fn lenses() -> Vec<Lens> {
     let s = manager().map(|m| m.sources()).unwrap_or_default();
-    for s in &s { log(&format!("{:?}: preview {:?}, still {:?}, {} quarter turns, zoom {:?}, {:?}", s.id, s.preview, s.still, s.turns, s.zoom, s.lens)); }
+    for s in &s { log(&format!("{:?}: preview {:?}, still {:?}, {} quarter turns, {:?}", s.id, s.preview, s.still, s.turns, s.lens)); }
     s.into_iter().map(|s| s.lens).collect()
 }
 
@@ -201,13 +174,12 @@ fn asked(s: &UnixStream) -> Asked {
 /// The LED's level as iOS wants it, 0 to 255, and whether the lens beside it is open: the LED then listens to that
 /// lens's requests alone (Open::light), at any other time to CameraManager's torch.
 static LED: AtomicU8 = AtomicU8::new(0);
-/// How many of them: iOS may open one lens before it closed the other.
-static IN_SESSION: AtomicU32 = AtomicU32::new(0);
+static IN_SESSION: AtomicBool = AtomicBool::new(false);
 
 fn torch(mut s: UnixStream, src: &Source) {
     let light = |level| {
         LED.store(level, Relaxed);
-        if IN_SESSION.load(Relaxed) == 0 { crate::android::torch(&src.id.to_string_lossy(), level); }
+        if !IN_SESSION.load(Relaxed) { crate::android::torch(&src.id.to_string_lossy(), level); }
         log(&format!("torch at {level} of 255"));
     };
     let mut level = [0u8];
@@ -223,7 +195,7 @@ fn run(mut s: UnixStream) -> Option<()> {
     if device[0] == 3 { crate::encoder::run(s); return None; }
     if device[0] == 4 { crate::decoder::run(s); return None; }
     let m = manager()?;
-    let mut src = m.sources().into_iter().find(|s| match device[0] { 2 => s.lens.flash && !s.lens.wide, d => s.front == (d == 1) && s.lens.wide == (d == 5) })?;
+    let mut src = m.sources().into_iter().find(|s| if device[0] == 2 { s.lens.flash } else { s.front == (device[0] == 1) })?;
     if device[0] == 2 { torch(s, &src); return None; }
     let (mut asked_user, mut told) = (false, false);
     loop {
@@ -290,7 +262,7 @@ impl Open {
         let gone: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let context = gone as *const AtomicBool as P;
         let led = src.lens.flash.then(|| src.id.clone());
-        if led.is_some() { IN_SESSION.fetch_add(1, Relaxed); }
+        if led.is_some() { IN_SESSION.store(true, Relaxed); }
         let mut o = Open { device: null_mut(), session: null_mut(), outputs: null_mut(), preview: None, still: None, gone, led };
         // The NDK keeps the pointer to these for the device's life.
         let calls = Box::leak(Box::new(DeviceCalls { context, disconnected, error }));
@@ -298,9 +270,6 @@ impl Open {
         if r != 0 || o.device.is_null() { log(&format!("{:?} does not open: {r}", src.id)); return None; }
         o.preview = Some(Stream::new(o.device, src.preview, 1)?);
         if src.still != src.preview { o.still = Some(Stream::new(o.device, src.still, 2)?); }
-        if let Some(z) = src.zoom {
-            for s in o.preview.iter().chain(&o.still) { let r = unsafe { ACaptureRequest_setEntry_float(s.request, ZOOM, 1, &z) }; if r != 0 { log(&format!("no zoom to {z}: {r}")); } }
-        }
         let calls = SessionCalls { context: null_mut(), closed: None, ready: None, active: None };
         let r = unsafe {
             let mut r = ACaptureSessionOutputContainer_create(&mut o.outputs);
@@ -362,9 +331,9 @@ impl Drop for Open {
             if !self.outputs.is_null() { ACaptureSessionOutputContainer_free(self.outputs); }
         }
         if let Some(id) = &self.led {
-            let last = IN_SESSION.fetch_sub(1, Relaxed) == 1;
+            IN_SESSION.store(false, Relaxed);
             let level = LED.load(Relaxed);
-            if last && level != 0 { crate::android::torch(&id.to_string_lossy(), level); }
+            if level != 0 { crate::android::torch(&id.to_string_lossy(), level); }
         }
     }
 }

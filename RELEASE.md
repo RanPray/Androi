@@ -28,7 +28,6 @@
 - **Androi Store.** An app inside iOS that finds and installs IPAs. It has a search, follows iOS's language, and takes a server of your own.
 - **Live Photos** in iOS's Camera, with their three seconds of film.
 - **Remove iOS** in *Settings › Firmware* deletes an iOS that is already prepared, with its apps, photos and settings, and frees its space. Choose the version first, and stop iOS. *Remove firmware* still deletes only the downloaded file.
-- **0.5× in iOS 27.3's Camera**, on phones that have an ultra wide lens. iOS always writes 0.5, also when your phone calls it 0.6. \*
 - **Navigation page** in *Settings*: choose how high iOS's home bar sits and see it before you start iOS (#17, asked for by @easyvpn848-star).
 - **iOS's brightness slider works on iOS 27.3.** It sets the brightness of iOS's window. On iOS 18.7.2 it is off.
 - **Frame generation** on Adreno GPUs, off at first. It draws pictures between the real ones. The edges can flicker, and a phone that is already busy gets slower.

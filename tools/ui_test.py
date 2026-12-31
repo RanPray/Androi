@@ -509,7 +509,7 @@ class Body:
 
 
 class Lenses:
-    """The app's end of iOS's cameras (rust/src/camera.rs). Orange (back), blue (front) or green (ultra wide), a dark band along the
+    """The app's end of iOS's cameras (rust/src/camera.rs). Orange (back) or blue (front), a dark band along the
     sensor's top, and a white bar that runs to the right."""
 
     def __init__(self):
@@ -535,10 +535,9 @@ class Lenses:
         if which == b"\4":
             return self.decoder(c)
         front = which == b"\1"
-        wide = which == b"\5"
-        me = {"lens": "front" if front else "wide" if wide else "back", "frames": 0, "stills": 0}
+        me = {"lens": "front" if front else "back", "frames": 0, "stills": 0}
         self.seen.append(me)
-        colour = bytes((160, 100) if front else (90, 80) if wide else (80, 180)) * (w // 2) * (h // 2)
+        colour = bytes((160, 100) if front else (80, 180)) * (w // 2) * (h // 2)
         bars = (bytes([110]) * (w - 200) + bytes([235]) * 200) * 2
         try:
             c.sendall(struct.pack("<4I", w, h, w, h))

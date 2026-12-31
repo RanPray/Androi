@@ -9,8 +9,6 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lens {
     pub front: bool,
-    /// The ultra wide one on the back, iOS's 0.5x.
-    pub wide: bool,
     pub width: u32,
     pub height: u32,
     /// Micrometres a pixel, millimetres, f-number.
@@ -76,11 +74,7 @@ fn dict<const N: usize>(d: [(&str, Value); N]) -> Value { Value::Dictionary(d.in
 fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
     let mut all = apple.into_dictionary()?;
     let (mut devices, mut seen) = (Vec::new(), false);
-    let apples = all.remove("AVCaptureDevices")?.into_array()?;
-    let presets = |d: &Dictionary| d.get("MultiStream")?.as_dictionary()?.get("AVCaptureSessionPresets")?.as_dictionary().filter(|p| !p.is_empty()).cloned();
-    // The ultra wide lens may have none of its own: it takes the back camera's, as in iDroid's camera.go.
-    let backs = apples.iter().filter_map(Value::as_dictionary).find(|d| d.get("uniqueName").and_then(Value::as_string) == Some("Back Camera")).and_then(presets);
-    for d in apples {
+    for d in all.remove("AVCaptureDevices")?.into_array()? {
         let Some(mut d) = d.into_dictionary() else { continue };
         if d.get("mediaType").and_then(Value::as_string) == Some("soun") {
             // androaudio's microphone has one channel.
@@ -88,11 +82,10 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
             devices.push(Value::Dictionary(d));
             continue;
         }
-        // iOS 18 is an iPhone XR, which has no ultra wide lens.
-        let (front, wide) = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => (false, false), Some("Back Ultra Wide Camera") => (false, true), Some("Front Camera") => (true, false), _ => continue };
-        let Some(lens) = lenses.iter().find(|l| l.front == front && l.wide == wide) else { continue };
-        let Some(presets) = presets(&d).or_else(|| backs.clone().filter(|_| wide)) else { if wide { continue } else { return None } };
+        let front = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => false, Some("Front Camera") => true, _ => continue };
+        let Some(lens) = lenses.iter().find(|l| l.front == front) else { continue };
         seen = true;
+        let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
         d.insert("MultiStream".into(), stream(lens, presets));
         // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
         for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
@@ -101,7 +94,7 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
         }
         plain(&mut d);
         d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
-        d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else if wide { "PortTypeBackSuperWide" } else { "PortTypeBack" }.into());
+        d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else { "PortTypeBack" }.into());
         d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
             .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
         devices.push(Value::Dictionary(d));
@@ -179,10 +172,10 @@ pub fn four_by_three(w: u32, h: u32) -> (u32, u32) {
     if w * 3 > h * 4 { (h * 4 / 3 & !1, h) } else { (w, w * 3 / 4 & !1) }
 }
 
-/// The phone's lenses. On a desktop (and in the UI test) three of them, 1920x1440.
+/// The phone's lenses. On a desktop (and in the UI test) two of them, 1920x1440.
 #[cfg(not(target_os = "android"))]
 pub fn lenses() -> Vec<Lens> {
-    [(false, false), (true, false), (false, true)].into_iter().map(|(front, wide)| Lens { front, wide, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(if wide { 2.1 } else { 4.25 }), aperture: Some(1.8), autofocus: !front, flash: !front }).collect()
+    [false, true].map(|front| Lens { front, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(4.25), aperture: Some(1.8), autofocus: !front, flash: !front }).into()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -246,12 +239,6 @@ mod tests {
         let live = |f: &str| m["AVCaptureDeviceFormats"].as_dictionary().unwrap()[f].as_dictionary().unwrap().contains_key("IrisSupported");
         assert_eq!([live("1920x1440"), live("720p30")], [true, false]);
         assert_eq!(m["FigCaptureStreamFormats"].as_dictionary().unwrap().len(), 1);
-        let of = |apple: Value, k: &str| profile(apple, &lenses()).unwrap().into_dictionary().unwrap()["AVCaptureDevices"].as_array().unwrap().iter()
-            .map(|d| d.as_dictionary().unwrap().get(k).and_then(Value::as_string).unwrap_or("").to_owned()).collect::<Vec<_>>();
-        assert_eq!(of(apple.clone(), "uniqueName"), ["Back Camera", "Front Camera", "Microphone"]);
-        let ios27 = dict([("AVCaptureDevices", Value::Array([device("Back Camera"), dict([("uniqueName", "Back Ultra Wide Camera".into())]), device("Front Camera"), microphone(true)].into()))]);
-        assert_eq!(of(ios27.clone(), "uniqueName"), ["Back Camera", "Back Ultra Wide Camera", "Front Camera", "Microphone"]);
-        assert_eq!(of(ios27, "AndroiPortType"), ["PortTypeBack", "PortTypeBackSuperWide", "PortTypeFront", ""]);
         assert_eq!(profile(apple, &[]), None);
     }
 

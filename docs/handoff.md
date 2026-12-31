@@ -304,13 +304,10 @@ Photos as MP4, and Camera's own video still records and plays. No phone has trie
 **Live Photos**: `IrisSupported` in the photo formats, and hooks in `AndroiCamera.m` that keep the pictures before the shutter
 uncompressed, because Apple's JPEG hardware is missing. In CI: a JPG and a MOV of 3 s, and Photos shows LIVE.
 
-**The ultra wide lens, iOS's 0.5x** (Dec 31, asked by the owner; no phone has tried it): iOS always writes 0.5, whether the phone says 0.5 or 0.6
-(`superWideDisplayZoomFactor` is a constant). `phone_camera.rs`, `ultra_wide`: the back camera itself where Android lets it zoom out below 0.95
-(`ZOOM_RATIO_RANGE`, asked with `ZOOM_RATIO`; after iDroid's `CameraLink.java`), else another back lens whose view is a third wider; a phone whose
-Android shows neither has no 0.5x. It is a third lens for iOS: "Back Ultra Wide Camera" with `PortTypeBackSuperWide` in the capture profile,
-`/dev/androi-camera-wide` in androk (byte 5). iOS 27 only: iOS 18 thinks it is an iPhone XR, which has no such lens. With the lens in its profile
-and the XR's row of AVFCapture's table (`_AVGestaltGetDeviceFeatures`, words 0x1e7b0e7d8 and 0x1e7b0e7f8) changed, Camera still showed no 0.5x; the owner
-said to leave it. Where it stopped: `-[CAMCaptureCapabilities zoomControlSupported]`.
+**The ultra wide lens, iOS's 0.5x**: for 0.5, taken out again on Dec 31 as it did not show on the owner's phone nor in CI. The code is in 5084d4e: Android's
+back camera zoomed out or another back lens (`phone_camera.rs`, `ultra_wide`), `/dev/androi-camera-wide`, "Back Ultra Wide Camera" in the profile. iOS always
+writes 0.5, also for a phone's 0.6. iOS 18 as an iPhone XR stopped at `-[CAMCaptureCapabilities zoomControlSupported]`. For iOS 27 look at `zoom-code.txt` of
+`ios27.yml` first. What stayed: Camera on iOS 27 is to start at 1x, not 2x (`cache.rs`).
 
 **Camera** (`androcam/`, `androk/src/camera.rs`, `rust/src/camera.rs`, `phone_camera.rs`): CMCapture looks for the IOKit
 classes AppleH16CamIn, H13, H10, H9, H6 and loads the plug-in of the first one that exists. `H10ISP.mediacapture` is in
