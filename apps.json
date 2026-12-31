@@ -3,6 +3,159 @@
   "identifier": "com.androi.store.server",
   "apps": [
     {
+      "name": "VLC",
+      "bundleIdentifier": "org.videolan.vlc-ios",
+      "developerName": "VideoLAN",
+      "subtitle": "Plays nearly every video and song",
+      "localizedDescription": "The player that opens almost any file: videos, music, subtitles, and streams from your network.\n\nLicense: GPL-2.0 or MPL-2.0\nhttps://www.videolan.org/vlc/",
+      "iconURL": "https://www.videolan.org/images/largeVLC.png",
+      "versions": [
+        {
+          "version": "3.6.4",
+          "size": 91516398,
+          "downloadURL": "https://download.videolan.org/pub/videolan/vlc-iOS/3.6.4/VLC-iOS.ipa",
+          "minOSVersion": "9.0"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Putar hampir semua video dan lagu"
+        }
+      }
+    },
+    {
+      "name": "Namida",
+      "bundleIdentifier": "com.msob7y.namida",
+      "developerName": "namidaco",
+      "subtitle": "Music and video player",
+      "localizedDescription": "A music and video player with colours taken from each cover, lyrics, queues and statistics. This is a test version of its maker.\n\nIts source can be read; its own license applies.\nhttps://github.com/namidaco/namida",
+      "iconURL": "https://raw.githubusercontent.com/namidaco/namida/main/assets/namida_icon.png",
+      "versions": [
+        {
+          "version": "9.0.0",
+          "size": 88690653,
+          "downloadURL": "https://github.com/namidaco/namida-snapshots/releases/download/9.0.0-beta%2B261228186/Namida-v9.0.0-beta-ios.ipa",
+          "minOSVersion": "15.0"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Pemutar musik dan video"
+        }
+      }
+    },
+    {
+      "name": "DevilutionX",
+      "bundleIdentifier": "com.diasurgical.devilutionx",
+      "developerName": "diasurgical",
+      "subtitle": "Diablo and Hellfire, playable today",
+      "localizedDescription": "A port of Diablo and Hellfire. Bring DIABDAT.MPQ from your own copy of the game.\n\nIts source can be read; Sustainable Use License.\nhttps://github.com/diasurgical/DevilutionX",
+      "iconURL": "https://raw.githubusercontent.com/diasurgical/DevilutionX/HEAD/Packaging/resources/icon.png",
+      "versions": [
+        {
+          "version": "1.5.5",
+          "size": 8603944,
+          "downloadURL": "https://github.com/diasurgical/DevilutionX/releases/download/1.5.5/devilutionx-ios.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Diablo dan Hellfire, bisa dimainin lagi"
+        }
+      }
+    },
+    {
+      "name": "SameBoy",
+      "bundleIdentifier": "com.github.liji32.sameboy.ios",
+      "developerName": "Lior Halphon",
+      "subtitle": "An exact Game Boy emulator",
+      "localizedDescription": "A very exact emulator of the Game Boy and Game Boy Color. Bring your own games.\n\nThe core is open source (Expat); the iOS app has its own license.\nhttps://sameboy.github.io",
+      "versions": [
+        {
+          "version": "1.0.5",
+          "size": 3179164,
+          "downloadURL": "https://github.com/LIJI32/SameBoy/releases/download/v1.0.5/sameboy_ios_v1.0.5.ipa"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Emulator Game Boy yang akurat"
+        }
+      }
+    },
+    {
+      "name": "Play!",
+      "bundleIdentifier": "com.virtualapplications.play",
+      "developerName": "Jean-Philip Desjardins",
+      "subtitle": "A PlayStation 2 emulator",
+      "localizedDescription": "An emulator of the PlayStation 2 that needs no BIOS file. It is slow without JIT. Bring your own games.\n\nOpen source.\nhttps://purei.org",
+      "iconURL": "https://i.imgur.com/NOi1cdl.png",
+      "screenshotURLs": [
+        "https://user-images.githubusercontent.com/64176728/209461585-74b856e0-ae30-41be-91ce-d3eb262be260.png"
+      ],
+      "versions": [
+        {
+          "version": "0.70",
+          "size": 3588044,
+          "downloadURL": "https://purei.org/downloads/play/stable/0.70/Play.ipa",
+          "minOSVersion": "12.2"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Emulator PlayStation 2"
+        }
+      }
+    },
+    {
+      "name": "Ready",
+      "bundleIdentifier": "at.spiderlab.c64",
+      "developerName": "T-Pau",
+      "subtitle": "Commodore 64 and other home computers",
+      "localizedDescription": "An emulator of the home computers of the 1980s: Commodore 64, VIC-20, Plus/4, ZX Spectrum and more.\n\nOpen source.\nhttps://github.com/T-Pau/Ready",
+      "iconURL": "https://i.imgur.com/S9WS2C2.png",
+      "screenshotURLs": [
+        "https://i.imgur.com/CN3fR34.png",
+        "https://i.imgur.com/q8ueM8W.png",
+        "https://i.imgur.com/2EHk0Wp.png",
+        "https://i.imgur.com/F3bXlmW.png"
+      ],
+      "versions": [
+        {
+          "version": "1.6.1",
+          "size": 73079686,
+          "downloadURL": "https://github.com/T-Pau/Ready/releases/download/release-1.6.1/Ready-1.6.1.ipa",
+          "minOSVersion": "13.4"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Commodore 64 dan komputer jadul lain"
+        }
+      }
+    },
+    {
+      "name": "Gopeed",
+      "bundleIdentifier": "com.gopeed.gopeed",
+      "developerName": "GopeedLab",
+      "subtitle": "A fast download manager",
+      "localizedDescription": "Downloads files in several parts at once.\n\nOpen source.\nhttps://gopeed.com",
+      "iconURL": "https://raw.githubusercontent.com/GopeedLab/gopeed/HEAD/ui/flutter/assets/icon/icon_1024.png",
+      "versions": [
+        {
+          "version": "1.8.3",
+          "size": 41366501,
+          "downloadURL": "https://github.com/GopeedLab/gopeed/releases/download/v1.8.3/Gopeed-v1.8.3-ios.ipa",
+          "minOSVersion": "12.0"
+        }
+      ],
+      "translations": {
+        "id": {
+          "subtitle": "Pengelola unduhan yang cepat"
+        }
+      }
+    },
+    {
       "name": "RetroArch",
       "bundleIdentifier": "com.libretro.RetroArchiOS11",
       "developerName": "libretro",
@@ -275,281 +428,6 @@
           "subtitle": "iOS 4 dalam satu app"
         }
       }
-    },
-    {
-      "name": "Strudel",
-      "bundleIdentifier": "cc.strudel",
-      "developerName": "TidalCycles",
-      "subtitle": "Write music with code",
-      "websiteURL": "https://strudel.cc/",
-      "iconURL": "https://strudel.cc/icons/apple-icon-180.png",
-      "license": "AGPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Bikin musik pakai kode"
-        }
-      }
-    },
-    {
-      "name": "BeepBox",
-      "bundleIdentifier": "co.beepbox",
-      "developerName": "John Nesky",
-      "subtitle": "Sketch chiptune melodies",
-      "websiteURL": "https://www.beepbox.co/",
-      "iconURL": "https://www.beepbox.co/apple-touch-icon.png",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Bikin melodi ala game retro"
-        }
-      }
-    },
-    {
-      "name": "openDAW",
-      "bundleIdentifier": "studio.opendaw",
-      "developerName": "André Michelle",
-      "subtitle": "A music studio in the browser",
-      "websiteURL": "https://opendaw.studio/",
-      "iconURL": "https://opendaw.studio/images/studio-meta.jpg",
-      "license": "AGPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Studio musik di browser"
-        }
-      }
-    },
-    {
-      "name": "Signal",
-      "bundleIdentifier": "app.signalmidi",
-      "developerName": "ryohey",
-      "subtitle": "Edit MIDI songs",
-      "websiteURL": "https://signalmidi.app/",
-      "iconURL": "https://cdn.jsdelivr.net/gh/RanPray/Androi@androi-store/images/signal.png",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Edit lagu MIDI"
-        }
-      }
-    },
-    {
-      "name": "AudioMass",
-      "bundleIdentifier": "co.audiomass",
-      "developerName": "Pantelis Kalogiros",
-      "subtitle": "Cut and polish recordings",
-      "websiteURL": "https://audiomass.co/",
-      "iconURL": "https://audiomass.co/icon-app.png",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Potong dan rapikan rekaman"
-        }
-      }
-    },
-    {
-      "name": "Chrome Music Lab",
-      "bundleIdentifier": "com.chromeexperiments.musiclab",
-      "developerName": "Google Creative Lab",
-      "subtitle": "Learn music by playing with it",
-      "websiteURL": "https://musiclab.chromeexperiments.com/",
-      "iconURL": "https://musiclab.chromeexperiments.com/static/share.jpg",
-      "license": "Apache-2.0",
-      "translations": {
-        "id": {
-          "subtitle": "Belajar musik sambil main"
-        }
-      }
-    },
-    {
-      "name": "Tux Racer",
-      "bundleIdentifier": "io.itch.0x00eb.tux-racer",
-      "developerName": "0x00EB, on itch.io",
-      "subtitle": "Slide down the ice with Tux",
-      "websiteURL": "https://0x00eb.itch.io/tux-racer",
-      "license": "GPL-2.0",
-      "translations": {
-        "id": {
-          "subtitle": "Meluncur di es bareng Tux"
-        }
-      }
-    },
-    {
-      "name": "OpenFront",
-      "bundleIdentifier": "io.openfront",
-      "developerName": "OpenFront",
-      "subtitle": "Conquer the map against others",
-      "websiteURL": "https://openfront.io/",
-      "iconURL": "https://cdn.ofedge.io/game_assets/_assets/icons/icon512_maskable.9e0b85e73f33.png",
-      "license": "AGPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Rebut peta lawan pemain lain"
-        }
-      }
-    },
-    {
-      "name": "A Dark Room",
-      "bundleIdentifier": "com.doublespeakgames.adarkroom",
-      "developerName": "Doublespeak Games",
-      "subtitle": "An adventure made of text",
-      "websiteURL": "https://adarkroom.doublespeakgames.com/",
-      "iconURL": "https://adarkroom.doublespeakgames.com/img/adr.png",
-      "license": "MPL-2.0",
-      "translations": {
-        "id": {
-          "subtitle": "Petualangan dari teks"
-        }
-      }
-    },
-    {
-      "name": "shapez",
-      "bundleIdentifier": "io.shapez",
-      "developerName": "tobspr Games",
-      "subtitle": "Build a factory of shapes (demo)",
-      "websiteURL": "https://shapez.io/",
-      "iconURL": "https://shapez.io/og_thumb.png",
-      "license": "GPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Bangun pabrik bentuk (demo)"
-        }
-      }
-    },
-    {
-      "name": "Lichess",
-      "bundleIdentifier": "org.lichess",
-      "developerName": "Lichess",
-      "subtitle": "Free chess, without ads",
-      "websiteURL": "https://lichess.org/",
-      "iconURL": "https://lichess1.org/assets/logo/lichess-favicon-256.png",
-      "license": "AGPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Catur gratis tanpa iklan"
-        }
-      }
-    },
-    {
-      "name": "Sandspiel",
-      "bundleIdentifier": "club.sandspiel",
-      "developerName": "Max Bittker",
-      "subtitle": "Play with falling sand",
-      "websiteURL": "https://sandspiel.club/",
-      "iconURL": "https://sandspiel.club/assets/apple-touch-icon.png",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Main pasir jatuh"
-        }
-      }
-    },
-    {
-      "name": "Monkeytype",
-      "bundleIdentifier": "com.monkeytype",
-      "developerName": "Monkeytype",
-      "subtitle": "How fast can you type?",
-      "websiteURL": "https://monkeytype.com/",
-      "iconURL": "https://monkeytype.com/images/favicon/apple-touch-icon.png",
-      "license": "GPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Seberapa cepat kamu ngetik?"
-        }
-      }
-    },
-    {
-      "name": "Bitsy",
-      "bundleIdentifier": "org.bitsy",
-      "developerName": "Bitsy authors",
-      "subtitle": "Make small games of your own",
-      "websiteURL": "https://make.bitsy.org/",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Bikin game kecil sendiri"
-        }
-      }
-    },
-    {
-      "name": "Decker",
-      "bundleIdentifier": "com.beyondloom.decker",
-      "developerName": "John Earnest",
-      "subtitle": "Make cards, pictures and sounds",
-      "websiteURL": "https://beyondloom.com/decker/index.html",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Bikin kartu, gambar, dan suara"
-        }
-      }
-    },
-    {
-      "name": "Piskel",
-      "bundleIdentifier": "com.piskelapp",
-      "developerName": "Piskel",
-      "subtitle": "Draw and animate pixel art",
-      "websiteURL": "https://www.piskelapp.com/",
-      "iconURL": "https://www.piskelapp.com/assets/favicon.png",
-      "license": "Apache-2.0",
-      "translations": {
-        "id": {
-          "subtitle": "Gambar dan animasikan pixel art"
-        }
-      }
-    },
-    {
-      "name": "Excalidraw",
-      "bundleIdentifier": "com.excalidraw",
-      "developerName": "Excalidraw",
-      "subtitle": "A whiteboard with a hand-drawn look",
-      "websiteURL": "https://excalidraw.com/",
-      "iconURL": "https://excalidraw.com/apple-touch-icon.png",
-      "license": "MIT",
-      "translations": {
-        "id": {
-          "subtitle": "Papan tulis bergaya coretan tangan"
-        }
-      }
-    },
-    {
-      "name": "Squoosh",
-      "bundleIdentifier": "app.squoosh",
-      "developerName": "Google Chrome Labs",
-      "subtitle": "Make pictures smaller",
-      "websiteURL": "https://squoosh.app/",
-      "iconURL": "https://squoosh.app/c/icon-large-maskable-c2078ced.png",
-      "license": "Apache-2.0",
-      "translations": {
-        "id": {
-          "subtitle": "Kecilkan ukuran gambar"
-        }
-      }
-    },
-    {
-      "name": "PairDrop",
-      "bundleIdentifier": "net.pairdrop",
-      "developerName": "schlagmichdoch",
-      "subtitle": "Send files to devices near you",
-      "websiteURL": "https://pairdrop.net/",
-      "iconURL": "https://pairdrop.net/images/apple-touch-icon.png",
-      "license": "GPL-3.0",
-      "translations": {
-        "id": {
-          "subtitle": "Kirim file ke perangkat terdekat"
-        }
-      }
-    },
-    {
-      "name": "itch.io: open-source games",
-      "bundleIdentifier": "io.itch.code-mit",
-      "developerName": "itch.io",
-      "subtitle": "Thousands to play in Safari",
-      "websiteURL": "https://itch.io/games/code-mit/free/html5",
-      "translations": {
-        "id": {
-          "subtitle": "Ribuan game, main langsung di Safari"
-        }
-      }
     }
   ],
   "news": [
@@ -568,15 +446,16 @@
       }
     },
     {
-      "title": "Your code is the band",
-      "caption": "Type a line in Strudel and hear it at once. Change it while it plays.",
+      "title": "Diablo in your pocket",
+      "caption": "DevilutionX brings the 1996 classic back. Bring the file of your own copy.",
       "date": "2026-12-31",
-      "tintColor": "14213D",
-      "url": "https://strudel.cc/",
+      "tintColor": "3A0D0D",
+      "imageURL": "https://raw.githubusercontent.com/diasurgical/DevilutionX/HEAD/Packaging/resources/hellfire.png",
+      "appID": "com.diasurgical.devilutionx",
       "translations": {
         "id": {
-          "title": "Kodemu jadi band-nya",
-          "caption": "Ketik satu baris di Strudel, langsung bunyi. Ubah sambil lagunya jalan."
+          "title": "Diablo di kantong",
+          "caption": "DevilutionX hidupin lagi game klasik 1996. File game-nya bawa sendiri."
         }
       }
     },
@@ -595,29 +474,30 @@
       }
     },
     {
-      "title": "Down the ice with Tux",
-      "caption": "Tux Racer is back, in the browser and with touch controls. Free on itch.io.",
+      "title": "The cone plays it all",
+      "caption": "VLC opens nearly any video or song you give it. No account, no ads.",
       "date": "2026-12-31",
-      "tintColor": "1D5C7A",
-      "url": "https://0x00eb.itch.io/tux-racer",
+      "tintColor": "8A4B08",
+      "imageURL": "https://www.videolan.org/images/largeVLC.png",
+      "appID": "org.videolan.vlc-ios",
       "translations": {
         "id": {
-          "title": "Meluncur bareng Tux",
-          "caption": "Tux Racer balik lagi, main di browser pakai sentuhan. Gratis di itch.io."
+          "title": "Si kerucut bisa semuanya",
+          "caption": "VLC buka hampir semua video dan lagu. Tanpa akun, tanpa iklan."
         }
       }
     },
     {
-      "title": "One map, many players",
-      "caption": "Grow your land, make friends, then break the pact. OpenFront starts in seconds.",
+      "title": "Namida",
+      "caption": "Every cover gives the player its colour. Lyrics, queues and statistics come along.",
       "date": "2026-12-31",
-      "tintColor": "7A3E1D",
-      "imageURL": "https://cdn.ofedge.io/game_assets/_assets/images/KeyArt.685e710f0d1c.jpg",
-      "url": "https://openfront.io/",
+      "tintColor": "4B3A73",
+      "imageURL": "https://raw.githubusercontent.com/namidaco/namida/main/assets/namida_icon.png",
+      "appID": "com.msob7y.namida",
       "translations": {
         "id": {
-          "title": "Satu peta, banyak pemain",
-          "caption": "Luaskan wilayah, cari sekutu, lalu khianati. OpenFront mulai dalam hitungan detik."
+          "title": "Namida",
+          "caption": "Warna pemutar ngikutin sampul lagunya. Ada lirik, antrean, dan statistik."
         }
       }
     },
@@ -636,29 +516,44 @@
       }
     },
     {
-      "title": "Make a tune in a minute",
-      "caption": "BeepBox needs no account. The whole song fits into its link.",
+      "title": "Old iPhone games are back",
+      "caption": "Applesauce runs the 32-bit games that iOS left behind. Bring your own.",
       "date": "2026-12-31",
-      "tintColor": "393E46",
-      "url": "https://www.beepbox.co/",
+      "tintColor": "5C1F1F",
+      "imageURL": "https://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/apps/Applesauce/images/library-games.webp",
+      "appID": "io.github.johnny901901901.applesauce",
       "translations": {
         "id": {
-          "title": "Bikin lagu dalam semenit",
-          "caption": "BeepBox ga perlu akun. Satu lagu muat di dalam tautannya."
+          "title": "Game iPhone jadul balik lagi",
+          "caption": "Applesauce jalanin game 32-bit yang ditinggal iOS. Game-nya bawa sendiri."
         }
       }
     },
     {
-      "title": "A studio without installing",
-      "caption": "openDAW brings tracks, instruments and effects to the browser.",
+      "title": "A phone inside your phone",
+      "caption": "ePhone starts old phones, from the first iPhone systems to Windows Phone.",
       "date": "2026-12-31",
-      "tintColor": "222831",
-      "imageURL": "https://opendaw.studio/images/studio-meta.jpg",
-      "url": "https://opendaw.studio/",
+      "tintColor": "1F3A5F",
+      "imageURL": "https://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/apps/ePhone/icon.webp",
+      "appID": "com.ephone.app",
       "translations": {
         "id": {
-          "title": "Studio tanpa pasang apa pun",
-          "caption": "openDAW bawa trek, instrumen, dan efek ke browser."
+          "title": "HP di dalam HP",
+          "caption": "ePhone nyalain HP lama, dari iPhone OS awal sampai Windows Phone."
+        }
+      }
+    },
+    {
+      "title": "Musly",
+      "caption": "Your Navidrome or Subsonic library in a player that feels like Apple Music.",
+      "date": "2026-12-31",
+      "tintColor": "6B1030",
+      "imageURL": "https://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/apps/Musly/images/home.webp",
+      "appID": "com.dddevid.musly",
+      "translations": {
+        "id": {
+          "title": "Musly",
+          "caption": "Koleksi Navidrome atau Subsonic kamu, di pemutar yang rasanya kayak Apple Music."
         }
       }
     },
@@ -677,28 +572,16 @@
       }
     },
     {
-      "title": "The fire is dead",
-      "caption": "A Dark Room begins with one button. Do not read about it, play it.",
+      "title": "1982 is calling",
+      "caption": "Ready turns the phone into a Commodore 64 or a ZX Spectrum.",
       "date": "2026-12-31",
-      "tintColor": "111111",
-      "url": "https://adarkroom.doublespeakgames.com/",
+      "tintColor": "2F3E8F",
+      "imageURL": "https://i.imgur.com/CN3fR34.png",
+      "appID": "at.spiderlab.c64",
       "translations": {
         "id": {
-          "title": "Apinya sudah padam",
-          "caption": "A Dark Room mulai dari satu tombol. Jangan baca bocorannya, langsung main."
-        }
-      }
-    },
-    {
-      "title": "Thousands of open games",
-      "caption": "itch.io has a shelf of free games with open code. They run in Safari.",
-      "date": "2026-12-31",
-      "tintColor": "8C2F39",
-      "url": "https://itch.io/games/code-mit/free/html5",
-      "translations": {
-        "id": {
-          "title": "Ribuan game terbuka",
-          "caption": "itch.io punya rak game gratis yang kodenya terbuka. Main langsung di Safari."
+          "title": "Tahun 1982 manggil",
+          "caption": "Ready bikin HP jadi Commodore 64 atau ZX Spectrum."
         }
       }
     },
