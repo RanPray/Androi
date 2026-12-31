@@ -32,7 +32,7 @@ static NSArray* only(NSString* server) {
     @"com.miguel.psx3ios", @"com.mafty.dukex", @"dev.linuxrunner.app", @"com.lollipopkit.toolbox", @"com.ishtiaqsyed.StatsForIOS", @"com.wm0104.RepoPocket",
     @"MikeMichael225.qBitControl", @"com.aigch.OpenParsec", @"io.nekohasekai.screensharing", @"com.twindesk.ios", @"com.jeetraj.tdrive",
     @"com.g8row.photosbackup", @"com.iky.dsmgr", @"org.zhaohe.MiniWatts", @"com.silverphase.editor", @"com.utmapp.UTM", @"com.xitrix.iTorrent2",
-    @"me.oatmealdome.DolphiniOS-njb-patreon-beta"
+    @"me.oatmealdome.DolphiniOS-njb-patreon-beta", @"io.github.johnny901901901.applesauce"
   ];
 }
 
@@ -217,6 +217,17 @@ static Store* store;
     NSArray* only_these = only(s[@"url"]);
     NSString* ios = [[UIDevice currentDevice] systemVersion];
     for (id a in list(all, @"apps")) {
+      NSString *site = text(a, @"websiteURL"), *called = text(a, @"name");
+      if (!only_these && web(site) && called && !text(a, @"downloadURL") && ![list(a, @"versions") count]) {  // an app for Safari
+        NSMutableDictionary* page = [NSMutableDictionary dictionary];
+        page[@"name"] = called;
+        page[@"site"] = page[@"url"] = page[@"id"] = site;
+        page[@"by"] = text(a, @"developerName") ?: name;
+        page[@"short"] = said(a, @"subtitle") ?: page[@"by"];
+        if (web(text(a, @"iconURL"))) page[@"icon"] = text(a, @"iconURL");
+        [apps addObject:page];
+        continue;
+      }
       id v = nil;  // the newest that runs on this iOS; the newest stands first
       for (id one in [list(a, @"versions") count] ? list(a, @"versions") : @[ a ]) {
         NSString* min = text(one, @"minOSVersion");
@@ -260,7 +271,7 @@ static Store* store;
     NSMutableArray* news = [NSMutableArray array];
     for (id n in list(all, @"news")) {
       NSString *title = said(n, @"title"), *image = text(n, @"imageURL"), *link = text(n, @"url");
-      if (!title || [news count] == 4 || (only_these && ![only_these containsObject:text(n, @"appID") ?: @""])) continue;
+      if (!title || [news count] == 16 || (only_these && ![only_these containsObject:text(n, @"appID") ?: @""])) continue;
       NSMutableDictionary* story = [NSMutableDictionary dictionary];
       story[@"title"] = title;
       story[@"small"] = name;
