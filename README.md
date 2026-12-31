@@ -25,16 +25,6 @@
 </p>
 <p align="center"><sub>iOS 27.3 on a Poco F7. Both pictures are screenshots from the phone.</sub></p>
 
-## New in 0.4
-
-- **MediaTek phones with a Mali GPU**, such as the Helio G99, draw iOS with the GPU: Androi brings the PanVK driver.
-- **iOS 27.3 starts on more phones**: older processors, and those without pointer authentication.
-- **Animated wallpapers** (`.tendies`), found and applied in Androi's Settings.
-- **Sileo on iOS 27.3**, Safari on older processors, no more frozen picture after a few screen locks.
-- **Raise the home bar**: iOS's swipe up no longer meets Samsung's.
-
-Coming from 0.3? Install 0.4 over it: iOS, your apps and settings stay. All of it is in the [release notes](RELEASE.md).
-
 ## What Androi is
 
 Androi is an Android app that runs iOS. You install the APK, give it Apple's firmware file, and iOS
@@ -92,7 +82,7 @@ Helio G99. Other phones can differ: see [Chips](#chips).
 | ✅ | **Sileo and tweaks** | With the rootless bootstrap and ElleKit |
 | ✅ | **Files** | With new folders |
 | ✅ | **Languages** | Androi in 15, iOS in 39. Both follow the phone's, or your choice in Settings |
-| 🟡 | **Videos in imported apps** | Most play. The YouTube app loads forever in 0.4 (its website in Safari plays); fixed for the next version |
+| 🟡 | **Videos in imported apps** | Most play, the YouTube app too |
 | 🟡 | **Vibration, motion sensors, turning the screen** | New, little tested on phones |
 | 🟡 | **The power button** as iOS's side button | New |
 | ⬜ | **Bluetooth, calls, SMS** | Missing |
@@ -188,7 +178,7 @@ More: [androk](docs/androk.md) · [Firmware](docs/firmware.md) · [Roadmap](docs
 
 | | |
 | --- | --- |
-| [Release notes](RELEASE.md) | Version 0.4: new, fixed, known issues |
+| [Release notes](RELEASE.md) | What is new, what is fixed, known issues |
 | [Install](docs/install.md) | The APK, the setup, the firmware, the first start |
 | [Phones](docs/phones.md) | Which Android phones can run iOS, by chip and RAM |
 | [Firmware](docs/firmware.md) | The iOS IPSW files: download, check, decryption, unpacking |
