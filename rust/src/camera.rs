@@ -9,6 +9,8 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lens {
     pub front: bool,
+    /// The ultra wide one on the back, iOS's 0.5x.
+    pub wide: bool,
     pub width: u32,
     pub height: u32,
     /// Micrometres a pixel, millimetres, f-number.
@@ -83,21 +85,25 @@ fn profile(apple: Value, lenses: &[Lens]) -> Option<Value> {
             continue;
         }
         let front = match d.get("uniqueName").and_then(Value::as_string) { Some("Back Camera") => false, Some("Front Camera") => true, _ => continue };
-        let Some(lens) = lenses.iter().find(|l| l.front == front) else { continue };
-        seen = true;
-        let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
-        d.insert("MultiStream".into(), stream(lens, presets));
-        // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
-        for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
-        if d.contains_key("hasAutoFocus") {
-            for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
+        // The iPhone XR has no ultra wide lens: here it is another back lens, under the name iOS knows it by.
+        for lens in lenses.iter().filter(|l| l.front == front) {
+            let mut d = d.clone();
+            if lens.wide { d.insert("uniqueName".into(), "Back Ultra Wide Camera".into()); }
+            seen = true;
+            let presets = d.remove("MultiStream")?.into_dictionary()?.remove("AVCaptureSessionPresets")?.into_dictionary()?;
+            d.insert("MultiStream".into(), stream(lens, presets));
+            // shortcut: no flash with a photo, whose metering iOS does with the lens itself; the torch only.
+            for (k, v) in [("hasTorch", lens.flash), ("hasFlash", false)] { if d.contains_key(k) { d.insert(k.into(), v.into()); } }
+            if d.contains_key("hasAutoFocus") {
+                for k in ["hasAutoFocus", "smoothAutoFocusSupported"] { d.insert(k.into(), lens.autofocus.into()); }
+            }
+            plain(&mut d);
+            d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
+            d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else if lens.wide { "PortTypeBackSuperWide" } else { "PortTypeBack" }.into());
+            d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
+                .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
+            devices.push(Value::Dictionary(d));
         }
-        plain(&mut d);
-        d.insert("stillImageNoiseReductionAndFusionScheme".into(), 0.into());
-        d.insert("AndroiPortType".into(), if front { "PortTypeFront" } else { "PortTypeBack" }.into());
-        d.insert("AndroiLens".into(), Value::Dictionary([("PixelSize", lens.pixel), ("FocalLength", lens.focal), ("LensFNumber", lens.aperture), ("TorchLevel", lens.flash.then_some(0.0))]
-            .into_iter().filter_map(|(k, v)| Some((k.to_owned(), Value::from(v?)))).collect()));
-        devices.push(Value::Dictionary(d));
     }
     if !seen { return None; }
     all.insert("AVCaptureDevices".into(), Value::Array(devices));
@@ -172,10 +178,10 @@ pub fn four_by_three(w: u32, h: u32) -> (u32, u32) {
     if w * 3 > h * 4 { (h * 4 / 3 & !1, h) } else { (w, w * 3 / 4 & !1) }
 }
 
-/// The phone's lenses. On a desktop (and in the UI test) two of them, 1920x1440.
+/// The phone's lenses. On a desktop (and in the UI test) three of them, 1920x1440; without the ultra wide one with ANDROI_NO_WIDE.
 #[cfg(not(target_os = "android"))]
 pub fn lenses() -> Vec<Lens> {
-    [false, true].map(|front| Lens { front, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(4.25), aperture: Some(1.8), autofocus: !front, flash: !front }).into()
+    [(false, false), (true, false), (false, true)].into_iter().filter(|l| !l.1 || std::env::var_os("ANDROI_NO_WIDE").is_none_or(|v| v.is_empty())).map(|(front, wide)| Lens { front, wide, width: 1920, height: 1440, pixel: Some(1.4), focal: Some(if wide { 2.1 } else { 4.25 }), aperture: Some(1.8), autofocus: !front, flash: !front }).collect()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -239,6 +245,10 @@ mod tests {
         let live = |f: &str| m["AVCaptureDeviceFormats"].as_dictionary().unwrap()[f].as_dictionary().unwrap().contains_key("IrisSupported");
         assert_eq!([live("1920x1440"), live("720p30")], [true, false]);
         assert_eq!(m["FigCaptureStreamFormats"].as_dictionary().unwrap().len(), 1);
+        let p = profile(apple.clone(), &lenses()).unwrap().into_dictionary().unwrap();
+        let of = |k: &str| p["AVCaptureDevices"].as_array().unwrap().iter().map(|d| d.as_dictionary().unwrap().get(k).and_then(Value::as_string).unwrap_or("").to_owned()).collect::<Vec<_>>();
+        assert_eq!(of("uniqueName"), ["Back Camera", "Back Ultra Wide Camera", "Front Camera", "Microphone"]);
+        assert_eq!(of("AndroiPortType"), ["PortTypeBack", "PortTypeBackSuperWide", "PortTypeFront", ""]);
         assert_eq!(profile(apple, &[]), None);
     }
 

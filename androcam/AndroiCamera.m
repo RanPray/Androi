@@ -6,7 +6,7 @@
 // The camera hardware, as iOS's capture daemon sees it: CMCapture loads this in the place of Apple's
 // image processor plug-in (H16ISP.mediacapture stands beside the IOKit class AppleH16CamIn, which
 // androk publishes) and asks H16ISPCaptureDeviceCreate for a device with a stream for each lens of the
-// capture profile. A stream opens /dev/androi-camera or /dev/androi-camera-front, which androk connects
+// capture profile. A stream opens /dev/androi-camera, -front or -wide, which androk connects
 // to the app: the app sends four u32 (width and height of a preview and of a still frame), then frames
 // (a byte: 0 preview, 1 still; the i64 time in ns; NV12). A byte 1 to the app is the shutter.
 // The method tables are those of Apple's H10ISP.mediacapture in the same firmware.
@@ -44,9 +44,10 @@ struct Stream {
   pthread_mutex_t lock;
   pthread_cond_t done;
   NSMutableDictionary* properties;
-  bool hasStill, outputsChanged, front, pumping, hasPumpThread;
+  bool hasStill, outputsChanged, pumping, hasPumpThread;
   int width, height;
   CFStringRef port, unique;
+  const char* device;
   int control;  // the app's connection + 1 while active: Core Media zeroes the storage
   uint64_t session;
   pthread_t pumpThread;
@@ -408,7 +409,7 @@ static int stream_start(CFTypeRef o) {
   int fd = -1, control = -1, err = kBadArgument;
   // The open does not wait: androk only connects to the app's socket.
   unsigned long outputs = [stream_outputs(s->properties, &hasStill) count];
-  if ((fd = open(s->front ? "/dev/androi-camera-front" : "/dev/androi-camera", O_RDWR | O_CLOEXEC)) < 0)
+  if ((fd = open(s->device, O_RDWR | O_CLOEXEC)) < 0)
     LOG("the app's camera does not open: %d", errno);
   else if ((control = dup(fd)) >= 0) {
     struct Pump* p = malloc(sizeof *p);
@@ -433,7 +434,7 @@ static int stream_start(CFTypeRef o) {
     if (control >= 0) close(control);
     if (fd >= 0) close(fd);
   }
-  LOG("%{public}s camera starts for %lu outputs: %d", s->front ? "front" : "back", outputs, err);
+  LOG("%{public}s starts for %lu outputs: %d", s->device, outputs, err);
   return err;
 }
 
@@ -499,7 +500,9 @@ __attribute__((visibility("default"))) int H16ISPCaptureDeviceCreate(CFAllocator
     pthread_cond_init(&s->done, NULL);
     s->width = [(NSNumber*)format[@"SensorWidth"] intValue];
     s->height = [(NSNumber*)format[@"SensorHeight"] intValue];
-    s->front = [port isEqualToString:@"PortTypeFront"];
+    s->device = [port isEqualToString:@"PortTypeFront"]           ? "/dev/androi-camera-front"
+                : [port isEqualToString:@"PortTypeBackSuperWide"] ? "/dev/androi-camera-wide"
+                                                                  : "/dev/androi-camera";
     s->port = CFRetain(port);
     s->unique = CFRetain(name);
     s->properties = [device[@"AndroiLens"] mutableCopy];
