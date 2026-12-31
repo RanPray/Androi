@@ -27,15 +27,15 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Settings › Share logs: one ZIP with the device check, what files/ holds, Androi's log (this run
- * and the last), the firmware preparation's and androk's logs, this app's logcat and iOS's crash
+ * Settings › Share logs: one ZIP with the device check, what files/ holds, Androi's, androk's and
+ * the GPU host's logs (this run and the last), the firmware preparation's, this app's logcat and iOS's crash
  * reports. A log is its last LOG_TAIL bytes: androk's grows for as long as iOS runs.
  */
 final class LogShare {
     // A traced boot writes 20 MB or more of androk.log; the zip compresses it about 10x.
     private static final long LOG_TAIL = 64L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
-    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "gpu-host.log"};
+    private static final String[] LOGS = {"androi.log", "androi.prev.log", "prep.log", "androk.log", "androk.prev.log", "gpu-host.log", "gpu-host.prev.log"};
     private static final String[] CRASH_DIRS = {
         "ios/root/private/var/mobile/Library/Logs/CrashReporter", "ios/root/private/var/root/Library/Logs/CrashReporter",
         "ios-24C69/root/private/var/mobile/Library/Logs/CrashReporter", "ios-24C69/root/private/var/root/Library/Logs/CrashReporter",

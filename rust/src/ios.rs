@@ -112,7 +112,10 @@ pub fn boot(androk: PathBuf) {
         while ENDING.load(Relaxed) != 0 { std::thread::sleep(std::time::Duration::from_millis(20)); }
         end_all(&["androk", "libandrok.so", "libgpuhost.so"]);
         let log = crate::data_dir().join("androk.log");
-        let _ = std::fs::remove_file(&log);
+        // A run that froze is over when its logs are shared: the next start keeps them.
+        for name in ["androk", "gpu-host"] {
+            let _ = std::fs::rename(crate::data_dir().join(format!("{name}.log")), crate::data_dir().join(format!("{name}.prev.log")));
+        }
         let root = dir().join("root");
         match ready(&root) {
             Ok(()) => line(&format!("timezone: {}", zone(&root))),
@@ -145,7 +148,6 @@ pub fn boot(androk: PathBuf) {
         let cpu = cpu_chosen();
         if cpu { line("renderer: CPU, chosen in Settings"); }
         let gpu = if root.join("System/Library/Extensions/reims-graphics.bundle").exists() {
-                let _ = std::fs::remove_file(crate::data_dir().join("gpu-host.log"));
                 let _ = std::fs::remove_dir_all(crate::data_dir().join("refused-air"));
                 start_gpu(&androk)
             }
