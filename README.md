@@ -28,10 +28,16 @@ The store shows a text in iOS's language where the list has it, else the plain o
 
 (`title` and `caption` for a notice.) Codes: en, id, ms, de, es, fr, it, pt-BR, ru, tr, vi, ja, ko, zh-Hans, zh-Hant.
 
+An app for Safari, such as a game on itch.io, has an address instead of versions:
+
+```json
+{ "name": "App", "bundleIdentifier": "com.example.web", "developerName": "Its maker", "subtitle": "One line", "iconURL": "", "websiteURL": "https://example.com/" }
+```
+
 The newest version stands first. A notice goes into `news`: `{ "title": "", "caption": "", "date": "2026-12-30", "imageURL": "", "url": "" }`.
 
-The store shows the first 4 notices. A caption has room for three lines.
+The store shows the first 16 notices (the first 4 before 0.4.1), the newest date first. With `appID`, a notice opens that app of any server. A caption has room for three lines.
 
-Pictures come from jsDelivr, which keeps a file for 12 hours: give a changed picture a new name. `images/christmas.jpg` is a photo from [Unsplash](https://unsplash.com/license) (Unsplash License); the others are screenshots of Androi.
+Pictures come from jsDelivr, which keeps a file for 12 hours: give a changed picture a new name. `images/christmas.jpg` is a photo from [Unsplash](https://unsplash.com/license) (Unsplash License); `images/signal.png` is the icon of [signal](https://github.com/ryohey/signal) (MIT); the others are screenshots of Androi.
 
 Only apps that may be passed on: your own, open source, or with their maker's permission.
