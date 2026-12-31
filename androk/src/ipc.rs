@@ -227,7 +227,43 @@ fn sweep_ports() -> u32 {
         }
     }
     log(&format!("androk: ports: {used} in use, {freed} freed, {wrong} miscounted"));
+    if used > 24_000 { log(&census()); }
     wrong
+}
+
+/// Who keeps the ports. The table filled in 4.8 hours on a phone (Snapdragon 720G), and all of iOS ended. The lock is held.
+fn census() -> String {
+    let k = k();
+    let name = |t: usize| { let e = &k.tasks[t].exe; let e = &e[..e.iter().position(|&c| c == 0).unwrap_or(0)]; format!("{} {}", String::from_utf8_lossy(e.rsplit(|&c| c == b'/').next().unwrap_or(e)), k.tasks[t].pid) };
+    let (mut kinds, mut names, mut lost) = (std::collections::HashMap::<String, u32>::new(), vec![], 0);
+    let mut named = vec![false; MAXP];
+    for (t, task) in k.tasks.iter().enumerate().filter(|(_, t)| t.used != 0) {
+        let (mut n, mut dead) = (0, 0);
+        for &id in task.names.iter().filter(|&&id| id != 0) {
+            let p = &k.ports[id as usize];
+            n += 1;
+            dead += matches!(p.kobj, Kobj::None | Kobj::Set) as u32 * (p.recv_task == DEAD) as u32;
+            if p.recv_task == t as i32 || p.recv_task < 0 { named[id as usize] = true; }
+        }
+        names.push((n, dead, name(t)));
+    }
+    let mut queues = vec![];
+    for (id, p) in k.ports.iter().enumerate().filter(|(_, p)| p.used != 0) {
+        let state = match p.recv_task { DEAD => "dead", IN_TRANSIT => "on its way", t if t >= 0 => "live", _ => "" };
+        // A receive right that its task has no name for, or an object that no task has.
+        let kept = if named[id] { "" } else { " unnamed" };
+        lost += (p.recv_task >= 0 && !named[id]) as u32;
+        *kinds.entry(format!("{:?} {state}{kept}", p.kobj)).or_default() += 1;
+        if p.kobj != Kobj::Set && p.count > 20 { queues.push((p.count, id as u32)); }
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+    names.sort_by_key(|n| std::cmp::Reverse(n.0));
+    queues.sort_by_key(|q| std::cmp::Reverse(q.0));
+    let list = |v: Vec<String>| v.join(", ");
+    format!("androk: ports by kind: {}; {lost} live ones without a name; names (dead ones): {}; longest queues: {}",
+        list(kinds.iter().take(12).map(|(k, n)| format!("{k} {n}")).collect()), list(names.iter().take(10).map(|(n, d, who)| format!("{who} {n} ({d})")).collect()),
+        list(queues.iter().take(5).map(|&(_, id)| holder(id)).collect()))
 }
 
 /// The sweep now, for its surfaces' ports, but not again within 2 s: a port goes at the second one.
@@ -3302,6 +3338,15 @@ pub(crate) mod tests {
         assert_eq!(out[5], 91);
     }
 
+    #[test]
+    fn the_census_tells_kinds_and_names() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        init(None);
+        let before = census();
+        let n = new_port();
+        assert!(before.contains("None live") && census().contains("names (dead ones)"), "{before}");
+        destroy_receive(n);
+    }
     #[test]
     fn sweep_frees_only_ports_nothing_holds() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
