@@ -21,6 +21,12 @@
   reached the Home Screen at 810×1080 and 810×1800. Phone performance needs another measurement.
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
+- On iPadOS, the app installer never started under the iPhone's daemon label. Commit `7253355`
+  adds an iPadOS startup job and refreshes the launchd cache at the next boot, including on existing
+  installations. In [53108491532](https://github.com/RanPray/Androi/actions/runs/53108491532),
+  iPadOS confirmed Androi Store registration in both display modes. Run
+  [53109178853](https://github.com/RanPray/Androi/actions/runs/53109178853) also imported the test
+  IPA while iPadOS was running and received a successful registration in both display modes.
 - iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
   come from Apple's manifest. The app targets the 1878×2670 inner display and allows Android to rotate
   the guest window. The ARM64 smoke test requires a 2670×1878 frame after turning the Duo Home
