@@ -11,8 +11,13 @@ import ui_test as ui
 def home_visible(screen, shot):
     screen.shot(shot)
     path = os.path.join(ui.OUT, f"{shot}.png")
-    words = subprocess.check_output(["tesseract", path, "stdout", "--psm", "11"],
-                                    stderr=subprocess.DEVNULL, text=True, timeout=20).lower()
+    try:
+        words = subprocess.check_output(["tesseract", path, "stdout", "--psm", "11"],
+                                        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                                        stderr=subprocess.DEVNULL, text=True, timeout=20).lower()
+    except subprocess.TimeoutExpired:
+        ui.say(f"OCR timed out for {shot}")
+        return False
     apps = {"facetime", "files", "reminders", "maps", "camera", "books", "settings", "podcasts", "calendar"}
     return not re.search(r"press home|swipe up to open|enter passcode", words) and len(apps.intersection(words.split())) >= 2
 

@@ -481,6 +481,7 @@ jobs:
           (cd androk && cargo build --release)
           (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa)
       - name: Prepare firmware from Apple
+        id: prepare-firmware
         env:
           IPSW_URL: ${{ matrix.url }}
           IPSW_SHA: ${{ matrix.sha256 }}
@@ -497,7 +498,7 @@ jobs:
       - name: Boot to Home Screen
         run: timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results
       - name: Boot with the full screen canvas
-        if: matrix.family == 'ipad'
+        if: ${{ !cancelled() && matrix.family == 'ipad' && steps.prepare-firmware.outcome == 'success' }}
         env:
           ANDROI_SCREEN: 1620x3600@2 ipad
         run: |

@@ -5,14 +5,18 @@
 - Apple's `22H401` restore contains both iPad7,11 (J171AP, Wi-Fi) and iPad7,12 (J172AP, Cellular).
   Androi prepares the Wi-Fi identity and keeps it in its own data folder.
 - The iPad display setting offers the original 3:4 portrait canvas or the shape of the Android window.
-  The APK job on this branch requires the arm64 iPadOS smoke job. Inspect its lock screen, Home button
-  frames, and the guest log to distinguish a usable Home Screen from a boot animation.
+  Run [53100348125](https://github.com/RanPray/Androi/actions/runs/53100348125) shows the Home
+  Screen at 1620×2160 and the Lock Screen at 1620×3600. Run `53101104496` also captured the
+  Home Screen in the native mode, but the OCR subprocess timed out and the full-screen step was
+  skipped. Both iPad modes must show app labels for the smoke test to pass. The APK job requires
+  both firmware jobs.
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
 - iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
   come from Apple's manifest. The app targets the 1878×2670 inner display and allows Android to rotate
-  the guest window. The ARM64 CI matrix runs Duo beside iPadOS and requires a landscape frame
-  after turning the Duo Home Screen. Boot and rotation of this profile are pending verification.
+  the guest window. The ARM64 smoke test requires a 2670×1878 frame after turning the Duo Home
+  Screen. In run `53100348125`, the firmware reached `/sbin/launchd` and rebooted after its
+  cryptographic self-test failed. Duo has yet to reach the Home Screen or exercise rotation in CI.
 
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this. The day-by-day notes of the
 boot (December 13 to 21) are in this file's git history.
