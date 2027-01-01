@@ -27,13 +27,19 @@
   iPadOS confirmed Androi Store registration in both display modes. Run
   [53109178853](https://github.com/RanPray/Androi/actions/runs/53109178853) also imported the test
   IPA while iPadOS was running and received a successful registration in both display modes.
-- iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
-  come from Apple's manifest. The app targets the 1878×2670 inner display and allows Android to rotate
-  the guest window. The ARM64 smoke test requires a 2670×1878 frame after turning the Duo Home
-  Screen. In run `53100348125`, the firmware reached `/sbin/launchd` and rebooted after its
-  cryptographic self-test failed. The owner's January 1 phone log recorded the same reboot. Duo has
-  yet to reach the Home Screen or exercise rotation in CI. Its display setting now offers the inner
-  display's aspect ratio or a canvas matching the Android window, saved separately from iPadOS.
+
+### iPhone Duo on iOS 27.3
+
+- The profile uses `iPhone19,4_27.3_24C69_Restore.ipsw`, board `V68AP`, and its own firmware and
+  data folder. It shares version and build `24C69` with the iPhone 18 Pro profile.
+- Firmware preparation finished on the owner's phone and in [ARM64 CI](https://github.com/RanPray/Androi/actions/runs/53109178853/job/164459051386).
+  Both reached `/sbin/launchd` and rebooted after the firmware's FIPS self-test exited with code 230.
+  CI captured zero frames. The cause of the self-test failure, Lock Screen, Home Screen, and rotation
+  remain unverified.
+- Commit `606d244` added **Inner display aspect ratio** and **Full screen** under **iPhone Duo
+  display**. The setting is saved separately from iPadOS. The native inner display is 1878×2670
+  in portrait, and the rotation test expects 2670×1878 in landscape. The Android build and display
+  sizing tests passed in the [signed test APK run](https://github.com/RanPray/Androi/actions/runs/53115880400).
 
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this. The day-by-day notes of the
 boot (December 13 to 21) are in this file's git history.
