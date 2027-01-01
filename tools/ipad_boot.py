@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
 """Boot the guest on lavapipe and capture the lock screen and Home Screen."""
 import os
+import re
 import subprocess
 import time
 
 import ui_test as ui
+
+
+def home_visible(screen, shot):
+    screen.shot(shot)
+    path = os.path.join(ui.OUT, f"{shot}.png")
+    words = subprocess.check_output(["tesseract", path, "stdout", "--psm", "11"],
+                                    stderr=subprocess.DEVNULL, text=True, timeout=20).lower()
+    apps = {"facetime", "files", "reminders", "maps", "camera", "books", "settings", "podcasts", "calendar"}
+    return not re.search(r"press home|swipe up to open|enter passcode", words) and len(apps.intersection(words.split())) >= 2
 
 
 def main():
@@ -33,22 +43,22 @@ def main():
             raise SystemExit(f"The guest drew {actual}, expected {expected}")
         screen.shot("lock-screen")
         ui.CRASHES = ui.Crashes(os.path.join(ui.OUT, "boot1.log"))
-        for attempt in range(3):
-            with screen.lock:
-                before = screen.frame
-            ui.step(screen, guest, f"home-{attempt + 1}", 0, 0, key=0x40, quiet=6, limit=25)
-            with screen.lock:
-                after = screen.frame
-            if guest.poll() is None and screen.awake and after != before and screen.lit() > 0.03:
-                screen.shot("home-screen")
+        for attempt in range(6):
+            if attempt % 2 == 0 and not mode.endswith(" duo"):
+                screen.wake()
+                ui.step(screen, guest, f"home-{attempt + 1}", 0, 0, key=0x40, quiet=6, limit=25)
+            else:
+                ui.step(screen, guest, f"home-{attempt + 1}", ui.W / 2, ui.H - 4, ui.W / 2, ui.H * 0.35, quiet=6, limit=25)
+            if guest.poll() is None and screen.awake and home_visible(screen, "unlock-candidate"):
+                os.replace(os.path.join(ui.OUT, "unlock-candidate.png"), os.path.join(ui.OUT, "home-screen.png"))
                 if mode.endswith(" duo"):
                     screen.turn(3)
                     deadline = time.monotonic() + 90
                     while guest.poll() is None and time.monotonic() < deadline:
                         with screen.lock:
                             rotated = screen.frame[:2] == expected[::-1]
-                        if rotated:
-                            screen.shot("home-landscape")
+                        if rotated and home_visible(screen, "landscape-candidate"):
+                            os.replace(os.path.join(ui.OUT, "landscape-candidate.png"), os.path.join(ui.OUT, "home-landscape.png"))
                             break
                         time.sleep(0.5)
                     else:
@@ -56,7 +66,7 @@ def main():
                         raise SystemExit("Duo Home Screen did not draw a landscape frame")
                 print(f"Interactive screen after {time.monotonic() - started:.1f}s; inspect home-screen.png", flush=True)
                 return
-        raise SystemExit("No lit frame change after the Home button")
+        raise SystemExit("Home Screen app labels were not visible after unlock")
     finally:
         if store is not None and store.poll() is None:
             store.terminate()
