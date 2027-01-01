@@ -10,6 +10,10 @@
   to pass. The regular APK job requires both firmware jobs. For internal Android testing, the owner
   requested a signed APK from the manual `test_apk` workflow on `andarium`, first built in run
   [53102320901](https://github.com/RanPray/Androi/actions/runs/53102320901).
+- On the owner's phone, preparation advanced from ramdisk unpacking to system decryption while
+  the percentage appeared stuck at 0%. Commit `b639a09` shows an animated bar for the ramdisk stage
+  and restores the overall percentage at the next stage. The signed update is in run
+  [53104228802](https://github.com/RanPray/Androi/actions/runs/53104228802).
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
 - iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
