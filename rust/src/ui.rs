@@ -1457,13 +1457,22 @@ impl Ui {
                 let phase = crate::ios::status().phase.clone();
                 match phase {
                     Phase::Preparing { step, frac: k, left } => {
-                        d.fit(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), step_label(step), w - 86.0);
-                        let pct = format!("{:.0}%", k * 100.0);
-                        let pw = d.measure(14.0, FontW::Bold, &pct);
-                        d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(VIOLET_LIGHT, 1.0), &pct);
-                        d.rect(Layer::Over, x + 18.0, sy + 32.0, w - 36.0, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
-                        d.rect(Layer::Over, x + 18.0, sy + 32.0, ((w - 36.0) * k).max(6.0), 6.0, 3.0, rgba(VIOLET_LIGHT, 1.0));
-                        d.fit(Layer::Over, x + 18.0, sy + 54.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &format!("{} {}", tr(&time_left(left)), tr("Keep Androi open.")), w - 36.0);
+                        let bar_w = w - 36.0;
+                        d.rect(Layer::Over, x + 18.0, sy + 32.0, bar_w, 6.0, 3.0, rgba(0xFFFFFF, 0.12));
+                        let (label_w, bar_x, fill_w, hint) = if step == crate::prep::Step::Ramdisk {
+                            // The overall percentage barely moves here, and opening the image has no progress estimate.
+                            let segment = bar_w * 0.24;
+                            let position = 0.5 - 0.5 * (self.time * std::f32::consts::PI).cos();
+                            (bar_w, (bar_w - segment) * position, segment, tr("Keep Androi open.").into_owned())
+                        } else {
+                            let pct = format!("{:.0}%", k * 100.0);
+                            let pw = d.measure(14.0, FontW::Bold, &pct);
+                            d.text(Layer::Over, x + w - 18.0 - pw, sy + 6.0, 14.0, FontW::Bold, rgba(VIOLET_LIGHT, 1.0), &pct);
+                            (w - 86.0, 0.0, (bar_w * k).max(6.0), format!("{} {}", tr(&time_left(left)), tr("Keep Androi open.")))
+                        };
+                        d.fit(Layer::Over, x + 18.0, sy + 6.0, 14.0, FontW::Bold, rgba(INK, 1.0), step_label(step), label_w);
+                        d.rect(Layer::Over, x + 18.0 + bar_x, sy + 32.0, fill_w, 6.0, 3.0, rgba(VIOLET_LIGHT, 1.0));
+                        d.fit(Layer::Over, x + 18.0, sy + 54.0, 12.5, FontW::Medium, rgba(MUTED, 1.0), &hint, bar_w);
                     }
                     _ if crate::ios::prepared() => {
                         d.icon(Layer::Over, "circle-check", x + 18.0, sy + 4.0, 20.0, rgba(GREEN, 1.0));
