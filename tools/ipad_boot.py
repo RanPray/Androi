@@ -23,17 +23,17 @@ def home_visible(screen, shot, scale):
     return not re.search(r"press home|swipe up to open|enter passcode", words) and len(apps.intersection(words.split())) >= 2
 
 
-def verify_store(guest):
-    answer = Path(ui.ROOT) / "private/var/db/androi-inbox/com.androi.store.said"
+def verify_install(guest, bundle, name):
+    answer = Path(ui.ROOT) / "private/var/db/androi-inbox" / f"{bundle}.said"
     deadline = time.monotonic() + 90
     while guest.poll() is None and time.monotonic() < deadline:
         if answer.exists() and (status := answer.read_text().strip()):
             if status != "ok":
-                raise SystemExit(f"iPadOS did not register Androi Store: {status}")
-            ui.say("iPadOS registered Androi Store")
+                raise SystemExit(f"iPadOS did not register {name}: {status}")
+            ui.say(f"iPadOS registered {name}")
             return
         time.sleep(0.5)
-    raise SystemExit("The iPadOS app installer did not answer")
+    raise SystemExit(f"The iPadOS app installer did not answer for {name}")
 
 
 def main():
@@ -84,7 +84,9 @@ def main():
                         screen.shot("rotation-failed")
                         raise SystemExit("Duo Home Screen did not draw a landscape frame")
                 if mode.endswith(" ipad"):
-                    verify_store(guest)
+                    verify_install(guest, "com.androi.store", "Androi Store")
+                    subprocess.run(["rust/target/release/androi-ipa", "test.ipa", ui.ROOT], check=True, timeout=60)
+                    verify_install(guest, "com.androi.test", "the manually imported IPA")
                 print(f"Interactive screen after {time.monotonic() - started:.1f}s; inspect home-screen.png", flush=True)
                 return
         raise SystemExit("Home Screen app labels were not visible after unlock")

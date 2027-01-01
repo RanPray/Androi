@@ -499,6 +499,9 @@ jobs:
           test "$(cat ipad-prepared/prepared)" = "$FIRMWARE_BUILD"
           ls ipad-prepared/root/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld | tee ipad-results/cache-files.txt
           rust/target/release/androi-ci ready ipad-prepared/root
+      - name: Build the IPA import fixture
+        if: matrix.family == 'ipad'
+        run: tools/testapp/build.sh test.ipa
       - name: Boot to Home Screen
         run: timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results
       - name: Boot with the full screen canvas

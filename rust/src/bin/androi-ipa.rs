@@ -16,7 +16,8 @@ fn main() {
     }
     if a[1] == "serve" { return androi::ipa::serve(a[2].as_ref(), "18.7.2", || true); } // root: Androi's side of Androi Store
     let f = std::fs::File::open(&a[1]).expect("the IPA");
-    match androi::ipa::unpack(&f, a[2].as_ref(), "18.7.2", &mut |_| {}) {
+    let root = a[2].as_ref();
+    match androi::ipa::unpack(&f, root, &androi::ios::version(root), &mut |_| {}) {
         Ok((id, name)) => println!("{id} {name}"),
         Err(e) => { eprintln!("{e}"); std::process::exit(1); }
     }

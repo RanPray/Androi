@@ -14,7 +14,7 @@ import os, plistlib, sys, zipfile
 top, out = sys.argv[1:]
 info = dict(CFBundleIdentifier="com.androi.test", CFBundleExecutable="Test", CFBundleName="Test", CFBundleDisplayName="Imported",
     CFBundlePackageType="APPL", CFBundleVersion="1", CFBundleShortVersionString="1.0", CFBundleInfoDictionaryVersion="6.0",
-    CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="15.0", LSRequiresIPhoneOS=True, UIDeviceFamily=[1], UILaunchScreen={})
+    CFBundleSupportedPlatforms=["iPhoneOS"], MinimumOSVersion="15.0", LSRequiresIPhoneOS=True, UIDeviceFamily=[1, 2], UILaunchScreen={})
 with open(f"{top}/Payload/Test.app/Info.plist", "wb") as f:
     plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
