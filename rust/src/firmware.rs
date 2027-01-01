@@ -25,7 +25,7 @@ pub struct Firmware {
     suffix: &'static str,
 }
 
-pub static ALL: [Firmware; 3] = [
+pub static ALL: [Firmware; 4] = [
     Firmware {
         device: "iPhone XR", identifier: "iPhone11,8", version: "18.7.2", build: "22H124", size: 8_683_872_901,
         url: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw",
@@ -44,6 +44,12 @@ pub static ALL: [Firmware; 3] = [
         ramdisk: None, os: "094-32804-048.dmg.aea", system_os: "094-33089-048.dmg.aea", app_os: "094-32850-048.dmg",
         device_tree: "Firmware/all_flash/DeviceTree.j171ap.im4p", island: false, folder: "ios-22H401", suffix: "-22H401",
     },
+    Firmware {
+        device: "iPhone Duo", identifier: "iPhone19,4", version: "27.3", build: "24C69", size: 14_397_793_469,
+        url: "https://updates.cdn-apple.com/2026FallFCS/93115af1-9373-4350-9831-bb3913739d1a/iPhone19,4_27.3_24C69_Restore.ipsw",
+        ramdisk: None, os: "141-81758-100.dmg.aea", system_os: "141-80832-108.dmg.aea", app_os: "141-82350-110.dmg",
+        device_tree: "Firmware/all_flash/DeviceTree.v68ap.im4p", island: false, folder: "ios-24C69-iphone19,4", suffix: "-24C69-iphone19,4",
+    },
 ];
 
 pub const SPOILT: &str = "root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/.androk-prepared-nopac";
@@ -57,8 +63,13 @@ impl Firmware {
     pub fn uri(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}.uri", self.suffix)) }
     fn state(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}", self.suffix)) }
     pub fn ipad(&self) -> bool { self.identifier.starts_with("iPad") }
+    pub fn duo(&self) -> bool { self.identifier == "iPhone19,4" }
+    pub fn key(&self) -> &'static str { if self.duo() { self.identifier } else { self.build } }
     pub fn ios18(&self) -> bool { self.version.starts_with("18.") }
-    pub fn name(&self) -> String { format!("{} {}", if self.ipad() { "iPadOS" } else { "iOS" }, self.version) }
+    pub fn name(&self) -> String {
+        if self.duo() { return format!("iOS {} · {}", self.version, self.device); }
+        format!("{} {}", if self.ipad() { "iPadOS" } else { "iOS" }, self.version)
+    }
 }
 
 /// The firmware chosen last, as its place in ALL; usize::MAX: not read yet.
@@ -68,21 +79,21 @@ fn choice() -> PathBuf { crate::data_dir().join("firmware-current") }
 pub fn current() -> &'static Firmware {
     if CURRENT.load(Relaxed) == usize::MAX {
         let build = std::fs::read_to_string(choice()).unwrap_or_default();
-        CURRENT.store(ALL.iter().position(|f| f.build == build.trim()).unwrap_or(0), Relaxed);
+        CURRENT.store(ALL.iter().position(|f| f.key() == build.trim()).unwrap_or(0), Relaxed);
     }
     &ALL[CURRENT.load(Relaxed)]
 }
 
 pub fn choose(f: &'static Firmware) {
-    CURRENT.store(ALL.iter().position(|x| x.build == f.build).unwrap_or(0), Relaxed);
-    let _ = std::fs::write(choice(), f.build);
+    CURRENT.store(ALL.iter().position(|x| x.key() == f.key()).unwrap_or(0), Relaxed);
+    let _ = std::fs::write(choice(), f.key());
 }
 
 /// The firmwares there is something of on this phone: a file, or a prepared iOS.
 pub fn present() -> Vec<&'static Firmware> { ALL.iter().filter(|f| f.prepared() || State::load(f) != State::None).collect() }
 
 /// The others whose iOS is not on this phone yet, as places in ALL: the start page offers each under the current one.
-pub fn others() -> Vec<usize> { (0..ALL.len()).filter(|&i| ALL[i].build != current().build && !ALL[i].prepared()).collect() }
+pub fn others() -> Vec<usize> { (0..ALL.len()).filter(|&i| ALL[i].key() != current().key() && !ALL[i].prepared()).collect() }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -107,7 +118,7 @@ impl State {
             Some("imported") => {
                 let size: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 let name = it.next().unwrap_or("").to_string();
-                State::Imported { ok: matching(&name, size).is_some_and(|m| m.build == f.build), name, size }
+                State::Imported { ok: matching(&name, size).is_some_and(|m| m.key() == f.key()), name, size }
             }
             _ => State::None,
         }
@@ -144,7 +155,7 @@ mod tests {
     fn import_match() {
         for f in &ALL {
             let name = f.url.rsplit('/').next().unwrap();
-            assert_eq!(matching(name, f.size).map(|m| m.build), Some(f.build));
+            assert_eq!(matching(name, f.size).map(Firmware::key), Some(f.key()));
             assert!(matching(name, f.size - 1).is_none());
         }
         // A renamed file of the right size is still that firmware (phone reports such names).

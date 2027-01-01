@@ -65,13 +65,17 @@ extern "system" fn Java_com_androi_IosActivity_window(env: *mut c_void, _: *mut 
 }
 #[no_mangle]
 extern "system" fn Java_com_androi_IosActivity_touch(_: *mut c_void, _: *mut c_void, finger: i32, phase: i32, x: f32, y: f32) {
-    if crate::firmware::current().ipad() {
+    if crate::firmware::current().ipad() || crate::firmware::current().duo() {
         let (w, h, gap) = *WINDOW_SIZE.lock().unwrap();
         crate::ios::ipad_touch(finger as u64, phase as u8, x, y, w, h, gap);
         return;
     }
     // Under a raised picture it is iOS's bottom edge.
     crate::ios::touch(finger as u64, phase as u8, x, (y * f32::from_bits(STRETCH.load(Relaxed))).min(1.0));
+}
+#[no_mangle]
+extern "system" fn Java_com_androi_IosActivity_rotates(_: *mut c_void, _: *mut c_void) -> u8 {
+    crate::firmware::current().duo() as u8
 }
 #[no_mangle]
 extern "system" fn Java_com_androi_IosActivity_front(_: *mut c_void, _: *mut c_void, on: u8) {

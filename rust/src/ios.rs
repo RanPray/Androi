@@ -583,7 +583,7 @@ pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("re
 
 /// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen. iOS 27 has a choice of its own: at 120 Hz
 /// a Snapdragon 8s Gen 4 that draws iOS 18 in time was late with every picture of iOS 27, and smooth at 60.
-pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), firmware::current().island)) }
+pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), !firmware::current().ios18())) }
 /// The highest rate offered. An Adreno 710 takes 7 to 11 ms for a picture of iOS 27: of 240 at 120 Hz, 187 to 222 came too late.
 /// The slower ones with it (Snapdragon 720G: 618, 695: 619), which nobody measured.
 pub fn fastest(gpu: &str, ios27: bool) -> u32 {
@@ -591,12 +591,12 @@ pub fn fastest(gpu: &str, ios27: bool) -> u32 {
     if ios27 && weak { 60 } else { 120 }
 }
 fn refresh_file(ios27: bool) -> std::path::PathBuf { crate::data_dir().join(if ios27 { "refresh-27" } else { "refresh" }) }
-fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(firmware::current().island)).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
+fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(!firmware::current().ios18())).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 /// What iOS is told: 60 at most on a GPU that only PanVK's small floor takes. The first, a Mali-G57 with 120 chosen, drew 28 to 47
 /// a second, three of four too late for their refresh. After iDroid's Gpu.java.
 pub fn rate() -> u32 { let hz = refresh(); if *DRIVER.lock().unwrap() == SMALL { hz.min(60) } else { hz } }
 const SMALL: &str = "PanVK (small floor)";
-pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(firmware::current().island), hz.to_string()); }
+pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(!firmware::current().ios18()), hz.to_string()); }
 pub const REFRESH: [u32; 3] = [30, 60, 120];
 
 /// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.
@@ -620,7 +620,7 @@ pub fn quality() -> usize {
 /// Only iOS 18 draws right at one pixel a point: iOS 27 lays its screen out for two, too large for the panel. It gets 2x then.
 pub fn offered(q: usize, ios18: bool) -> usize { match q { 3 if !ios18 => 1, 4 if !ios18 => 0, 0..=4 => q, _ => 1 } }
 /// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
-pub fn island() -> usize { if firmware::current().ipad() { 0 } else if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
+pub fn island() -> usize { if firmware::current().ipad() || firmware::current().duo() { 0 } else if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
 pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
@@ -638,6 +638,7 @@ pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 /// where the window's is no phone's (tablets, unfolded ones).
 pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
     let (w, h) = *PHONE.lock().unwrap();
+    if firmware::current().duo() { return (626, 890, QUALITY[quality].0); }
     if firmware::current().ipad() {
         let height = h.saturating_sub(home_gap(h));
         let tall = if ipad_fullscreen() && w > 0 && height > 0 { (810 * height / w).max(810) } else { 1080 };
@@ -654,12 +655,20 @@ pub fn ipad_fullscreen() -> bool {
 
 /// Rectangle in the Android window, in pixels. Both the frame and its touches use it.
 pub fn ipad_viewport(w: i32, h: i32) -> (i32, i32, i32, i32) {
+    if firmware::current().duo() && w > 0 && h > 0 {
+        let (wide, tall) = if w > h { (890, 626) } else { (626, 890) };
+        return fit_guest(w, h, wide, tall);
+    }
     if !firmware::current().ipad() || ipad_fullscreen() || w <= 0 || h <= 0 { return (0, 0, w, h); }
     fit_ipad(w, h)
 }
 
 fn fit_ipad(w: i32, h: i32) -> (i32, i32, i32, i32) {
-    let (width, height) = if w * 4 <= h * 3 { (w, (w * 4 / 3).max(1)) } else { ((h * 3 / 4).max(1), h) };
+    fit_guest(w, h, 3, 4)
+}
+
+fn fit_guest(w: i32, h: i32, wide: i32, tall: i32) -> (i32, i32, i32, i32) {
+    let (width, height) = if w * tall <= h * wide { (w, (w * tall / wide).max(1)) } else { ((h * wide / tall).max(1), h) };
     ((w - width) / 2, (h - height) / 2, width, height)
 }
 
@@ -726,7 +735,7 @@ fn fit(quality: usize, points: usize, (w, h): (u32, u32), gap: u32) -> (u32, u32
 fn screen() -> String {
     std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
         let (w, h, scale) = sizes(quality(), points());
-        let family = if firmware::current().ipad() { " ipad" } else if island() > 0 { " island" } else { "" };
+        let family = if firmware::current().duo() { " duo" } else if firmware::current().ipad() { " ipad" } else if island() > 0 { " island" } else { "" };
         format!("{}x{}@{scale}{family}", w * scale, h * scale)
     })
 }

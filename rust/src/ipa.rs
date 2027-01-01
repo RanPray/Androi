@@ -47,7 +47,7 @@ pub fn import(file: File, fw: &'static Firmware) {
 fn install(file: &File, fw: &Firmware) -> Result<String, String> {
     let root = &fw.dir().join("root");
     let (id, name) = unpack(file, root, fw.version, &mut |n| tell(format!("Unpacking the IPA: {n}%")))?;
-    if !crate::ios::running() || fw.build != crate::firmware::current().build { return Ok(format!("{name} will be there at the next start of iOS")); }
+    if !crate::ios::running() || fw.key() != crate::firmware::current().key() { return Ok(format!("{name} will be there at the next start of iOS")); }
     tell(format!("Installing {name}…"));
     answer(root, &id, &name)
 }

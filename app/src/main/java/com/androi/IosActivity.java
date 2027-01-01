@@ -29,6 +29,7 @@ public class IosActivity extends Activity implements SurfaceHolder.Callback2 {
 
     private static native void window(Object surface, int w, int h);
     private static native void touch(int finger, int phase, float x, float y);
+    private static native boolean rotates();
     private static native void front(boolean on);
     private static native boolean volume(boolean up, boolean down);
     /** The iPhone's Home. */
@@ -47,6 +48,7 @@ public class IosActivity extends Activity implements SurfaceHolder.Callback2 {
             return;
         }
         now = this;
+        if (rotates()) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
         keepNav = getIntent().getBooleanExtra("nav", false);
         getWindow().takeSurface(this);
         getWindow().setFormat(PixelFormat.RGBX_8888);

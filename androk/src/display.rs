@@ -33,21 +33,22 @@ pub fn hz() -> u64 {
 
 /// iOS's screen: its pixels, the pixels of a point, and whether it has a Dynamic Island.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Screen { pub w: u32, pub h: u32, pub scale: u32, pub island: bool, pub ipad: bool }
+pub struct Screen { pub w: u32, pub h: u32, pub scale: u32, pub island: bool, pub ipad: bool, pub duo: bool }
 
 /// As chosen in the app's Settings (ANDROI_SCREEN, such as "786x1704@2 island"): the XR's own otherwise.
 pub fn screen() -> Screen {
     static S: std::sync::OnceLock<Screen> = std::sync::OnceLock::new();
-    *S.get_or_init(|| parse(&std::env::var("ANDROI_SCREEN").unwrap_or_default()).unwrap_or(Screen { w: 828, h: 1792, scale: 2, island: false, ipad: false }))
+    *S.get_or_init(|| parse(&std::env::var("ANDROI_SCREEN").unwrap_or_default()).unwrap_or(Screen { w: 828, h: 1792, scale: 2, island: false, ipad: false, duo: false }))
 }
 fn parse(s: &str) -> Option<Screen> {
+    let (s, duo) = s.strip_suffix(" duo").map_or((s, false), |s| (s, true));
     let (s, ipad) = s.strip_suffix(" ipad").map_or((s, false), |s| (s, true));
     let (size, island) = s.strip_suffix(" island").map_or((s, false), |s| (s, true));
     let (px, scale) = size.split_once('@')?;
     let (w, h) = px.split_once('x')?;
-    let s = Screen { w: w.parse().ok()?, h: h.parse().ok()?, scale: scale.parse().ok()?, island, ipad };
-    let (limit_w, limit_h) = if ipad { (2048, 4096) } else { (1600, 3700) };
-    ((1..=3).contains(&s.scale) && !(island && ipad) && (320 * s.scale..=limit_w).contains(&s.w)
+    let s = Screen { w: w.parse().ok()?, h: h.parse().ok()?, scale: scale.parse().ok()?, island, ipad, duo };
+    let (limit_w, limit_h) = if ipad || duo { (3072, 4096) } else { (1600, 3700) };
+    ((1..=3).contains(&s.scale) && !(island && (ipad || duo) || ipad && duo) && (320 * s.scale..=limit_w).contains(&s.w)
         && (568 * s.scale..=limit_h).contains(&s.h)).then_some(s)
 }
 
@@ -57,7 +58,7 @@ const ISLANDS: [(u32, u32, u32, u32); 4] = [(393, 852, 2556, 55), (402, 874, 262
 impl Screen {
     /// Pixels an inch, on glass as wide as the XR's. With one pixel a point what it would be with two: no iPhone has fewer.
     pub fn ppi(self) -> u32 {
-        if self.ipad { 264 * self.w * self.art() / self.scale / 1620 } else { 326 * self.w * self.art() / self.scale / 828 }
+        if self.duo { 430 } else if self.ipad { 264 * self.w * self.art() / self.scale / 1620 } else { 326 * self.w * self.art() / self.scale / 828 }
     }
     /// The scale of iOS's pictures: they come at 2x and 3x.
     fn art(self) -> u32 { self.scale.max(2) }
@@ -66,6 +67,7 @@ impl Screen {
     /// other width gets the status bar of a phone with a notch (run/cache.rs, CODE), island or not.
     pub fn product(self) -> Vec<(&'static str, Vec<u32>)> {
         let mut v = vec![];
+        if self.duo { return v; }
         if self.art() != 2 { v.push(("artwork-scale-factor", vec![self.art()])); }
         if self.ipad { return v; }
         if self.island { v.push(("island-notch-location", vec![1])); }
@@ -482,10 +484,10 @@ mod tests {
     #[test]
     fn the_screen_is_the_chosen_one() {
         let s = parse("786x1704@2 island").unwrap();
-        assert_eq!((s, s.ppi()), (Screen { w: 786, h: 1704, scale: 2, island: true, ipad: false }, 309));
+        assert_eq!((s, s.ppi()), (Screen { w: 786, h: 1704, scale: 2, island: true, ipad: false, duo: false }, 309));
         assert_eq!(s.product(), [("island-notch-location", vec![1]), ("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![110, 2])]);
         assert_eq!(parse("1242x2760@3 island").unwrap().product()[2], ("artwork-device-subtype", vec![2796]));
-        let xr = Screen { w: 828, h: 1792, scale: 2, island: false, ipad: false };
+        let xr = Screen { w: 828, h: 1792, scale: 2, island: false, ipad: false, duo: false };
         assert_eq!((parse("828x1792@2"), xr.product(), xr.ppi()), (Some(xr), vec![], 326));
         assert_eq!(parse("828x1840@2").unwrap().product(), vec![]);
         assert_eq!(parse("1080x2340@3").unwrap().product(), [("artwork-scale-factor", vec![3]), ("artwork-device-subtype", vec![2556]), ("display-corner-radius", vec![165, 3])]);
@@ -496,6 +498,7 @@ mod tests {
         assert_eq!((ipad.w, ipad.h, ipad.ppi(), ipad.product()), (1620, 2160, 264, vec![]));
         assert!(parse("1620x3600@2 ipad").is_some());
         assert!(parse("1620x2160@2").is_none());
+        assert_eq!(parse("1878x2670@3 duo").unwrap().ppi(), 430);
     }
 
     #[test]

@@ -9,6 +9,10 @@
   frames, and the guest log to distinguish a usable Home Screen from a boot animation.
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
+- iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
+  come from Apple's manifest. The app targets the 1878×2670 inner display and allows Android to rotate
+  the guest window. The ARM64 CI matrix runs Duo beside iPadOS and requires a landscape frame
+  after turning the Duo Home Screen. Boot and rotation of this profile are pending verification.
 
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this. The day-by-day notes of the
 boot (December 13 to 21) are in this file's git history.

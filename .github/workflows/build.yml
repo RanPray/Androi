@@ -419,12 +419,28 @@ jobs:
             ui/*.plist
 
   ipad-boot:
-    name: iPadOS 18.7.13 boot
+    name: ${{ matrix.name }}
     if: ${{ github.ref == 'refs/heads/andarium' && !inputs.only }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iPadOS 18.7.13 boot
+            family: ipad
+            build: 22H401
+            screen: 1620x2160@2 ipad
+            url: https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw
+            sha256: 51729aa3cec2225263e78fdba88c7ab6530e85d91478beb48b34731aa2f557b9
+          - name: iPhone Duo 27.3 boot and rotation
+            family: duo
+            build: 24C69
+            screen: 1878x2670@3 duo
+            url: https://updates.cdn-apple.com/2026FallFCS/93115af1-9373-4350-9831-bb3913739d1a/iPhone19,4_27.3_24C69_Restore.ipsw
+            sha256: 7f506c080636afbe083c537b889dc566a40705b86aeb45f206c9bd7b2f240a68
     env:
-      ANDROI_SCREEN: 1620x2160@2 ipad
+      ANDROI_SCREEN: ${{ matrix.screen }}
       ANDROI_HZ: '60'
       ANDROK_FIPS: '1'
       GPU_HOST: tools/gpu-linux/out/gpu-host
@@ -464,20 +480,24 @@ jobs:
         run: |
           (cd androk && cargo build --release)
           (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa)
-      - name: Prepare iPadOS from Apple
+      - name: Prepare firmware from Apple
+        env:
+          IPSW_URL: ${{ matrix.url }}
+          IPSW_SHA: ${{ matrix.sha256 }}
+          FIRMWARE_BUILD: ${{ matrix.build }}
         run: |
-          U=https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw
-          curl --fail --show-error --silent --location --retry 3 -o ipad.ipsw "$U"
-          echo "51729aa3cec2225263e78fdba88c7ab6530e85d91478beb48b34731aa2f557b9  ipad.ipsw" | sha256sum --check
+          curl --fail --show-error --silent --location --retry 3 -o ipad.ipsw "$IPSW_URL"
+          echo "$IPSW_SHA  ipad.ipsw" | sha256sum --check
           mkdir -p ipad-prepared
           rust/target/release/androi-desktop --prep ipad.ipsw ipad-prepared 2>&1 | tee ipad-results/prepare.txt
           rm ipad.ipsw
-          test "$(cat ipad-prepared/prepared)" = 22H401
+          test "$(cat ipad-prepared/prepared)" = "$FIRMWARE_BUILD"
           ls ipad-prepared/root/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld | tee ipad-results/cache-files.txt
           rust/target/release/androi-ci ready ipad-prepared/root
       - name: Boot to Home Screen
         run: timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results
       - name: Boot with the full screen canvas
+        if: matrix.family == 'ipad'
         env:
           ANDROI_SCREEN: 1620x3600@2 ipad
         run: |
@@ -486,7 +506,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ipad-22H401-boot
+          name: ${{ matrix.family }}-${{ matrix.build }}-boot
           path: |
             ipad-results/**/*.png
             ipad-results/**/*.txt

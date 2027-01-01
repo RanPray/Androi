@@ -594,6 +594,7 @@ pub fn run(o: Options) -> Result<(), String> {
     // The self-test of Apple's cryptography compares its own code with a sum, and launchd restarts the phone when it fails:
     // the code for the A20 (rewrite::x1_code) and for CPUs without pointer authentication is not the one that was summed.
     if !crate::identity::IPAD.load(std::sync::atomic::Ordering::Relaxed)
+        && !crate::identity::DUO.load(std::sync::atomic::Ordering::Relaxed)
         && (!pac || crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed))
         && std::env::var_os("ANDROK_FIPS").is_none() && o.argv[0] == "/usr/libexec/cc_fips_test"
     { log("androk: the cryptography's self-test is left out"); std::process::exit(0); }

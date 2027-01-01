@@ -291,7 +291,7 @@ impl Pick {
     fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA", "iPad display"][self as usize] }
     fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?", "Choose how iPadOS fits your screen."][self as usize] }
     fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island(),
-        Pick::Firmware => firmware::ALL.iter().position(|f| f.build == firmware::current().build).unwrap_or(0), Pick::Ipa => usize::MAX,
+        Pick::Firmware => firmware::ALL.iter().position(|f| f.key() == firmware::current().key()).unwrap_or(0), Pick::Ipa => usize::MAX,
         Pick::IpadDisplay => crate::ios::ipad_fullscreen() as usize } }
     /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
     fn choices(self) -> Vec<(usize, String, String)> {
@@ -662,7 +662,7 @@ impl Ui {
 
     /// Makes `f` the firmware that is shown, started and downloaded; not while iOS runs or is prepared.
     fn switch(&mut self, f: &'static firmware::Firmware) {
-        if f.build != firmware::current().build {
+        if f.key() != firmware::current().key() {
             #[cfg(target_os = "android")]
             if matches!(self.fw, State::Downloading { .. }) { crate::android::pause_download(); }
             firmware::choose(f);
@@ -674,7 +674,7 @@ impl Ui {
     /// To an iOS that is there, when nothing is left of the chosen one.
     fn to_present(&mut self) {
         let there = firmware::present();
-        if !there.iter().any(|f| f.build == firmware::current().build) {
+        if !there.iter().any(|f| f.key() == firmware::current().key()) {
             if let Some(&f) = there.first() { self.switch(f); }
         }
     }
@@ -698,7 +698,7 @@ impl Ui {
         // The iOS screen fills the window: its touches go to iOS.
         if self.screen == Screen::Boot && crate::ios::running() {
             let (x, y) = (x / self.w, y / self.h);
-            let sent = if firmware::current().ipad() && crate::ios::has_picture() {
+            let sent = if (firmware::current().ipad() || firmware::current().duo()) && crate::ios::has_picture() {
                 let (w, h) = *crate::ios::PHONE.lock().unwrap();
                 crate::ios::ipad_touch(id, phase, x, y, w as i32, h as i32, 0)
             } else { crate::ios::touch(id, phase, x, y) };
@@ -1416,7 +1416,7 @@ impl Ui {
         self.card(d, x, y, w, h);
         d.logo(Layer::Over, x + 18.0, y + 18.0, 52.0);
         d.text(Layer::Over, x + 84.0, y + 18.0, 22.0, FontW::Black, rgba(INK, 1.0), &fw.name());
-        if firmware::present().iter().any(|f| f.build != fw.build) {
+        if firmware::present().iter().any(|f| f.key() != fw.key()) {
             let a = Action::Pick(Pick::Firmware);
             let bw = d.measure(14.0, FontW::Bold, &tr("Change")) + 28.0;
             pill(d, x + w - 18.0 - bw, y + 18.0, bw, 34.0, 17.0, 0x2C2C2E, self.pressed(a));
@@ -1550,7 +1550,8 @@ impl Ui {
     }
 
     fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
-        let y = self.title(d, y, "iOS firmware", if firmware::current().ipad() { "iPadOS 18.7.13 for iPad (7th generation)." }
+        let y = self.title(d, y, "iOS firmware", if firmware::current().duo() { "iPhone Duo · iOS 27.3" }
+            else if firmware::current().ipad() { "iPadOS 18.7.13 for iPad (7th generation)." }
             else if firmware::current().build == "22H124" { "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi." }
             else { "Androi runs the iOS 27.3 system of the iPhone 18 Pro. It is about 14.1 GB, so use Wi-Fi." });
         let end = self.firmware_card(d, y, x, w);
@@ -1758,10 +1759,10 @@ impl Ui {
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
-        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), firmware::current().island)).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), !firmware::current().ios18())).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
         for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island), ("smartphone", Pick::IpadDisplay)] {
             let ipad = firmware::current().ipad();
-            if p == Pick::IpadDisplay && !ipad || p == Pick::Size && ipad || p == Pick::Island && (ipad || firmware::current().island) { continue; }
+            if p == Pick::IpadDisplay && !ipad || p == Pick::Size && (ipad || firmware::current().duo()) || p == Pick::Island && (ipad || firmware::current().duo() || firmware::current().island) { continue; }
             rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
         }
         // Only the GPU's frames are paced.

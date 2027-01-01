@@ -430,6 +430,8 @@ fn patch(dir: &Path, pac: bool) -> Result<(), String> {
     // The A10 cache has a different layout from both iPhone builds.
     if main(dir) == MAIN_ARM64 { return prepare(dir, true, false); }
     let x1 = main(dir) == MAIN_X1;
+    // The Duo's cryptex differs from the Pro's, despite sharing its build number.
+    if crate::identity::DUO.load(Relaxed) { return prepare(dir, pac, x1); }
     // iOS 27's words are the translated ones.
     if x1 { prepare(dir, pac, x1)?; }
     apply(dir, if x1 { &CODE_27[..] } else { &CODE[..] }, true)?;
@@ -687,6 +689,9 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool, libraries: &[u64], limit
 /// Maps the cache under `root` (if any). Returns the end of the shared region.
 pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
+    let duo = std::fs::read(root.join("usr/standalone/androi/DeviceTree.bin")).is_ok_and(|tree|
+        tree.windows(b"iPhone19,4\0".len()).any(|value| value == b"iPhone19,4\0"));
+    crate::identity::DUO.store(duo, Relaxed);
     crate::identity::IPAD.store(main(&dir) == MAIN_ARM64, Relaxed);
     if !dir.join(main(&dir)).is_file() { return Ok(0); }
     crate::identity::A20.store(main(&dir) == MAIN_X1, Relaxed);
