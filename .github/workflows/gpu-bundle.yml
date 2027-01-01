@@ -1,7 +1,7 @@
 # iOS's GPU driver (reims-graphics.bundle) on a Mac, by itself: no APK waits for it. The result is an
 # artifact; it goes into rust/ios-drivers by hand, and from there into every APK (rust/build.rs).
 # Runs when this file changes (the line "Built for" below) or by hand.
-# Built for: the sync with iDroid of 30 December (reims-vgpu 54088c0)
+# Built for: iPhone arm64e and iPad (7th generation) arm64
 name: GPU bundle for iOS
 
 on:
@@ -34,7 +34,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           git config --global user.name ci; git config --global user.email ci@localhost
           androgpu/reims/scripts/gpu-sources.sh reims-vgpu
-          IOS_MIN=18.0 androgpu/reims/scripts/build-gpu.sh bundle
+          IOS_MIN=18.0 IOS_BUNDLE_UNIVERSAL=1 androgpu/reims/scripts/build-gpu.sh bundle
           cd androgpu/reims/build/gpu/bundle && ls -laR reims-graphics.bundle && tar cf "$GITHUB_WORKSPACE/bundle.tar" reims-graphics.bundle
       - uses: actions/upload-artifact@v4
         with:

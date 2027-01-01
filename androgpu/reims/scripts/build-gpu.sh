@@ -185,12 +185,13 @@ bundle_shader() {
     xxd -i -n "$symbol" "$out.metallib" | sed 's/^unsigned/static const unsigned/; /_len =/d' > "$out.inc"
 }
 
-build_bundle() {
-    local SRC=$RVG/guest/bundle OUT=$GPU_OUT/bundle COMPAT=$REPO/gpu/bundle/compat
-    local SDK MIN=${IOS_MIN:-27.0} JOBS=${JOBS:-10} OBJ=$GPU_OUT/bundle/obj
+build_bundle_slice() {
+    local ARCH=$1 B=$2
+    local SRC=$RVG/guest/bundle COMPAT=$REPO/gpu/bundle/compat
+    local SDK MIN=${IOS_MIN:-27.0} JOBS=${JOBS:-10} OBJ=$GPU_OUT/bundle/obj-$ARCH
     SDK=$(xcrun --sdk iphoneos --show-sdk-path)
     mkdir -p "$OBJ"
-    local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
+    local COMMON="-arch $ARCH -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
       -Wno-unused-parameter -I $COMPAT -I $SRC/src -I $RVG/crates/reims-vgpu-graphics/include"
     local OBJC="-fobjc-arc -Wno-unguarded-availability-new -Wno-deprecated-declarations \
       -Wno-objc-protocol-method-implementation -include $COMPAT/RgfxIOSPrefix.h -include $COMPAT/AndroiSDK26.h \
@@ -244,22 +245,33 @@ build_bundle() {
 
     # IOGPU, private (no SDK has it): the device class's superclass is a link-time
     # dependency, bound two-level so dyld loads IOGPU with the bundle; compat's stub names it.
-    local B=$OUT/reims-graphics.bundle WIRE
+    local WIRE
     rm -rf "$B"; mkdir -p "$B"
-    xcrun clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -Os -Wall -Wextra -Werror \
-        -fobjc-arc -c "$REPO/gpu/bundle/clock_icon_ticks.m" -o "$OUT/clock-icon-ticks.o"
-    xcrun clang++ -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc \
+    xcrun clang -arch "$ARCH" -isysroot "$SDK" -miphoneos-version-min="$MIN" -Os -Wall -Wextra -Werror \
+        -fobjc-arc -c "$REPO/gpu/bundle/clock_icon_ticks.m" -o "$OBJ/clock-icon-ticks.o"
+    xcrun clang++ -arch "$ARCH" -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc \
         -Wl,-objc_stubs_small -bundle -undefined dynamic_lookup \
         -framework Metal -framework Foundation -framework IOKit -framework IOSurface \
-        -F "$COMPAT" -framework IOGPU "$OBJ"/*.o "$OUT/clock-icon-ticks.o" -o "$B/reims-graphics"
+        -F "$COMPAT" -framework IOGPU "$OBJ"/*.o -o "$B/reims-graphics"
     WIRE=$(sed -n 's/^#define RGFX_VERSION \([0-9][0-9]*\)$/\1/p' \
         "$RVG/crates/reims-vgpu-graphics/include/reims_graphics_wire.h")
     # iOS bundles are flat: the plist and the executable side by side.
     sed -e 's/MacOSX/iPhoneOS/' "$SRC/Info.plist" > "$B/Info.plist"
     : > "$B/wire-version-$WIRE"
+    echo "built $ARCH slice (wire $WIRE)"
+}
+
+build_bundle() {
+    local OUT=$GPU_OUT/bundle B=$GPU_OUT/bundle/reims-graphics.bundle
+    build_bundle_slice arm64e "$B"
+    if [ "${IOS_BUNDLE_UNIVERSAL:-0}" = 1 ]; then
+        local PLAIN=$OUT/arm64/reims-graphics.bundle
+        build_bundle_slice arm64 "$PLAIN"
+        xcrun lipo -create "$B/reims-graphics" "$PLAIN/reims-graphics" -output "$OUT/reims-graphics.universal"
+        mv "$OUT/reims-graphics.universal" "$B/reims-graphics"
+        xcrun lipo "$B/reims-graphics" -verify_arch arm64 arm64e
+    fi
     codesign --force --sign - "$B"
-    echo "built $B (wire $WIRE)"
-    # Androi: the watch's and the Mac's bundles are left out.
 }
 
 build_host() {
