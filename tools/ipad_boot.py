@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boot the guest on lavapipe and capture the lock screen and Home Screen."""
 import os
+from pathlib import Path
 import re
 import subprocess
 import time
@@ -20,6 +21,19 @@ def home_visible(screen, shot, scale):
         return False
     apps = {"facetime", "files", "reminders", "maps", "camera", "books", "settings", "podcasts", "calendar"}
     return not re.search(r"press home|swipe up to open|enter passcode", words) and len(apps.intersection(words.split())) >= 2
+
+
+def verify_store(guest):
+    answer = Path(ui.ROOT) / "private/var/db/androi-inbox/com.androi.store.said"
+    deadline = time.monotonic() + 90
+    while guest.poll() is None and time.monotonic() < deadline:
+        if answer.exists() and (status := answer.read_text().strip()):
+            if status != "ok":
+                raise SystemExit(f"iPadOS did not register Androi Store: {status}")
+            ui.say("iPadOS registered Androi Store")
+            return
+        time.sleep(0.5)
+    raise SystemExit("The iPadOS app installer did not answer")
 
 
 def main():
@@ -69,6 +83,8 @@ def main():
                     else:
                         screen.shot("rotation-failed")
                         raise SystemExit("Duo Home Screen did not draw a landscape frame")
+                if mode.endswith(" ipad"):
+                    verify_store(guest)
                 print(f"Interactive screen after {time.monotonic() - started:.1f}s; inspect home-screen.png", flush=True)
                 return
         raise SystemExit("Home Screen app labels were not visible after unlock")

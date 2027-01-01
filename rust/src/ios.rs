@@ -96,6 +96,12 @@ pub fn sweep_all() { std::thread::spawn(|| for f in &firmware::ALL { if let Err(
 /// prep made them, in both places: on some phones /var is a real folder, not iOS's link to private/var.
 pub fn ready(root: &std::path::Path) -> Result<(), String> {
     install_drivers(root);
+    if build(root) == "22H401" {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(root.join(LSREBUILD.0), std::fs::Permissions::from_mode(0o755)) {
+            prep_log(&format!("iPadOS app installer: {e}"));
+        }
+    }
     crate::sileo::launchctl(root);
     disable_daemons(root);
     if let Err(e) = prune_launchd(root) { prep_log(&format!("launchd jobs: not pruned ({e})")); }
@@ -418,12 +424,13 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// firmware's file, which stays as launchd.plist.orig, again whenever a list changed; bump the number in `pruned` when a rule did.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let ios18 = !is_ios27(root);
+    let ipad = build(root) == "22H401";
     let lists = [include_str!("disabled-daemons.txt"), include_str!("kept-daemons.txt"), &OFF_27.concat()].concat();
     // FNV-1a
     let sum = lists.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     // Settings' "Without widgets": chronod starts every widget's program, again and again in iOS 27.
     let bare = setting("no_widgets", false);
-    let pruned = format!("{} {sum:016x}{}", if ios18 { "8" } else { "27-7" }, if bare { " bare" } else { "" });
+    let pruned = format!("{} {sum:016x}{}", if ipad { "ipad-1" } else if ios18 { "8" } else { "27-7" }, if bare { " bare" } else { "" });
     let dir = root.join("System/Library/xpc");
     let (cache, orig, stamp) = (dir.join("launchd.plist"), dir.join("launchd.plist.orig"), dir.join(".launchd.pruned"));
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s == pruned) { return Ok(()); }
@@ -437,6 +444,7 @@ fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
     let jobs = doc.as_dictionary_mut().and_then(|d| d.get_mut("LaunchDaemons")?.as_dictionary_mut()).ok_or("no LaunchDaemons")?;
     let all = jobs.len();
     let on_demand = prune_jobs(jobs, ios18);
+    if ipad { add_ipad_app_installer(jobs); }
     if bare { jobs.retain(|_, j| j.as_dictionary().and_then(|j| j.get("Label")?.as_string()) != Some("com.apple.chronod")); }
     let left = jobs.len();
     let tmp = dir.join("launchd.plist.tmp");
@@ -486,9 +494,18 @@ fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
     n
 }
 
-/// lsrebuild (guest/lsrebuild.c) registers the system apps with LaunchServices, once, and
-/// installs imported apps (ipa.rs). launchd has no job of its own for it, so it takes
-/// peakpowermanagerd's place: a root job that runs at load and that Androi has no use for.
+/// iPadOS needs its own job because the iPhone's peakpowermanagerd job never starts there.
+fn add_ipad_app_installer(jobs: &mut plist::Dictionary) {
+    jobs.retain(|_, job| job.as_dictionary().and_then(|j| j.get("Label")?.as_string()) != Some("com.apple.peakpowermanagerd"));
+    let mut job = plist::Dictionary::new();
+    job.insert("Label".into(), "com.androi.lsrebuild".into());
+    job.insert("ProgramArguments".into(), plist::Value::Array(vec![format!("/{}", LSREBUILD.0).into()]));
+    job.insert("RunAtLoad".into(), true.into());
+    job.insert("KeepAlive".into(), true.into());
+    jobs.insert("/System/Library/LaunchDaemons/com.androi.lsrebuild.plist".into(), plist::Value::Dictionary(job));
+}
+
+/// The app installer takes the place of an unused root daemon on iPhone firmware.
 const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));
 
 fn install_drivers(root: &std::path::Path) {
@@ -1435,7 +1452,19 @@ mod tests {
             let runs = |l: &str| jobs.get(&format!("/{l}.plist")).map(|j| j.as_dictionary().unwrap().contains_key("RunAtLoad"));
             assert_eq!((runs("com.apple.SpringBoard"), runs("com.apple.watchdogd"), runs("com.apple.siriinferenced")), (Some(true), None, Some(false)));
             assert!(jobs["/com.apple.siriinferenced.plist"].as_dictionary().unwrap().contains_key("MachServices"));
+            assert!(!jobs.contains_key("/System/Library/LaunchDaemons/com.androi.lsrebuild.plist"));
         }
+        let core = dir.join("System/Library/CoreServices");
+        std::fs::create_dir_all(&core).unwrap();
+        let mut version = plist::Dictionary::new();
+        version.insert("ProductBuildVersion".into(), "22H401".into());
+        plist::Value::Dictionary(version).to_file_binary(core.join("SystemVersion.plist")).unwrap();
+        super::prune_launchd(&dir).unwrap();
+        let plist = plist::Value::from_file(xpc.join("launchd.plist")).unwrap();
+        let jobs = plist.as_dictionary().unwrap()["LaunchDaemons"].as_dictionary().unwrap();
+        let installer = jobs["/System/Library/LaunchDaemons/com.androi.lsrebuild.plist"].as_dictionary().unwrap();
+        assert_eq!(installer["RunAtLoad"].as_boolean(), Some(true));
+        assert_eq!(installer["ProgramArguments"].as_array().unwrap()[0].as_string(), Some("/usr/libexec/peakpowermanagerd"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
