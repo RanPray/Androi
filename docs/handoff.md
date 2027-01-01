@@ -31,7 +31,9 @@
   come from Apple's manifest. The app targets the 1878×2670 inner display and allows Android to rotate
   the guest window. The ARM64 smoke test requires a 2670×1878 frame after turning the Duo Home
   Screen. In run `53100348125`, the firmware reached `/sbin/launchd` and rebooted after its
-  cryptographic self-test failed. Duo has yet to reach the Home Screen or exercise rotation in CI.
+  cryptographic self-test failed. The owner's January 1 phone log recorded the same reboot. Duo has
+  yet to reach the Home Screen or exercise rotation in CI. Its display setting now offers the inner
+  display's aspect ratio or a canvas matching the Android window, saved separately from iPadOS.
 
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this. The day-by-day notes of the
 boot (December 13 to 21) are in this file's git history.

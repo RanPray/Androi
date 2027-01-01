@@ -285,14 +285,14 @@ pub enum Confirm { RemoveFirmware, RemoveIos, CancelDownload, NewSerial, RemoveD
 /// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island. And with more than one
 /// firmware on the phone: the one to start, and the one an IPA goes into.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pick { Size, Quality, Island, Firmware, Ipa, IpadDisplay }
+pub enum Pick { Size, Quality, Island, Firmware, Ipa, DisplayFit }
 impl Pick {
-    fn file(self) -> &'static str { ["size", crate::ios::quality_file(), "island", "", "", "ipad_fullscreen"][self as usize] }
-    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA", "iPad display"][self as usize] }
-    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?", "Choose how iPadOS fits your screen."][self as usize] }
+    fn file(self) -> &'static str { ["size", crate::ios::quality_file(), "island", "", "", crate::ios::display_fit_file()][self as usize] }
+    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA", if firmware::current().duo() { "iPhone Duo display" } else { "iPad display" }][self as usize] }
+    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?", if firmware::current().duo() { "Choose how iPhone Duo fits your screen." } else { "Choose how iPadOS fits your screen." }][self as usize] }
     fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island(),
         Pick::Firmware => firmware::ALL.iter().position(|f| f.key() == firmware::current().key()).unwrap_or(0), Pick::Ipa => usize::MAX,
-        Pick::IpadDisplay => crate::ios::ipad_fullscreen() as usize } }
+        Pick::DisplayFit => crate::ios::display_fullscreen() as usize } }
     /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
     fn choices(self) -> Vec<(usize, String, String)> {
         let pixels = |q, p| { let (w, h, scale) = crate::ios::sizes(q, p); format!("{}×{}", w * scale, h * scale) };
@@ -306,7 +306,7 @@ impl Pick {
                 (i, format!("{scale}×{less}"), pixels(i, crate::ios::points()))
             }).collect(),
             Pick::Island => ["Off", "With Live Activities", "Always"].iter().enumerate().map(|(i, l)| (i, l.to_string(), String::new())).collect(),
-            Pick::IpadDisplay => ["iPad aspect ratio", "Full screen"].iter().enumerate().map(|(i, l)| (i, tr(l).into_owned(), String::new())).collect(),
+            Pick::DisplayFit => [if firmware::current().duo() { "Inner display aspect ratio" } else { "iPad aspect ratio" }, "Full screen"].iter().enumerate().map(|(i, l)| (i, tr(l).into_owned(), String::new())).collect(),
             Pick::Firmware | Pick::Ipa => firmware::ALL.iter().enumerate().filter(|(_, f)| f.prepared() || self == Pick::Firmware && State::load(f) != State::None)
                 .map(|(i, f)| (i, f.name(), f.device.to_string())).collect(),
         }
@@ -1013,7 +1013,7 @@ impl Ui {
                 if n == p.now() { return; }
                 match p {
                     Pick::Firmware if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
-                    Pick::IpadDisplay if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
+                    Pick::DisplayFit if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
                     Pick::Firmware => return self.switch(&firmware::ALL[n]),
                     Pick::Ipa => {
                         self.ipa_to = Some(&firmware::ALL[n]);
@@ -1771,9 +1771,10 @@ impl Ui {
         let max_hz = crate::ios::max_refresh();
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
         let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= max_hz).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
-        for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island), ("smartphone", Pick::IpadDisplay)] {
-            let ipad = firmware::current().ipad();
-            if p == Pick::IpadDisplay && !ipad || p == Pick::Size && (ipad || firmware::current().duo()) || p == Pick::Island && (ipad || firmware::current().duo() || firmware::current().island) { continue; }
+        for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island), ("smartphone", Pick::DisplayFit)] {
+            let fw = firmware::current();
+            let has_display_fit = fw.ipad() || fw.duo();
+            if p == Pick::DisplayFit && !has_display_fit || p == Pick::Size && has_display_fit || p == Pick::Island && (has_display_fit || fw.island) { continue; }
             rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
         }
         // Only the GPU's frames are paced.

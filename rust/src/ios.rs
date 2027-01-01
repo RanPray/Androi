@@ -655,9 +655,9 @@ pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
 pub(crate) fn choice(file: &str, unset: usize) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(unset) }
 pub fn choose(file: &str, n: usize) {
-    if std::fs::write(crate::data_dir().join(file), n.to_string()).is_ok() && file == "ipad_fullscreen" {
-        IPAD_FULLSCREEN.get_or_init(|| AtomicBool::new(n != 0)).store(n != 0, Relaxed);
-    }
+    if std::fs::write(crate::data_dir().join(file), n.to_string()).is_err() { return; }
+    let saved = match file { "ipad_fullscreen" => &IPAD_FULLSCREEN, "duo_fullscreen" => &DUO_FULLSCREEN, _ => return };
+    saved.get_or_init(|| AtomicBool::new(n != 0)).store(n != 0, Relaxed);
 }
 
 /// The app's window in pixels: iOS's screen takes its shape.
@@ -667,10 +667,13 @@ pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 /// where the window's is no phone's (tablets, unfolded ones).
 pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
     let (w, h) = *PHONE.lock().unwrap();
-    if firmware::current().duo() { return (626, 890, QUALITY[quality].0); }
+    if firmware::current().duo() {
+        let height = h.saturating_sub(home_gap(h));
+        return duo_size((w, height), QUALITY[quality].0, display_fullscreen());
+    }
     if firmware::current().ipad() {
         let height = h.saturating_sub(home_gap(h));
-        let tall = if ipad_fullscreen() && w > 0 && height > 0 { (810 * height / w).max(810) } else { 1080 };
+        let tall = if display_fullscreen() && w > 0 && height > 0 { (810 * height / w).max(810) } else { 1080 };
         let scale = QUALITY[quality].0.min(2);
         return (810, tall.min(4096 / scale), scale);
     }
@@ -678,17 +681,32 @@ pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
 }
 
 static IPAD_FULLSCREEN: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
-pub fn ipad_fullscreen() -> bool {
-    IPAD_FULLSCREEN.get_or_init(|| AtomicBool::new(choice("ipad_fullscreen", 0) != 0)).load(Relaxed)
+static DUO_FULLSCREEN: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+pub(crate) fn display_fit_file() -> &'static str { if firmware::current().duo() { "duo_fullscreen" } else { "ipad_fullscreen" } }
+pub(crate) fn display_fullscreen() -> bool {
+    let file = display_fit_file();
+    let saved = if file == "duo_fullscreen" { &DUO_FULLSCREEN } else { &IPAD_FULLSCREEN };
+    saved.get_or_init(|| AtomicBool::new(choice(file, 0) != 0)).load(Relaxed)
+}
+
+fn duo_size((w, h): (u32, u32), scale: u32, fullscreen: bool) -> (u32, u32, u32) {
+    let (short, long) = (w.min(h), w.max(h));
+    if !fullscreen || short == 0 { return (626, 890, scale); }
+    // Start with portrait dimensions even if Android is landscape. The guest handles rotation.
+    let limit = 4096 / scale;
+    let tall = 626 * long / short;
+    if tall <= limit { return (626, tall, scale); }
+    ((limit * short / long).max(320), limit, scale)
 }
 
 /// Rectangle in the Android window, in pixels. Both the frame and its touches use it.
 pub fn ipad_viewport(w: i32, h: i32) -> (i32, i32, i32, i32) {
-    if firmware::current().duo() && w > 0 && h > 0 {
+    let fw = firmware::current();
+    if w <= 0 || h <= 0 || !(fw.ipad() || fw.duo()) || display_fullscreen() { return (0, 0, w, h); }
+    if fw.duo() {
         let (wide, tall) = if w > h { (890, 626) } else { (626, 890) };
         return fit_guest(w, h, wide, tall);
     }
-    if !firmware::current().ipad() || ipad_fullscreen() || w <= 0 || h <= 0 { return (0, 0, w, h); }
     fit_ipad(w, h)
 }
 
@@ -1355,6 +1373,15 @@ mod tests {
         assert_eq!(super::fit_ipad(1080, 2400), (0, 480, 1080, 1440));
         assert_eq!(super::fit_ipad(1000, 1200), (50, 0, 900, 1200));
         assert_eq!(super::fit_ipad(1620, 2160), (0, 0, 1620, 2160));
+    }
+
+    #[test]
+    fn duo_keeps_its_ratio_or_matches_the_window_in_both_orientations() {
+        assert_eq!(super::duo_size((1080, 2400), 3, false), (626, 890, 3));
+        assert_eq!(super::duo_size((1080, 2400), 3, true), (614, 1365, 3));
+        assert_eq!(super::duo_size((2400, 1080), 3, true), (614, 1365, 3));
+        assert_eq!(super::duo_size((1080, 2400), 2, true), (626, 1391, 2));
+        assert_eq!(super::duo_size((0, 0), 2, true), (626, 890, 2));
     }
     /// A Mali-G720 stood at 12 black pictures while iOS went on starting.
     #[test]
