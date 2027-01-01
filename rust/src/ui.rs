@@ -287,7 +287,7 @@ pub enum Confirm { RemoveFirmware, RemoveIos, CancelDownload, NewSerial, RemoveD
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick { Size, Quality, Island, Firmware, Ipa, IpadDisplay }
 impl Pick {
-    fn file(self) -> &'static str { ["size", "quality", "island", "", "", "ipad_fullscreen"][self as usize] }
+    fn file(self) -> &'static str { ["size", crate::ios::quality_file(), "island", "", "", "ipad_fullscreen"][self as usize] }
     fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA", "iPad display"][self as usize] }
     fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?", "Choose how iPadOS fits your screen."][self as usize] }
     fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island(),
@@ -1600,6 +1600,7 @@ impl Ui {
         // Killed from outside while Android still has its limit on processes.
         let by_android = phase == Phase::Ended(137) && self.device.limit;
         let title = match &phase {
+            Phase::Booting | Phase::Idle if firmware::current().ipad() => "Starting iPadOS".to_string(),
             Phase::Booting | Phase::Idle => "Starting iOS".to_string(),
             Phase::Ended(0) => "androk finished".to_string(),
             Phase::Ended(_) if by_android => "Android stopped iOS".to_string(),
@@ -1767,8 +1768,9 @@ impl Ui {
 
     fn display_rows(&self) -> Vec<Row> {
         let hz = crate::ios::refresh();
+        let max_hz = crate::ios::max_refresh();
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
-        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), !firmware::current().ios18())).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
+        let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= max_hz).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
         for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island), ("smartphone", Pick::IpadDisplay)] {
             let ipad = firmware::current().ipad();
             if p == Pick::IpadDisplay && !ipad || p == Pick::Size && (ipad || firmware::current().duo()) || p == Pick::Island && (ipad || firmware::current().duo() || firmware::current().island) { continue; }

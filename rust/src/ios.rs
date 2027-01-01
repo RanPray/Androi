@@ -176,6 +176,9 @@ pub fn boot(androk: PathBuf) {
         if gpu.is_some() { let androk = androk.clone(); std::thread::spawn(move || keep_gpu(&androk)); }
         let poor = gpu.is_some() && !cpu && (DRIVER.lock().unwrap().starts_with("PanVK") || GPU_NAME.get().is_some_and(|n| n.contains("Mali")));
         if poor && icons(&root).is_err() { line("icons: not drawn anew"); }
+        let screen = screen();
+        let hz = rate();
+        line(&format!("display: {screen} at {hz} Hz"));
         let runs: [Vec<String>; 2] = [
             vec!["--log".into(), log.to_string_lossy().into(), "--selftest".into()],
             vec!["--root".into(), root.to_string_lossy().into(), "--log".into(), log.to_string_lossy().into(), "/sbin/launchd".into()],
@@ -200,9 +203,9 @@ pub fn boot(androk: PathBuf) {
                     });
                 }
             }
-            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROI_HZ", rate().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
+            code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROI_HZ", hz.to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
                 .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if is_ios27(&root) { ENV_27 } else { "" }].join(";"))
-                .env("ANDROI_GPU_ONLY", if cpu && gpu.is_some() { GPU_ONLY } else { "" }).env("ANDROI_CPU_ICONS", if poor { "1" } else { "" }).env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                .env("ANDROI_GPU_ONLY", if cpu && gpu.is_some() { GPU_ONLY } else { "" }).env("ANDROI_CPU_ICONS", if poor { "1" } else { "" }).env("ANDROI_NET", &network).env("ANDROI_SCREEN", &screen).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     mine = Some(c.id() as i32);
                     BEFORE.store(FRAMES.load(Relaxed), Relaxed);
@@ -583,20 +586,27 @@ pub fn choose_cpu(cpu: bool) { let _ = std::fs::write(crate::data_dir().join("re
 
 /// iOS's refreshes a second (Settings, file data/refresh): the XR's own 60 unless chosen. iOS 27 has a choice of its own: at 120 Hz
 /// a Snapdragon 8s Gen 4 that draws iOS 18 in time was late with every picture of iOS 27, and smooth at 60.
-pub fn refresh() -> u32 { chosen_refresh().min(fastest(GPU_NAME.get().map_or("", |n| n), !firmware::current().ios18())) }
+pub fn refresh() -> u32 { chosen_refresh().min(max_refresh()) }
+pub fn max_refresh() -> u32 {
+    let fw = firmware::current();
+    if fw.ipad() { 60 } else { fastest(GPU_NAME.get().map_or("", |n| n), !fw.ios18()) }
+}
 /// The highest rate offered. An Adreno 710 takes 7 to 11 ms for a picture of iOS 27: of 240 at 120 Hz, 187 to 222 came too late.
 /// The slower ones with it (Snapdragon 720G: 618, 695: 619), which nobody measured.
 pub fn fastest(gpu: &str, ios27: bool) -> u32 {
     let weak = gpu.strip_prefix("Adreno (TM) ").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n < 640 || (700..=710).contains(&n));
     if ios27 && weak { 60 } else { 120 }
 }
-fn refresh_file(ios27: bool) -> std::path::PathBuf { crate::data_dir().join(if ios27 { "refresh-27" } else { "refresh" }) }
-fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file(!firmware::current().ios18())).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
+fn refresh_file() -> std::path::PathBuf {
+    let fw = firmware::current();
+    crate::data_dir().join(if fw.ipad() { "refresh-ipad" } else if fw.ios18() { "refresh" } else { "refresh-27" })
+}
+fn chosen_refresh() -> u32 { std::fs::read_to_string(refresh_file()).ok().and_then(|s| s.trim().parse().ok()).filter(|h| REFRESH.contains(h)).unwrap_or(60) }
 /// What iOS is told: 60 at most on a GPU that only PanVK's small floor takes. The first, a Mali-G57 with 120 chosen, drew 28 to 47
 /// a second, three of four too late for their refresh. After iDroid's Gpu.java.
 pub fn rate() -> u32 { let hz = refresh(); if *DRIVER.lock().unwrap() == SMALL { hz.min(60) } else { hz } }
 const SMALL: &str = "PanVK (small floor)";
-pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(!firmware::current().ios18()), hz.to_string()); }
+pub fn set_refresh(hz: u32) { let _ = std::fs::write(refresh_file(), hz.to_string()); }
 pub const REFRESH: [u32; 3] = [30, 60, 120];
 
 /// Smooth frames (Settings, file data/smooth): the finished frames held back, 0 (off) to 2.
@@ -612,9 +622,11 @@ pub fn guess_after(between: i64, refresh: i64) -> Option<i64> { (between * 5 >= 
 pub const QUALITY: [(u32, bool); 5] = [(2, true), (2, false), (3, false), (1, false), (1, true)];
 /// The same from the sharpest to the lightest, for Settings.
 pub const SHARPEST: [usize; 5] = [2, 1, 0, 3, 4];
+pub(crate) fn quality_file() -> &'static str { if firmware::current().ipad() { "quality-ipad" } else { "quality" } }
 pub fn quality() -> usize {
     let fw = firmware::current();
-    let saved = choice("quality", 1);
+    // At the same logical iPad size, 1x needs a quarter as many pixels as 2x.
+    let saved = choice(quality_file(), if fw.ipad() { 3 } else { 1 });
     offered(if fw.ipad() && saved == 2 { 1 } else { saved }, fw.ios18())
 }
 /// Only iOS 18 draws right at one pixel a point: iOS 27 lays its screen out for two, too large for the panel. It gets 2x then.

@@ -434,7 +434,7 @@ jobs:
           - name: iPadOS 18.7.13 boot
             family: ipad
             build: 22H401
-            screen: 1620x2160@2 ipad
+            screen: 810x1080@1 ipad
             url: https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw
             sha256: 51729aa3cec2225263e78fdba88c7ab6530e85d91478beb48b34731aa2f557b9
           - name: iPhone Duo 27.3 boot and rotation
@@ -504,7 +504,7 @@ jobs:
       - name: Boot with the full screen canvas
         if: ${{ !cancelled() && matrix.family == 'ipad' && steps.prepare-firmware.outcome == 'success' }}
         env:
-          ANDROI_SCREEN: 1620x3600@2 ipad
+          ANDROI_SCREEN: 810x1800@1 ipad
         run: |
           rust/target/release/androi-ci ready ipad-prepared/root
           timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results/full-screen

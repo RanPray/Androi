@@ -8,8 +8,8 @@ import time
 import ui_test as ui
 
 
-def home_visible(screen, shot):
-    screen.shot(shot)
+def home_visible(screen, shot, scale):
+    ui.png(shot, screen.rows(min(scale, 2)))
     path = os.path.join(ui.OUT, f"{shot}.png")
     try:
         words = subprocess.check_output(["tesseract", path, "stdout", "--psm", "11"],
@@ -54,7 +54,7 @@ def main():
                 ui.step(screen, guest, f"home-{attempt + 1}", 0, 0, key=0x40, quiet=6, limit=25)
             else:
                 ui.step(screen, guest, f"home-{attempt + 1}", ui.W / 2, ui.H - 4, ui.W / 2, ui.H * 0.35, quiet=6, limit=25)
-            if guest.poll() is None and screen.awake and home_visible(screen, "unlock-candidate"):
+            if guest.poll() is None and screen.awake and home_visible(screen, "unlock-candidate", scale):
                 os.replace(os.path.join(ui.OUT, "unlock-candidate.png"), os.path.join(ui.OUT, "home-screen.png"))
                 if mode.endswith(" duo"):
                     screen.turn(3)
@@ -62,7 +62,7 @@ def main():
                     while guest.poll() is None and time.monotonic() < deadline:
                         with screen.lock:
                             rotated = screen.frame[:2] == expected[::-1]
-                        if rotated and home_visible(screen, "landscape-candidate"):
+                        if rotated and home_visible(screen, "landscape-candidate", scale):
                             os.replace(os.path.join(ui.OUT, "landscape-candidate.png"), os.path.join(ui.OUT, "home-landscape.png"))
                             break
                         time.sleep(0.5)
