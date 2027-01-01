@@ -5,11 +5,11 @@
 - Apple's `22H401` restore contains both iPad7,11 (J171AP, Wi-Fi) and iPad7,12 (J172AP, Cellular).
   Androi prepares the Wi-Fi identity and keeps it in its own data folder.
 - The iPad display setting offers the original 3:4 portrait canvas or the shape of the Android window.
-  Run [53100348125](https://github.com/RanPray/Androi/actions/runs/53100348125) shows the Home
-  Screen at 1620×2160 and the Lock Screen at 1620×3600. Run `53101104496` also captured the
-  Home Screen in the native mode, but the OCR subprocess timed out and the full-screen step was
-  skipped. Both iPad modes must show app labels for the smoke test to pass. The APK job requires
-  both firmware jobs.
+  Run [53102239172](https://github.com/RanPray/Androi/actions/runs/53102239172) reached the Home
+  Screen at both 1620×2160 and 1620×3600. Both iPad modes must show app labels for the smoke test
+  to pass. The regular APK job requires both firmware jobs. For internal Android testing, the owner
+  requested a signed APK from the manual `test_apk` workflow on `andarium`, first built in run
+  [53102320901](https://github.com/RanPray/Androi/actions/runs/53102320901).
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
 - iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
