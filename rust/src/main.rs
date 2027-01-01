@@ -20,7 +20,8 @@ fn main() {
         };
         let mut last = (androi::prep::Step::Done, 0u32);
         let f = std::fs::File::open(&ipsw).expect("IPSW");
-        let r = androi::prep::prepare(firmware::current(), &f, dir.as_ref(), &fetch, &mut |s, k| {
+        let fw = firmware::matching(&ipsw, f.metadata().expect("IPSW metadata").len()).expect("supported IPSW");
+        let r = androi::prep::prepare(fw, &f, dir.as_ref(), &fetch, &mut |s, k| {
             let pct = (k * 100.0) as u32;
             if (s, pct) != last { last = (s, pct); eprintln!("{s:?} {pct}%"); }
         });

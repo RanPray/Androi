@@ -25,7 +25,7 @@ pub struct Firmware {
     suffix: &'static str,
 }
 
-pub static ALL: [Firmware; 2] = [
+pub static ALL: [Firmware; 3] = [
     Firmware {
         device: "iPhone XR", identifier: "iPhone11,8", version: "18.7.2", build: "22H124", size: 8_683_872_901,
         url: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-20598/F931AA9E-D08B-48D9-BA00-E52F26A230D2/iPhone11,8_18.7.2_22H124_Restore.ipsw",
@@ -37,6 +37,12 @@ pub static ALL: [Firmware; 2] = [
         url: "https://updates.cdn-apple.com/2026FallFCS/4c230496-5bab-4de7-ba87-8c403bec5394/iPhone19,2,iPhone19,3,iPhone19,7_27.3_24C69_Restore.ipsw",
         ramdisk: None, os: "141-81742-101.dmg.aea", system_os: "141-80755-108.dmg.aea", app_os: "141-82350-110.dmg",
         device_tree: "Firmware/all_flash/DeviceTree.v63ap.im4p", island: true, folder: "ios-24C69", suffix: "-24C69",
+    },
+    Firmware {
+        device: "iPad (7th generation)", identifier: "iPad7,11", version: "18.7.13", build: "22H401", size: 7_891_304_867,
+        url: "https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw",
+        ramdisk: None, os: "094-32804-048.dmg.aea", system_os: "094-33089-048.dmg.aea", app_os: "094-32850-048.dmg",
+        device_tree: "Firmware/all_flash/DeviceTree.j171ap.im4p", island: false, folder: "ios-22H401", suffix: "-22H401",
     },
 ];
 
@@ -50,7 +56,9 @@ impl Firmware {
     /// Where its .ipsw is, as Android's file picker gave it.
     pub fn uri(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}.uri", self.suffix)) }
     fn state(&self) -> PathBuf { crate::data_dir().join(format!("firmware{}", self.suffix)) }
-    pub fn name(&self) -> String { format!("iOS {}", self.version) }
+    pub fn ipad(&self) -> bool { self.identifier.starts_with("iPad") }
+    pub fn ios18(&self) -> bool { self.version.starts_with("18.") }
+    pub fn name(&self) -> String { format!("{} {}", if self.ipad() { "iPadOS" } else { "iOS" }, self.version) }
 }
 
 /// The firmware chosen last, as its place in ALL; usize::MAX: not read yet.

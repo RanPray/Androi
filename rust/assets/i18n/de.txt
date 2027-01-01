@@ -296,3 +296,8 @@ iOS entfernen
 iOS {} wird mit seinen Apps, Fotos und Einstellungen gelöscht. Um es wieder zu nutzen, bereite es neu vor.
 iOS entfernt
 iOS konnte nicht entfernt werden
+iPad-Anzeige
+Wähle, wie iPadOS auf den Bildschirm passt.
+iPad-Seitenverhältnis
+Vollbild
+iPadOS 18.7.13 für iPad (7. Generation).

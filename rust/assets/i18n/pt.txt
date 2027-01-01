@@ -296,3 +296,8 @@ Remover iOS
 O iOS {} é apagado com os apps, fotos e ajustes. Para usá-lo de novo, prepare-o outra vez.
 iOS removido
 Não foi possível remover o iOS
+Tela do iPad
+Escolha como o iPadOS se ajusta à tela.
+Proporção do iPad
+Tela cheia
+iPadOS 18.7.13 para iPad (7ª geração).

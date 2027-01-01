@@ -469,7 +469,12 @@ impl Renderer {
                 multiview_mask: None,
             });
             p.set_pipeline(&self.present_pipe.as_ref().unwrap().1);
-            p.set_bind_group(0, self.screen.as_ref().filter(|_| !self.hide_screen).map_or(&t.bg_present, |s| &s.1), &[]);
+            let screen = self.screen.as_ref().filter(|_| !self.hide_screen);
+            if screen.is_some() && crate::firmware::current().ipad() {
+                let (x, y, w, h) = crate::ios::ipad_viewport(t.w as i32, t.h as i32);
+                p.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            }
+            p.set_bind_group(0, screen.map_or(&t.bg_present, |s| &s.1), &[]);
             p.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);

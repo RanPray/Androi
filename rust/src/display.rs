@@ -252,7 +252,8 @@ fn apply(s: &mut State, frame: Option<Frame>) {
             const SRGB: i32 = 142_671_872;
             (a.transparency)(t, l.control, OPAQUE);
             (a.data_space)(t, l.control, SRGB);
-            (a.geometry)(t, l.control, &ARect { l: 0, t: 0, r: w, b: h }, &ARect { l: 0, t: 0, r: l.w, b: l.h }, 0);
+            let (x, y, width, height) = crate::ios::ipad_viewport(l.w, l.h);
+            (a.geometry)(t, l.control, &ARect { l: 0, t: 0, r: w, b: h }, &ARect { l: x, t: y, r: x + width, b: y + height }, 0);
         }
         (a.visibility)(t, l.control, look.0 as i8);
         l.told = Some(look);

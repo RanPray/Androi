@@ -201,7 +201,7 @@ pub fn boot(androk: PathBuf) {
                 }
             }
             code = match cmd.args(&args).env("ANDROK_TRACE_FOR", "").env("ANDROK_OSLOG_FOR", "").env("ANDROI_HZ", rate().to_string()).env("ANDROI_SMOOTH", smooth().to_string()).env("ANDROI_PANEL", &panel).env("ANDROI_AUDIO", &audio).env("ANDROI_HAPTIC", &haptic).env("ANDROI_BATTERY", &battery).env("ANDROI_GPU", gpu.as_deref().unwrap_or(""))
-                .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if build(&root) == "22H124" { "" } else { ENV_27 }].join(";"))
+                .env("ANDROI_SYSTEM_ENV", [if gpu.is_some() { GPU_ENV } else { "" }, if is_ios27(&root) { ENV_27 } else { "" }].join(";"))
                 .env("ANDROI_GPU_ONLY", if cpu && gpu.is_some() { GPU_ONLY } else { "" }).env("ANDROI_CPU_ICONS", if poor { "1" } else { "" }).env("ANDROI_NET", &network).env("ANDROI_SCREEN", screen()).env("ANDROI_CAMERA", &camera).env("ANDROI_LENSES", lenses).env("ANDROI_MIC", &mic).env("ANDROI_TWEAKS", if setting("tweaks", false) { "1" } else { "" }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
                 Ok(mut c) => {
                     mine = Some(c.id() as i32);
@@ -291,6 +291,7 @@ pub fn remove_passcode() -> bool { std::fs::remove_file(passcode()).is_ok() }
 /// shortcut: labels the system disabled itself are replaced; merge them if one matters.
 /// The build number of the iOS in `root`.
 fn build(root: &std::path::Path) -> String { system(root, "ProductBuildVersion").unwrap_or_else(|| "22H124".into()) }
+fn is_ios27(root: &std::path::Path) -> bool { build(root) == "24C69" }
 pub fn version(root: &std::path::Path) -> String { system(root, "ProductVersion").unwrap_or_else(|| "18.7.2".into()) }
 fn system(root: &std::path::Path, key: &str) -> Option<String> {
     let v = plist::Value::from_file(root.join("System/Library/CoreServices/SystemVersion.plist")).ok()?;
@@ -413,7 +414,7 @@ fn labels(list: &'static str) -> std::collections::HashSet<&'static str> {
 /// so they start on demand. After iDroid's fwprep pruneLaunchdCache (GPL-3.0). Made from the
 /// firmware's file, which stays as launchd.plist.orig, again whenever a list changed; bump the number in `pruned` when a rule did.
 fn prune_launchd(root: &std::path::Path) -> Result<(), String> {
-    let ios18 = build(root) == "22H124";
+    let ios18 = !is_ios27(root);
     let lists = [include_str!("disabled-daemons.txt"), include_str!("kept-daemons.txt"), &OFF_27.concat()].concat();
     // FNV-1a
     let sum = lists.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -488,7 +489,7 @@ fn prune_jobs(jobs: &mut plist::Dictionary, ios18: bool) -> usize {
 const LSREBUILD: (&str, &[u8]) = ("usr/libexec/peakpowermanagerd", include_bytes!("../guest/lsrebuild"));
 
 fn install_drivers(root: &std::path::Path) {
-    let ios18 = build(root) == "22H124";
+    let ios18 = !is_ios27(root);
     for (rel, bytes) in DRIVERS.iter().chain([&LSREBUILD]) {
         if !ios18 && rel.ends_with("ShutterLiquid.metallib") { continue; } // in place of 18.7.2's own shaders
         // The same plug-in under the name iOS 27 looks for.
@@ -611,11 +612,15 @@ pub fn guess_after(between: i64, refresh: i64) -> Option<i64> { (between * 5 >= 
 pub const QUALITY: [(u32, bool); 5] = [(2, true), (2, false), (3, false), (1, false), (1, true)];
 /// The same from the sharpest to the lightest, for Settings.
 pub const SHARPEST: [usize; 5] = [2, 1, 0, 3, 4];
-pub fn quality() -> usize { offered(choice("quality", 1), firmware::current().build == "22H124") }
+pub fn quality() -> usize {
+    let fw = firmware::current();
+    let saved = choice("quality", 1);
+    offered(if fw.ipad() && saved == 2 { 1 } else { saved }, fw.ios18())
+}
 /// Only iOS 18 draws right at one pixel a point: iOS 27 lays its screen out for two, too large for the panel. It gets 2x then.
 pub fn offered(q: usize, ios18: bool) -> usize { match q { 3 if !ios18 => 1, 4 if !ios18 => 0, 0..=4 => q, _ => 1 } }
 /// iOS's Dynamic Island (Settings, file data/island): 0 off, 1 while a Live Activity runs, 2 always. An iPhone that has one always shows it.
-pub fn island() -> usize { if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
+pub fn island() -> usize { if firmware::current().ipad() { 0 } else if firmware::current().island { 2 } else { choice("island", 0).min(2) } }
 /// How wide iOS's screen is in points (Settings, file data/size): fewer make everything larger; 0 fits the phone's pixels.
 pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
@@ -629,7 +634,42 @@ pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 /// where the window's is no phone's (tablets, unfolded ones).
 pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
     let (w, h) = *PHONE.lock().unwrap();
+    if firmware::current().ipad() {
+        let height = h.saturating_sub(home_gap(h));
+        let tall = if ipad_fullscreen() && w > 0 && height > 0 { (810 * height / w).max(810) } else { 1080 };
+        return (810, tall, QUALITY[quality].0.min(2));
+    }
     fit(quality, points, (w, h), home_gap(h))
+}
+
+pub fn ipad_fullscreen() -> bool { choice("ipad_fullscreen", 0) != 0 }
+
+/// Rectangle in the Android window, in pixels. Both the frame and its touches use it.
+pub fn ipad_viewport(w: i32, h: i32) -> (i32, i32, i32, i32) {
+    if !firmware::current().ipad() || ipad_fullscreen() || w <= 0 || h <= 0 { return (0, 0, w, h); }
+    fit_ipad(w, h)
+}
+
+fn fit_ipad(w: i32, h: i32) -> (i32, i32, i32, i32) {
+    let (width, height) = if w * 4 <= h * 3 { (w, (w * 4 / 3).max(1)) } else { ((h * 3 / 4).max(1), h) };
+    ((w - width) / 2, (h - height) / 2, width, height)
+}
+
+/// Ignore a finger placed on a margin. Clamp a drag that began in the picture when it leaves it.
+pub fn ipad_touch(finger: u64, phase: u8, x: f32, y: f32, w: i32, h: i32, gap: i32) -> bool {
+    static FINGERS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    let (left, top, width, height) = ipad_viewport(w, h - gap);
+    let x = (x * w as f32 - left as f32) / width.max(1) as f32;
+    let y = (y * h as f32 - top as f32) / height.max(1) as f32;
+    let mut fingers = FINGERS.lock().unwrap();
+    if phase == 0 {
+        fingers.retain(|&f| f != finger);
+        if !((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)) { return true; }
+        fingers.push(finger);
+    } else if !fingers.contains(&finger) { return true; }
+    if phase == 2 { fingers.retain(|&f| f != finger); }
+    drop(fingers);
+    touch(finger, phase, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
 }
 
 /// How high Android's own swipe up begins, in pixels (MainActivity.gestureBar).

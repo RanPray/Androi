@@ -296,3 +296,8 @@ Padam iOS
 iOS {} akan dipadam bersama aplikasi, foto dan tetapannya. Untuk menggunakannya lagi, sediakannya semula.
 iOS dipadam
 iOS tidak dapat dipadam
+Paparan iPad
+Pilih cara iPadOS dimuatkan pada skrin.
+Nisbah aspek iPad
+Skrin penuh
+iPadOS 18.7.13 untuk iPad (generasi ke-7).

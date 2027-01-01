@@ -593,7 +593,10 @@ pub fn run(o: Options) -> Result<(), String> {
     if end != 0 { vm::above(end); }
     // The self-test of Apple's cryptography compares its own code with a sum, and launchd restarts the phone when it fails:
     // the code for the A20 (rewrite::x1_code) and for CPUs without pointer authentication is not the one that was summed.
-    if (!pac || crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed)) && std::env::var_os("ANDROK_FIPS").is_none() && o.argv[0] == "/usr/libexec/cc_fips_test" { log("androk: the cryptography's self-test is left out"); std::process::exit(0); }
+    if !crate::identity::IPAD.load(std::sync::atomic::Ordering::Relaxed)
+        && (!pac || crate::identity::A20.load(std::sync::atomic::Ordering::Relaxed))
+        && std::env::var_os("ANDROK_FIPS").is_none() && o.argv[0] == "/usr/libexec/cc_fips_test"
+    { log("androk: the cryptography's self-test is left out"); std::process::exit(0); }
     let (ef, eimg) = open_image(&fs, &o.argv[0])?;
     if eimg.filetype != macho::MH_EXECUTE { return Err(format!("{} is not an executable", o.argv[0])); }
     let (lo, hi) = eimg.span(vm::LO);

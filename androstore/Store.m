@@ -16,7 +16,12 @@ static NSArray* first_servers(void) {
     @"https://raw.githubusercontent.com/RanPray/Androi/androi-store/apps.json",  // ours: the branch androi-store of this repository
     @"https://apps.altstore.io/", @"https://alt.getutm.app/", @"https://provenance-emu.com/apps.json", @"https://altstore.oatmealdome.me/",
     @"https://xitrix.github.io/iTorrent/AltStore.json", @"https://ish.app/altstore.json", @"https://pokemmo.com/altstore/",
-    @"https://alt.crystall1ne.dev/", @"https://community-apps.sidestore.io/sidecommunity.json", GALLERY
+    @"https://alt.crystall1ne.dev/", @"https://community-apps.sidestore.io/sidecommunity.json", GALLERY,
+    @"https://ipa.cypwn.xyz/cypwn.json",
+    @"https://raw.githubusercontent.com/MALERUPT/AltStore/main/source.json",
+    @"https://raw.githubusercontent.com/globlular/repo/refs/heads/main/cypwn_unique_newest.json",
+    @"https://raw.githubusercontent.com/sytsu/source/main/apps.json",
+    @"https://raw.githubusercontent.com/james-james23/ipalibrary-source/main/ipalibrary_source.json"
   ];
 }
 /// AltGallery also lists changed copies of paid and closed apps, tools against iOS and pirate players. These are the ones

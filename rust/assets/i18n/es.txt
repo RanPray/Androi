@@ -296,3 +296,8 @@ Eliminar iOS
 iOS {} se elimina con sus apps, fotos y ajustes. Para volver a usarlo, prepáralo de nuevo.
 iOS eliminado
 No se pudo eliminar iOS
+Pantalla del iPad
+Elige cómo se ajusta iPadOS a la pantalla.
+Proporción del iPad
+Pantalla completa
+iPadOS 18.7.13 para iPad (7.ª generación).

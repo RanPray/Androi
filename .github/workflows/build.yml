@@ -24,8 +24,8 @@ jobs:
 
   build:
     # Cargo checks gate the APK. GPU build failures can still fall back to cached or CPU rendering.
-    needs: [cargo-checks, gpu-host, gpu-bundle]
-    if: ${{ !cancelled() && needs.cargo-checks.result == 'success' }}
+    needs: [cargo-checks, gpu-host, gpu-bundle, ipad-boot]
+    if: ${{ !cancelled() && needs.cargo-checks.result == 'success' && (github.ref != 'refs/heads/andarium' || needs.ipad-boot.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -417,6 +417,71 @@ jobs:
             ui/*.log
             ui/*.out
             ui/*.plist
+
+  ipad-boot:
+    name: iPadOS 18.7.13 boot
+    if: ${{ github.ref == 'refs/heads/andarium' && !inputs.only }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 95
+    env:
+      ANDROI_SCREEN: 1620x2160@2
+      ANDROI_HZ: '60'
+      ANDROK_FIPS: '1'
+      GPU_HOST: tools/gpu-linux/out/gpu-host
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools and disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          rustup toolchain install stable --profile minimal
+          mkdir -p ipad-results
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            androk
+            rust
+      - uses: actions/cache@v4
+        id: ipad-gpu
+        with:
+          path: tools/gpu-linux/out
+          key: gpu-linux-${{ hashFiles('tools/gpu-linux/build.sh', 'tools/gpu-linux/*.rs', 'tools/gpu-linux/*/*.h', 'androgpu/reims/gpu/**', 'androgpu/reims/kernel/*') }}
+      - name: Linux GPU host
+        if: steps.ipad-gpu.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y -q libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libdecor-0-dev libvulkan-dev
+          git config --global user.name ci
+          git config --global user.email ci@localhost
+          tools/gpu-linux/build.sh
+          rm -rf androgpu/reims/work
+      - name: Build androk and the firmware tools
+        run: |
+          (cd androk && cargo build --release)
+          (cd rust && cargo build --release --bin androi-desktop --bin androi-ci --bin androi-ipa)
+      - name: Prepare iPadOS from Apple
+        run: |
+          U=https://updates.cdn-apple.com/2026WinterFCS/34ac9be4-8e8a-450f-800f-2a4d51a2deb4/iPad_10.2_18.7.13_22H401_Restore.ipsw
+          curl --fail --show-error --silent --location --retry 3 -o ipad.ipsw "$U"
+          echo "51729aa3cec2225263e78fdba88c7ab6530e85d91478beb48b34731aa2f557b9  ipad.ipsw" | sha256sum --check
+          mkdir -p ipad-prepared
+          rust/target/release/androi-desktop --prep ipad.ipsw ipad-prepared 2>&1 | tee ipad-results/prepare.txt
+          rm ipad.ipsw
+          test "$(cat ipad-prepared/prepared)" = 22H401
+          ls ipad-prepared/root/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld | tee ipad-results/cache-files.txt
+          rust/target/release/androi-ci ready ipad-prepared/root
+      - name: Boot to Home Screen
+        run: timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipad-22H401-boot
+          path: |
+            ipad-results/*.png
+            ipad-results/*.txt
+            ipad-results/boot1.log
+            ipad-results/boot1.out
+            ipad-results/gpu-host1.log
 
   androk:
     if: ${{ !inputs.only }}

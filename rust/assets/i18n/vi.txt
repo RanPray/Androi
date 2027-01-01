@@ -296,3 +296,8 @@ Xóa iOS
 iOS {} sẽ bị xóa cùng ứng dụng, ảnh và cài đặt. Để dùng lại, hãy chuẩn bị lại.
 Đã xóa iOS
 Không thể xóa iOS
+Màn hình iPad
+Chọn cách iPadOS hiển thị trên màn hình.
+Tỷ lệ màn hình iPad
+Toàn màn hình
+iPadOS 18.7.13 cho iPad (thế hệ thứ 7).

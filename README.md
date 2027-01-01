@@ -242,6 +242,8 @@ under [Licenses](#licenses).
 **Androi** is free software under the **GNU General Public License, version 3** ([LICENSE](LICENSE)).
 Copyright (C) 2026 RanPray and the Androi contributors.
 
+OpenAI Codex contributed the iPadOS firmware integration, display settings, Store sources and CI checks for 0.5.
+
 Parts and works Androi includes or builds on:
 
 | Part | Where | License |

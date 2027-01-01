@@ -296,3 +296,8 @@ Hapus iOS
 iOS {} akan dihapus beserta aplikasi, foto, dan pengaturannya. Untuk memakainya lagi, siapkan lagi.
 iOS dihapus
 iOS tidak bisa dihapus
+Tampilan iPad
+Pilih cara iPadOS mengisi layar.
+Rasio asli iPad
+Layar penuh
+iPadOS 18.7.13 untuk iPad (generasi ke-7).

@@ -296,3 +296,8 @@ iOS'u kaldır
 iOS {} uygulamaları, fotoğrafları ve ayarlarıyla birlikte silinir. Yeniden kullanmak için tekrar hazırla.
 iOS kaldırıldı
 iOS kaldırılamadı
+iPad ekranı
+iPadOS’in ekranınıza nasıl sığacağını seçin.
+iPad en boy oranı
+Tam ekran
+iPad (7. nesil) için iPadOS 18.7.13.

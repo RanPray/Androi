@@ -8,13 +8,16 @@ const XR: Phone = Phone { ios: "18.7.2", build: "22H124", darwin: "24.6.0", kern
     model: "iPhone11,8", board: "N841AP", target: "N841", chip: 0x8020, board_id: 0x0C };
 const PRO_18: Phone = Phone { ios: "27.3", build: "24C69", darwin: "27.3.0", kernel: "Darwin Kernel Version 27.3.0: Sat Nov 14 17:38:01 PST 2026; root:xnu-13432.62.1~10/RELEASE_ARM64_T8160",
     model: "iPhone19,2", board: "V63AP", target: "V63", chip: 0x8160, board_id: 0x0A };
+const IPAD_7: Phone = Phone { ios: "18.7.13", build: "22H401", darwin: "24.6.0", kernel: "Darwin Kernel Version 24.6.0: RELEASE_ARM64_T8010",
+    model: "iPad7,11", board: "J171AP", target: "J171", chip: 0x8010, board_id: 0x1C };
 
 /// Whether the shared cache is the one for the A20 (run/cache.rs): iOS 27 on an iPhone 18 Pro.
 pub static A20: AtomicBool = AtomicBool::new(false);
+pub static IPAD: AtomicBool = AtomicBool::new(false);
 
 /// The CPU's subtype, as programs name it: arm64e_x1 on the A20, arm64e before.
-pub fn cpu_subtype() -> u32 { if A20.load(Relaxed) { 12 } else { 2 } }
+pub fn cpu_subtype() -> u32 { if A20.load(Relaxed) { 12 } else if IPAD.load(Relaxed) { 0 } else { 2 } }
 /// How well the CPU runs a program of the subtype (kern.grade_cputype), 0 not at all: its own first, then arm64e, then arm64.
-pub fn grade(subtype: u32) -> i32 { match subtype { 12 if A20.load(Relaxed) => 4, 2 => 3, 0 | 1 => 2, _ => 0 } }
+pub fn grade(subtype: u32) -> i32 { match subtype { 12 if A20.load(Relaxed) => 4, 2 if !IPAD.load(Relaxed) => 3, 0 | 1 => 2, _ => 0 } }
 
-pub fn phone() -> &'static Phone { if A20.load(Relaxed) { &PRO_18 } else { &XR } }
+pub fn phone() -> &'static Phone { if A20.load(Relaxed) { &PRO_18 } else if IPAD.load(Relaxed) { &IPAD_7 } else { &XR } }

@@ -1,5 +1,15 @@
 # Handoff: how Androi stands, and how to go on
 
+## 0.5 iPadOS bring-up on andarium
+
+- Apple's `22H401` restore contains both iPad7,11 (J171AP, Wi-Fi) and iPad7,12 (J172AP, Cellular).
+  Androi prepares the Wi-Fi identity and keeps it in its own data folder.
+- The iPad display setting offers the original 3:4 portrait canvas or the shape of the Android window.
+  The APK job on this branch requires the arm64 iPadOS smoke job. Inspect its lock screen, Home button
+  frames, and the guest log to distinguish a usable Home Screen from a boot animation.
+- Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
+  Verification of app installs and iPadOS display and touches on a phone is still pending.
+
 For any AI or person picking up Androi. Read `CLAUDE.md` first, then this. The day-by-day notes of the
 boot (December 13 to 21) are in this file's git history.
 

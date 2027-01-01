@@ -296,3 +296,8 @@ Supprimer iOS
 iOS {} est supprimé avec ses apps, photos et réglages. Pour l’utiliser à nouveau, préparez-le encore.
 iOS supprimé
 Impossible de supprimer iOS
+Affichage de l’iPad
+Choisissez comment iPadOS s’adapte à l’écran.
+Format de l’iPad
+Plein écran
+iPadOS 18.7.13 pour iPad (7e génération).

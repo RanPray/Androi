@@ -26,6 +26,7 @@ pub fn take_ended() -> bool { ENDED.swap(false, Relaxed) }
 
 /// The window's height over the picture's (ios::home_gap), as an f32's bits.
 static STRETCH: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static WINDOW_SIZE: std::sync::Mutex<(i32, i32, i32)> = std::sync::Mutex::new((0, 0, 0));
 
 /// iOS's window opens or comes to the front.
 pub fn open(keep_nav: bool) {
@@ -56,6 +57,7 @@ extern "system" fn Java_com_androi_IosActivity_window(env: *mut c_void, _: *mut 
             ANativeWindow_unlockAndPost(win);
         }
         let (h, gap) = (h.max(1), crate::ios::home_gap(h.max(0) as u32) as i32);
+        *WINDOW_SIZE.lock().unwrap() = (w, h, gap);
         STRETCH.store((h as f32 / (h - gap) as f32).to_bits(), Relaxed);
         crate::display::own_window(win, w, h - gap);
         ANativeWindow_release(win); // the layer keeps what it needs
@@ -63,6 +65,11 @@ extern "system" fn Java_com_androi_IosActivity_window(env: *mut c_void, _: *mut 
 }
 #[no_mangle]
 extern "system" fn Java_com_androi_IosActivity_touch(_: *mut c_void, _: *mut c_void, finger: i32, phase: i32, x: f32, y: f32) {
+    if crate::firmware::current().ipad() {
+        let (w, h, gap) = *WINDOW_SIZE.lock().unwrap();
+        crate::ios::ipad_touch(finger as u64, phase as u8, x, y, w, h, gap);
+        return;
+    }
     // Under a raised picture it is iOS's bottom edge.
     crate::ios::touch(finger as u64, phase as u8, x, (y * f32::from_bits(STRETCH.load(Relaxed))).min(1.0));
 }

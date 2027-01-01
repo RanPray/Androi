@@ -296,3 +296,8 @@ Remove iOS
 iOS {} is deleted with its apps, photos and settings. To use it again, prepare it again.
 iOS removed
 iOS could not be removed
+iPad display
+Choose how iPadOS fits your screen.
+iPad aspect ratio
+Full screen
+iPadOS 18.7.13 for iPad (7th generation).

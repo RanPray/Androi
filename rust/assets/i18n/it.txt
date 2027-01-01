@@ -296,3 +296,8 @@ Rimuovi iOS
 iOS {} viene eliminato con app, foto e impostazioni. Per usarlo di nuovo, preparalo ancora.
 iOS rimosso
 Impossibile rimuovere iOS
+Schermo iPad
+Scegli come adattare iPadOS allo schermo.
+Proporzioni iPad
+Schermo intero
+iPadOS 18.7.13 per iPad (7ª generazione).

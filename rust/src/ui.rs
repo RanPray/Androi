@@ -285,26 +285,28 @@ pub enum Confirm { RemoveFirmware, RemoveIos, CancelDownload, NewSerial, RemoveD
 /// Settings with a list of choices, after iDroid's: how large iOS draws, how sharp, and its island. And with more than one
 /// firmware on the phone: the one to start, and the one an IPA goes into.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pick { Size, Quality, Island, Firmware, Ipa }
+pub enum Pick { Size, Quality, Island, Firmware, Ipa, IpadDisplay }
 impl Pick {
-    fn file(self) -> &'static str { ["size", "quality", "island", "", ""][self as usize] }
-    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA"][self as usize] }
-    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?"][self as usize] }
+    fn file(self) -> &'static str { ["size", "quality", "island", "", "", "ipad_fullscreen"][self as usize] }
+    fn title(self) -> &'static str { ["Interface size", "Rendering quality", "Dynamic Island", "iOS firmware", "Import IPA", "iPad display"][self as usize] }
+    fn note(self) -> &'static str { ["Fewer points enlarge the interface.", "Fewer pixels are less work and less heat.", "iOS shows it at the camera.", "Each iOS keeps its own apps and settings.", "Which iOS gets the app?", "Choose how iPadOS fits your screen."][self as usize] }
     fn now(self) -> usize { match self { Pick::Size => crate::ios::points(), Pick::Quality => crate::ios::quality(), Pick::Island => crate::ios::island(),
-        Pick::Firmware => firmware::ALL.iter().position(|f| f.build == firmware::current().build).unwrap_or(0), Pick::Ipa => usize::MAX } }
+        Pick::Firmware => firmware::ALL.iter().position(|f| f.build == firmware::current().build).unwrap_or(0), Pick::Ipa => usize::MAX,
+        Pick::IpadDisplay => crate::ios::ipad_fullscreen() as usize } }
     /// Each choice: what is saved for it, its name, and the pixels iOS draws then.
     fn choices(self) -> Vec<(usize, String, String)> {
         let pixels = |q, p| { let (w, h, scale) = crate::ios::sizes(q, p); format!("{}×{}", w * scale, h * scale) };
         let q = crate::ios::quality();
         match self {
             Pick::Size => crate::ios::POINTS.iter().map(|&p| (p, if p == 0 { format!("{} · {} pt", tr("Auto"), crate::ios::sizes(q, 0).0) } else { format!("{p} pt wide") }, pixels(q, p))).collect(),
-            Pick::Quality => crate::ios::SHARPEST.iter().filter(|&&i| crate::ios::offered(i, firmware::current().build == "22H124") == i).map(|&i| {
+            Pick::Quality => crate::ios::SHARPEST.iter().filter(|&&i| crate::ios::offered(i, firmware::current().ios18()) == i && (!firmware::current().ipad() || crate::ios::QUALITY[i].0 <= 2)).map(|&i| {
                 let (scale, plain) = crate::ios::QUALITY[i];
                 // Reduce Transparency: iOS 18 has blurs to lose, the later ones their glass (those with an island of their own).
                 let less = if !plain { String::new() } else { format!(" · {}", tr(if firmware::current().island { "no liquid glass" } else { "no blur" })) };
                 (i, format!("{scale}×{less}"), pixels(i, crate::ios::points()))
             }).collect(),
             Pick::Island => ["Off", "With Live Activities", "Always"].iter().enumerate().map(|(i, l)| (i, l.to_string(), String::new())).collect(),
+            Pick::IpadDisplay => ["iPad aspect ratio", "Full screen"].iter().enumerate().map(|(i, l)| (i, tr(l).into_owned(), String::new())).collect(),
             Pick::Firmware | Pick::Ipa => firmware::ALL.iter().enumerate().filter(|(_, f)| f.prepared() || self == Pick::Firmware && State::load(f) != State::None)
                 .map(|(i, f)| (i, f.name(), f.device.to_string())).collect(),
         }
@@ -694,7 +696,14 @@ impl Ui {
     /// phase 0 down, 1 move, 2 up.
     pub fn touch(&mut self, id: u64, phase: u8, x: f32, y: f32) {
         // The iOS screen fills the window: its touches go to iOS.
-        if self.screen == Screen::Boot && crate::ios::running() && crate::ios::touch(id, phase, x / self.w, y / self.h) { return; }
+        if self.screen == Screen::Boot && crate::ios::running() {
+            let (x, y) = (x / self.w, y / self.h);
+            let sent = if firmware::current().ipad() && crate::ios::has_picture() {
+                let (w, h) = *crate::ios::PHONE.lock().unwrap();
+                crate::ios::ipad_touch(id, phase, x, y, w as i32, h as i32, 0)
+            } else { crate::ios::touch(id, phase, x, y) };
+            if sent { return; }
+        }
         match phase {
             0 => {
                 if self.touch.is_some() { return; }
@@ -1004,6 +1013,7 @@ impl Ui {
                 if n == p.now() { return; }
                 match p {
                     Pick::Firmware if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
+                    Pick::IpadDisplay if crate::ios::running() || crate::ios::busy() => return self.toast("Stop iOS first"),
                     Pick::Firmware => return self.switch(&firmware::ALL[n]),
                     Pick::Ipa => {
                         self.ipa_to = Some(&firmware::ALL[n]);
@@ -1540,7 +1550,8 @@ impl Ui {
     }
 
     fn setup_firmware(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
-        let y = self.title(d, y, "iOS firmware", if firmware::current().build == "22H124" { "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi." }
+        let y = self.title(d, y, "iOS firmware", if firmware::current().ipad() { "iPadOS 18.7.13 for iPad (7th generation)." }
+            else if firmware::current().build == "22H124" { "Androi runs the iOS 18.7.2 system of the iPhone XR. It is about 8.7 GB, so use Wi-Fi." }
             else { "Androi runs the iOS 27.3 system of the iPhone 18 Pro. It is about 14.1 GB, so use Wi-Fi." });
         let end = self.firmware_card(d, y, x, w);
         let end = self.other_firmwares(d, end, x, w);
@@ -1748,8 +1759,9 @@ impl Ui {
         let hz = crate::ios::refresh();
         let language = match crate::i18n::chosen() { Some(l) => LANGS[l].name.into(), None => format!("{} · {}", tr("Auto"), LANGS[crate::i18n::system()].name) };
         let mut rows = vec![Row::Value("languages", "Language", language, Action::Language), Row::Value("house", "Navigation", self.raise_name(crate::ios::raised()), Action::Navigation), Row::Choice("gauge", "Refresh rate", crate::ios::REFRESH.iter().filter(|&&h| h <= crate::ios::fastest(crate::ios::GPU_NAME.get().map_or("", |n| n), firmware::current().island)).map(|&h| (h.to_string(), h == hz, Action::Refresh(h))).collect())];
-        for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island)] {
-            if p == Pick::Island && firmware::current().island { continue; } // always on, as on that iPhone
+        for (ic, p) in [("smartphone", Pick::Size), ("monitor-smartphone", Pick::Quality), ("info", Pick::Island), ("smartphone", Pick::IpadDisplay)] {
+            let ipad = firmware::current().ipad();
+            if p == Pick::IpadDisplay && !ipad || p == Pick::Size && ipad || p == Pick::Island && (ipad || firmware::current().island) { continue; }
             rows.push(Row::Value(ic, p.title(), p.value(), Action::Pick(p)));
         }
         // Only the GPU's frames are paced.

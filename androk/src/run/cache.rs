@@ -16,7 +16,10 @@ pub const DIR: &str = "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
 const MAIN: &str = "dyld_shared_cache_arm64e";
 /// iOS 27's for the A20, whose instructions no phone has: x1_part writes others.
 const MAIN_X1: &str = "dyld_shared_cache_arm64e_x1";
-fn main(dir: &Path) -> &'static str { if dir.join(MAIN_X1).is_file() { MAIN_X1 } else { MAIN } }
+const MAIN_ARM64: &str = "dyld_shared_cache_arm64";
+fn main(dir: &Path) -> &'static str {
+    [MAIN_X1, MAIN, MAIN_ARM64].into_iter().find(|p| dir.join(p).is_file()).unwrap_or(MAIN)
+}
 /// What x1_part had no room for in its place: [count, then address and length of each], then their pages.
 const ROOMS: &str = ".androk-rooms";
 
@@ -39,7 +42,7 @@ fn mappings(f: &std::fs::File) -> Option<(Vec<u8>, Vec<Mapping>)> {
 fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     let main = main(dir);
     let mut v: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(main)
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| (n == main || n.strip_prefix(main).is_some_and(|end| end.starts_with('.')))
             && ![".atlas", ".symbols", ".map", ".json"].iter().any(|s| n.ends_with(s))))
         .collect();
     v.sort_by_key(|p| p.file_name().map(|n| n != main));
@@ -424,6 +427,8 @@ fn map_rooms(dir: &Path) -> Result<(), String> {
 }
 
 fn patch(dir: &Path, pac: bool) -> Result<(), String> {
+    // The A10 cache has a different layout from both iPhone builds.
+    if main(dir) == MAIN_ARM64 { return prepare(dir, true, false); }
     let x1 = main(dir) == MAIN_X1;
     // iOS 27's words are the translated ones.
     if x1 { prepare(dir, pac, x1)?; }
@@ -605,6 +610,7 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool, libraries: &[u64], limit
 /// Maps the cache under `root` (if any). Returns the end of the shared region.
 pub fn map(root: &Path, pac: bool, first: bool) -> Result<u64, String> {
     let dir = root.join(DIR);
+    crate::identity::IPAD.store(main(&dir) == MAIN_ARM64, Relaxed);
     if !dir.join(main(&dir)).is_file() { return Ok(0); }
     crate::identity::A20.store(main(&dir) == MAIN_X1, Relaxed);
     super::fast::cache_mapped();
