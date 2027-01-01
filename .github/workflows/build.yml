@@ -8,6 +8,10 @@ on:
   workflow_dispatch:
     # For the ui jobs alone: only the first steps, and whose log lines, calls and stacks to keep.
     inputs:
+      test_apk:
+        description: Package an internal Android test APK on andarium
+        type: boolean
+        default: false
       only: {type: string, default: ''}
       jobs: {type: string, default: ''} # as the ui jobs' matrix
       do: {type: string, default: ''} # steps in place of the test's own: ui_test.py
@@ -25,7 +29,7 @@ jobs:
   build:
     # Cargo checks gate the APK. GPU build failures can still fall back to cached or CPU rendering.
     needs: [cargo-checks, gpu-host, gpu-bundle, ipad-boot]
-    if: ${{ !cancelled() && needs.cargo-checks.result == 'success' && (github.ref != 'refs/heads/andarium' || needs.ipad-boot.result == 'success') }}
+    if: ${{ !cancelled() && needs.cargo-checks.result == 'success' && (github.ref != 'refs/heads/andarium' || needs.ipad-boot.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.test_apk)) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -151,7 +155,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Androi-apk-${{ env.BUILD }}
+          name: ${{ github.ref == 'refs/heads/andarium' && inputs.test_apk && 'Androi-test-apk' || 'Androi-apk' }}-${{ env.BUILD }}
           path: out/*.apk
 
   # androk runs iOS code natively, so it is tested on an arm64 Linux runner: the built-in
@@ -420,7 +424,7 @@ jobs:
 
   ipad-boot:
     name: ${{ matrix.name }}
-    if: ${{ github.ref == 'refs/heads/andarium' && !inputs.only }}
+    if: ${{ github.ref == 'refs/heads/andarium' && !inputs.only && !inputs.test_apk }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 95
     strategy:
