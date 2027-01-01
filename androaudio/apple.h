@@ -200,4 +200,9 @@ void _os_log_impl(const void*, os_log_t, uint8_t, const char*, uint8_t*, uint32_
 
 // The build is plain arm64 made arm64e afterwards (arm64e.py): a function given to iOS to call
 // has to be signed by hand, as arm64e code signs C function pointers (key IA, no discriminator).
+#if defined(__ARM_FEATURE_PAUTH)
 #define SIGNED(f) ({ __typeof__(&(f)) p = &(f); __asm__("paciza %0" : "+r"(p)); p; })
+#else
+// The A10's native arm64 ABI uses ordinary C function pointers.
+#define SIGNED(f) (&(f))
+#endif

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Boot the iPadOS guest on lavapipe and capture the lock screen and Home Screen."""
 import os
-import signal
 import subprocess
 import time
 
@@ -46,9 +45,8 @@ def main():
         if store is not None and store.poll() is None:
             store.terminate()
             store.wait()
-        if guest.poll() is None:
-            os.killpg(guest.pid, signal.SIGKILL)
-        guest.wait()
+        # Guest daemons can leave launchd's process group; stop them before the next boot.
+        ui.stop(guest)
         if host and host.poll() is None:
             host.kill()
             host.wait()

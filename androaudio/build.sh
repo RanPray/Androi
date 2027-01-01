@@ -3,9 +3,15 @@
 # into the root's /Library/Audio/Plug-Ins/HAL.
 set -eu
 cd "$(dirname "$0")"
+ARCH=${IOS_DRIVER_ARCH:-arm64e}
+case $ARCH in
+    arm64) CPU=apple-a10 ;;
+    arm64e) CPU=apple-a12 ;;
+    *) echo "unsupported iOS driver architecture: $ARCH" >&2; exit 1 ;;
+esac
 B=out/AndroiAudio.driver
 rm -rf out && mkdir -p "$B"
-clang -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -nostdlibinc -O2 -Wall -Werror \
+clang -target arm64-apple-ios18.0 -mcpu="$CPU" -ffreestanding -nostdlibinc -O2 -Wall -Werror \
     -Wno-unused-parameter -Wno-multichar -Wno-four-char-constants -c AndroiAudio.c -o out/driver.o
 
 # What the libraries export, as far as the driver uses it.
@@ -33,5 +39,5 @@ lib CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/CoreFound
 LD=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
 "$LD" -arch arm64 -platform_version ios 18.0 18.0 -bundle -fixup_chains -adhoc_codesign \
     out/driver.o out/CoreFoundation.tbd out/libobjc.tbd out/libSystem.tbd -o "$B/AndroiAudio"
-python3 arm64e.py "$B/AndroiAudio"
+if [ "$ARCH" = arm64e ]; then python3 arm64e.py "$B/AndroiAudio"; fi
 cp Info.plist "$B/"

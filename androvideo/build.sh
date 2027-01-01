@@ -3,9 +3,15 @@
 # Xcode. They go into the root's /System/Library/VideoEncoders and VideoDecoders (rust/ios-drivers).
 set -eu
 cd "$(dirname "$0")"
+ARCH=${IOS_DRIVER_ARCH:-arm64e}
+case $ARCH in
+    arm64) CPU=apple-a10 ;;
+    arm64e) CPU=apple-a12 ;;
+    *) echo "unsupported iOS driver architecture: $ARCH" >&2; exit 1 ;;
+esac
 rm -rf out && mkdir -p out
 for f in AndroiVideo AndroiDecoder; do
-    clang -x objective-c -target arm64-apple-ios18.0 -mcpu=apple-a12 -ffreestanding -nostdlibinc -fno-objc-arc \
+    clang -x objective-c -target arm64-apple-ios18.0 -mcpu="$CPU" -ffreestanding -nostdlibinc -fno-objc-arc \
         -fvisibility=hidden -O2 -Wall -Werror -Wno-unused-parameter -Wno-unused-function -c $f.m -o out/$f.o
 done
 
@@ -50,7 +56,7 @@ LD=$(command -v ld64.lld || ls /usr/lib/llvm-*/bin/ld64.lld | tail -1)
 plugin() {
     "$LD" -arch arm64 -platform_version ios 18.0 18.0 -dylib -install_name "/System/Library/$2" \
         -fixup_chains -adhoc_codesign "out/$1.o" out/*.tbd -o "out/$(basename "$2")"
-    python3 ../androaudio/arm64e.py "out/$(basename "$2")"
+    if [ "$ARCH" = arm64e ]; then python3 ../androaudio/arm64e.py "out/$(basename "$2")"; fi
 }
 plugin AndroiVideo VideoEncoders/Slim.videoencoder
 plugin AndroiDecoder VideoDecoders/Slim.videodecoder
