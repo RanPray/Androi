@@ -23,6 +23,12 @@ def main():
         store = subprocess.Popen(["rust/target/release/androi-ipa", "serve", ui.ROOT])
         if not ui.wait_ui(screen, guest, started):
             raise SystemExit("iPadOS never drew the Lock Screen")
+        expected = tuple(map(int, os.environ["ANDROI_SCREEN"].split("@")[0].split("x")))
+        with screen.lock:
+            actual = screen.frame[:2]
+        if actual != expected:
+            screen.shot("unexpected-size")
+            raise SystemExit(f"iPadOS drew {actual}, expected {expected}")
         screen.shot("lock-screen")
         ui.CRASHES = ui.Crashes(os.path.join(ui.OUT, "boot1.log"))
         for attempt in range(3):

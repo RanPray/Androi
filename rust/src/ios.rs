@@ -641,7 +641,8 @@ pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
     if firmware::current().ipad() {
         let height = h.saturating_sub(home_gap(h));
         let tall = if ipad_fullscreen() && w > 0 && height > 0 { (810 * height / w).max(810) } else { 1080 };
-        return (810, tall, QUALITY[quality].0.min(2));
+        let scale = QUALITY[quality].0.min(2);
+        return (810, tall.min(4096 / scale), scale);
     }
     fit(quality, points, (w, h), home_gap(h))
 }
@@ -725,7 +726,8 @@ fn fit(quality: usize, points: usize, (w, h): (u32, u32), gap: u32) -> (u32, u32
 fn screen() -> String {
     std::env::var("ANDROI_SCREEN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
         let (w, h, scale) = sizes(quality(), points());
-        format!("{}x{}@{scale}{}", w * scale, h * scale, if island() > 0 { " island" } else { "" })
+        let family = if firmware::current().ipad() { " ipad" } else if island() > 0 { " island" } else { "" };
+        format!("{}x{}@{scale}{family}", w * scale, h * scale)
     })
 }
 

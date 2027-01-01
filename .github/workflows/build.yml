@@ -424,7 +424,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 95
     env:
-      ANDROI_SCREEN: 1620x2160@2
+      ANDROI_SCREEN: 1620x2160@2 ipad
       ANDROI_HZ: '60'
       ANDROK_FIPS: '1'
       GPU_HOST: tools/gpu-linux/out/gpu-host
@@ -477,16 +477,22 @@ jobs:
           rust/target/release/androi-ci ready ipad-prepared/root
       - name: Boot to Home Screen
         run: timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results
+      - name: Boot with the full screen canvas
+        env:
+          ANDROI_SCREEN: 1620x3600@2 ipad
+        run: |
+          rust/target/release/androi-ci ready ipad-prepared/root
+          timeout 1000 python3 tools/ipad_boot.py androk/target/release/androk ipad-prepared/root ipad-results/full-screen
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ipad-22H401-boot
           path: |
-            ipad-results/*.png
-            ipad-results/*.txt
-            ipad-results/boot1.log
-            ipad-results/boot1.out
-            ipad-results/gpu-host1.log
+            ipad-results/**/*.png
+            ipad-results/**/*.txt
+            ipad-results/**/boot1.log
+            ipad-results/**/boot1.out
+            ipad-results/**/gpu-host1.log
 
   androk:
     if: ${{ !inputs.only }}
