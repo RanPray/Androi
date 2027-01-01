@@ -625,7 +625,11 @@ pub fn island() -> usize { if firmware::current().ipad() { 0 } else if firmware:
 pub fn points() -> usize { choice("size", 0) }
 pub const POINTS: [usize; 8] = [0, 320, 346, 360, 390, 414, 460, 520];
 pub(crate) fn choice(file: &str, unset: usize) -> usize { std::fs::read_to_string(crate::data_dir().join(file)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(unset) }
-pub fn choose(file: &str, n: usize) { let _ = std::fs::write(crate::data_dir().join(file), n.to_string()); }
+pub fn choose(file: &str, n: usize) {
+    if std::fs::write(crate::data_dir().join(file), n.to_string()).is_ok() && file == "ipad_fullscreen" {
+        IPAD_FULLSCREEN.get_or_init(|| AtomicBool::new(n != 0)).store(n != 0, Relaxed);
+    }
+}
 
 /// The app's window in pixels: iOS's screen takes its shape.
 pub static PHONE: Mutex<(u32, u32)> = Mutex::new((0, 0));
@@ -642,7 +646,10 @@ pub fn sizes(quality: usize, points: usize) -> (u32, u32, u32) {
     fit(quality, points, (w, h), home_gap(h))
 }
 
-pub fn ipad_fullscreen() -> bool { choice("ipad_fullscreen", 0) != 0 }
+static IPAD_FULLSCREEN: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+pub fn ipad_fullscreen() -> bool {
+    IPAD_FULLSCREEN.get_or_init(|| AtomicBool::new(choice("ipad_fullscreen", 0) != 0)).load(Relaxed)
+}
 
 /// Rectangle in the Android window, in pixels. Both the frame and its touches use it.
 pub fn ipad_viewport(w: i32, h: i32) -> (i32, i32, i32, i32) {
@@ -1303,6 +1310,12 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipad_picture_is_centered_in_the_phone_window() {
+        assert_eq!(super::fit_ipad(1080, 2400), (0, 480, 1080, 1440));
+        assert_eq!(super::fit_ipad(1000, 1200), (50, 0, 900, 1200));
+        assert_eq!(super::fit_ipad(1620, 2160), (0, 0, 1620, 2160));
+    }
     /// A Mali-G720 stood at 12 black pictures while iOS went on starting.
     #[test]
     fn a_removed_ios_leaves_the_rest() {
@@ -1423,10 +1436,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let tz = root.join("private/var/db/timezone");
         std::fs::create_dir_all(&tz).unwrap();
-        for _ in 0..2 { // a second boot finds tzinit's links, not prep's
-            std::fs::write(tz.join("localtime"), "not the UTC link").unwrap();
+        let localtime = tz.join("localtime");
+        std::fs::write(&localtime, "not the UTC link").unwrap();
+        for _ in 0..2 { // On its second boot the guest already has a symlink.
             super::reset_timezone(&root).unwrap();
-            assert_eq!(std::fs::read_link(tz.join("localtime")).unwrap(), std::path::Path::new("/usr/share/zoneinfo/UTC"));
+            assert_eq!(std::fs::read_link(&localtime).unwrap(), std::path::Path::new("/usr/share/zoneinfo/UTC"));
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

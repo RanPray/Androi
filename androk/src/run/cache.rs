@@ -532,6 +532,7 @@ fn rebased_twice(p: &Path, limit: u64) -> std::io::Result<usize> {
         if sfsize < 24 { continue; }
         let mut s = [0; 24];
         f.read_exact_at(&mut s, sfoff)?;
+        if le32(&s, 0) != 5 { continue; }
         let (page, count, add) = (le32(&s, 4) as u64, le32(&s, 8) as u64, le64(&s, 16));
         if 24 + count * 2 > sfsize { continue; }
         let mut starts = vec![0; count as usize * 2];
@@ -549,6 +550,74 @@ fn rebased_twice(p: &Path, limit: u64) -> std::io::Result<usize> {
     Ok(twice)
 }
 
+/// Relocates the ordinary pointers in an ARM64 cache mapping (dyld_cache_slide_info2).
+fn slide_v2(mapping: &mut [u8], info: &[u8]) -> Result<usize, String> {
+    let invalid = || "invalid slide info v2".to_string();
+    if info.len() < 40 { return Err(invalid()); }
+    let page = le32(info, 4) as usize;
+    let mask = le64(info, 24);
+    let shift = mask.trailing_zeros().checked_sub(2).filter(|_| mask != 0).ok_or_else(invalid)?;
+    let add = le64(info, 32);
+    let table = |at| {
+        let start = le32(info, at) as usize;
+        let count = le32(info, at + 4) as usize;
+        start.checked_add(count.checked_mul(2)?).and_then(|end| info.get(start..end))
+    };
+    let starts = table(8).ok_or_else(invalid)?;
+    let extras = table(16).ok_or_else(invalid)?;
+    if !matches!(page, 4096 | 16384) || starts.len() / 2 > mapping.len() / page { return Err(invalid()); }
+
+    let mut rebases = 0;
+    for (data, start) in mapping.chunks_exact_mut(page).zip(starts.chunks_exact(2)) {
+        let start = u16::from_le_bytes([start[0], start[1]]);
+        if start == 0x4000 { continue; }
+        let mut chain = |start: u16| -> Result<(), String> {
+            let mut offset = usize::from(start & 0x3fff) * 4;
+            loop {
+                let slot = data.get_mut(offset..offset + 8).ok_or_else(invalid)?;
+                let raw = le64(slot, 0);
+                let delta = ((raw & mask) >> shift) as usize;
+                let value = raw & !mask;
+                let value = if value == 0 { 0 } else { value.checked_add(add).ok_or_else(invalid)? };
+                slot.copy_from_slice(&value.to_le_bytes());
+                rebases += 1;
+                if delta == 0 { return Ok(()); }
+                offset = offset.checked_add(delta).filter(|&next| next <= page - 8).ok_or_else(invalid)?;
+            }
+        };
+        if start & 0x8000 == 0 { chain(start)?; continue; }
+        let extra = usize::from(start & 0x3fff) * 2;
+        let mut ended = false;
+        for entry in extras.get(extra..).ok_or_else(invalid)?.chunks_exact(2) {
+            let entry = u16::from_le_bytes([entry[0], entry[1]]);
+            chain(entry)?;
+            if entry & 0x8000 != 0 { ended = true; break; }
+        }
+        if !ended { return Err(invalid()); }
+    }
+    Ok(rebases)
+}
+
+#[cfg(test)]
+#[test]
+fn plain_cache_v2_relocates_chains_and_leaves_other_pages_alone() {
+    let mut info = [0; 50];
+    for (i, v) in [2u32, 4096, 40, 3, 46, 2].iter().enumerate() {
+        info[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    info[24..32].copy_from_slice(&0x00ff_0000_0000_0000u64.to_le_bytes());
+    info[32..40].copy_from_slice(&0x1_8000_0000u64.to_le_bytes());
+    for (i, start) in [2u16, 0x8000, 0x4000, 1, 0x8005].iter().enumerate() {
+        info[40 + i * 2..42 + i * 2].copy_from_slice(&start.to_le_bytes());
+    }
+    let mut bytes = vec![0; 3 * 4096];
+    for (offset, raw) in [(8, 0x0002_0000_0000_0120u64), (4100, 0x200), (4116, 0x300), (8192, 0x1234)] {
+        bytes[offset..offset + 8].copy_from_slice(&raw.to_le_bytes());
+    }
+    assert_eq!(slide_v2(&mut bytes, &info), Ok(4));
+    assert_eq!([8, 16, 4100, 4116, 8192].map(|offset| le64(&bytes, offset)), [0x1_8000_0120, 0, 0x1_8000_0200, 0x1_8000_0300, 0x1234]);
+}
+
 fn prepare_file(b: &mut [u8], pac: bool, rebased: bool, libraries: &[u64], limit: u64) -> Result<(usize, usize), String> {
     if b.len() < 0x200 || &b[..7] != b"dyld_v1" { return Ok((0, 0)); }
     let get = |b: &[u8], o: u64, n: u64| -> Result<(), String> { if o.checked_add(n).is_some_and(|e| e <= b.len() as u64) { Ok(()) } else { Err(format!("out of range at {o:#x}")) } };
@@ -564,6 +633,14 @@ fn prepare_file(b: &mut [u8], pac: bool, rebased: bool, libraries: &[u64], limit
             get(b, sfoff, 24)?;
             let s = sfoff as usize;
             let (version, page_size, count, value_add) = (le32(b, s), le32(b, s + 4) as u64, le32(b, s + 8) as u64, le64(b, s + 16));
+            if version == 2 {
+                let size = le64(b, e + 8);
+                get(b, sfoff, sfsize)?;
+                get(b, foff, size)?;
+                let info = b[s..s + sfsize as usize].to_vec();
+                rebases += slide_v2(&mut b[foff as usize..(foff + size) as usize], &info)?;
+                continue;
+            }
             if version != 5 { return Err(format!("slide info v{version} not handled")); }
             get(b, sfoff + 24, count * 2)?;
             for page in 0..count {

@@ -8,7 +8,7 @@ const XR: Phone = Phone { ios: "18.7.2", build: "22H124", darwin: "24.6.0", kern
     model: "iPhone11,8", board: "N841AP", target: "N841", chip: 0x8020, board_id: 0x0C };
 const PRO_18: Phone = Phone { ios: "27.3", build: "24C69", darwin: "27.3.0", kernel: "Darwin Kernel Version 27.3.0: Sat Nov 14 17:38:01 PST 2026; root:xnu-13432.62.1~10/RELEASE_ARM64_T8160",
     model: "iPhone19,2", board: "V63AP", target: "V63", chip: 0x8160, board_id: 0x0A };
-const IPAD_7: Phone = Phone { ios: "18.7.13", build: "22H401", darwin: "24.6.0", kernel: "Darwin Kernel Version 24.6.0: RELEASE_ARM64_T8010",
+const IPAD_7: Phone = Phone { ios: "18.7.13", build: "22H401", darwin: "24.6.0", kernel: "Darwin Kernel Version 24.6.0: Tue Jul 21 20:48:55 PDT 2026; root:xnu-11417.140.69.706.66~1/RELEASE_ARM64_T8010",
     model: "iPad7,11", board: "J171AP", target: "J171", chip: 0x8010, board_id: 0x1C };
 
 /// Whether the shared cache is the one for the A20 (run/cache.rs): iOS 27 on an iPhone 18 Pro.

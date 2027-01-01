@@ -442,7 +442,7 @@ jobs:
           workspaces: |
             androk
             rust
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: ipad-gpu
         with:
           path: tools/gpu-linux/out
@@ -455,6 +455,11 @@ jobs:
           git config --global user.email ci@localhost
           tools/gpu-linux/build.sh
           rm -rf androgpu/reims/work
+      - uses: actions/cache/save@v4
+        if: steps.ipad-gpu.outputs.cache-hit != 'true'
+        with:
+          path: tools/gpu-linux/out
+          key: ${{ steps.ipad-gpu.outputs.cache-primary-key }}
       - name: Build androk and the firmware tools
         run: |
           (cd androk && cargo build --release)
