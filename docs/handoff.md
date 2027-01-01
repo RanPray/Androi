@@ -17,7 +17,8 @@
 - The owner's iPadOS run on the Snapdragon 8s Gen 4 used the Adreno 825 Vulkan driver. The GPU host
   reported a 7.5 ms median swap-to-picture time against a 6.25 ms budget during one busy second.
   iPadOS now defaults to 1× rendering and 60 Hz with its own settings. The iPad layout stays the
-  same size in points, and 2× is still available. Phone performance needs another measurement.
+  same size in points, and 2× is still available. Run [53105448342](https://github.com/RanPray/Androi/actions/runs/53105448342)
+  reached the Home Screen at 810×1080 and 810×1800. Phone performance needs another measurement.
 - Five Store sources are added by the app's usual migration. Their feeds were checked as JSON.
   Verification of app installs and iPadOS display and touches on a phone is still pending.
 - iPhone Duo has its own `24C69` restore and data folder. Its V68AP board and both cryptex members
